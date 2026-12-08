@@ -7,7 +7,7 @@
       "tla_cfg_sha256": "785a1d9d045633247784c00edae3b014af2624a5ca6640d720f246ed723db839",
       "tla_broken_cfg_sha256": "6343278dada8c1ddb99dd58d0cde54fccdc1b9b355767c8f5e88ebc71764c728",
       "owner_files_sha256": {
-        "mailclient/mail/_core/accounts.py": "9e8b7e3dcf474606b98442b4de1584829b7079d20caed94a24be8f2c8642cf76",
+        "mailclient/mail/_core/accounts.py": "9b216d842050333b256dcb64ec0990e11f9f2ad1c15b8d6b87c2c4e9b290df1e",
         "mailclient/mail/doctype/mail_agent_policy/mail_agent_policy.py": "190d30a57a00f944b95b1edef5ba34dd305179026fa2b2d9e8ab1ef6c025e398"
       }
     },
@@ -17,8 +17,8 @@
       "tla_cfg_sha256": "cbc16cc3b4654619d95e023c0bd4bde45acff7f918d23178b231ad7fa5f696e1",
       "tla_broken_cfg_sha256": "0e9cbab97760ad66cd3e7d2ac6d421359e62baf7547f14f3815dc419e294bc1e",
       "owner_files_sha256": {
-        "mailclient/mail/_core/conversations.py": "8b19cff7acd3c6d7107d6f83909f8241fb5311e1fda9256aa84b2c81acc0a38b",
-        "mailclient/mail/_core/triage.py": "cdeee1c65c53043b1b92461b693277a3b2374c13a5a6005dbc240ab0b97898cf",
+        "mailclient/mail/_core/conversations.py": "202456e5e570311fdbef670a2f3d440c2e01ea255cc6dcf758f90ea8bfd060fa",
+        "mailclient/mail/_core/triage.py": "16c058ee2fd46ffde7396e9170d677af8da918b6ab97a4f12c0e0adaf720da7f",
         "mailclient/mail/_core/triage_policy.py": "af1dc313c3db73ae1a66faac0438daa8a397bf7c0bd9282b84bf4c21d5cbbd86",
         "frontend/src/policy/triage.ts": "fe2ded124845a02608cda84f7a180219a5c262965bdc7127336c9e5c9e690205"
       }
@@ -29,7 +29,7 @@
       "tla_cfg_sha256": "12b0a277256a3e00c64edd2ac883cffebbf35e605daced99ae39df71f820b70e",
       "tla_broken_cfg_sha256": "13c0abc49e6ad429ab541a0f86f59e24b9d55b6ecb363fa8108fd89bdd531ea3",
       "owner_files_sha256": {
-        "mailclient/mail/_core/compose.py": "c047503eebf6f1f6ebc0f9247249e6eddee09214bc67432bf6c579185b238793"
+        "mailclient/mail/_core/compose.py": "a1280f29326d14157c0ebb2503510ebf172b4ceefe805a80a5dce36c63515836"
       }
     },
     "GP-04": {
@@ -57,7 +57,7 @@
       "tla_cfg_sha256": "fc0d6117b480160e78b39af6dac6e4d6feebdc22b906bf035f5e97353284cc37",
       "tla_broken_cfg_sha256": "9b4f8ecc746ece6ba7aa3ffa80b94f7746238dade0c2f3ca03e40e492979ef82",
       "owner_files_sha256": {
-        "mailclient/mail/_core/todos.py": "1b901fa8bf3359784c6b2a17a4043663e77d5b9b804e347982a6edacc62a8c94"
+        "mailclient/mail/_core/todos.py": "b8fe3b038f2087b30c7435d50a0eb0dd30631dab56a51c3d89576527f5798095"
       }
     },
     "GP-07": {
@@ -66,8 +66,8 @@
       "tla_cfg_sha256": "4c64053aaa5bcd5d63221dcb3cfd274edb6801edf9f13235b1f91a3ecd26f426",
       "tla_broken_cfg_sha256": "8750dc260c6c86dc4bd198cf3165b2d8fb9ae272f4af272438dfe2863e9de8f0",
       "owner_files_sha256": {
-        "mailclient/mail/mcp/server.py": "ea77b503313bbff42077e338c253b1ebcdeabf2ecc698ad5018f3151ccbd828f",
-        "mailclient/mail/_core/proposals.py": "4fc7438b07dd008828866841686093a1cf946e0ef23cac89eb51b20f9778ab38",
+        "mailclient/mail/mcp/server.py": "1a72864d863c42f9f419f926d2b0b59cfbcde80a0be9f0a746779683c56615af",
+        "mailclient/mail/_core/proposals.py": "4f48e36af2157fce219e04ca631b050b4a0e18d2c8dc3dd6d1f1eaa8b928d869",
         "frontend/src/webmcp/bridge.ts": "5841a806f8a0409d1b2dc7447ccdc8809781df3b03c83d3ce9f8a19411cff7b0"
       }
     }

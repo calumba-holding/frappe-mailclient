@@ -111,10 +111,11 @@ def _dispatch_tool(tool_name: str, args: dict[str, Any]) -> Any:
         return mail.seal_and_queue_draft(
             draft_id=str(args["draft_id"]),
             undo_window_seconds=int(args.get("undo_window_seconds", 5)),
+            expected_payload_sha256=args.get("expected_payload_sha256"),
             via="mcp",
         )
     if op == "cancel_send":
-        return mail.cancel_queued_send(draft_id=str(args["draft_id"]))
+        return mail.cancel_queued_send(draft_id=str(args["draft_id"]), via="mcp")
     if op == "release_send":
         return mail.release_sealed_draft(
             draft_id=str(args["draft_id"]),

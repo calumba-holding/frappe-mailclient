@@ -479,7 +479,10 @@ export const useMailStore = defineStore("mail", () => {
       showToast({ message: "Undid last triage action.", tone: "success" });
       void selectThread(threadId);
     } catch (err) {
-      conversations.value.splice(idx, 1, row);
+      const rollbackIdx = conversations.value.findIndex((c) => c.thread_id === threadId);
+      if (rollbackIdx >= 0) {
+        conversations.value.splice(rollbackIdx, 1, row);
+      }
       const msg = err instanceof MailApiError ? err.message : "Cannot undo.";
       showToast({ message: msg, tone: "amber" });
     }
@@ -507,7 +510,10 @@ export const useMailStore = defineStore("mail", () => {
     try {
       await callMailApi("toggle_flag", { thread_id: threadId, action }, "POST", via);
     } catch (err) {
-      conversations.value.splice(idx, 1, row);
+      const rollbackIdx = conversations.value.findIndex((c) => c.thread_id === threadId);
+      if (rollbackIdx >= 0) {
+        conversations.value.splice(rollbackIdx, 1, row);
+      }
       const msg = err instanceof MailApiError ? err.message : "Failed to update flag.";
       showToast({ message: msg, tone: "error" });
     }
@@ -697,11 +703,19 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
-  async function sealAndQueueDraft(draftId: string, undoWindowSeconds = 5): Promise<DraftItem | null> {
+  async function sealAndQueueDraft(
+    draftId: string,
+    undoWindowSeconds = 5,
+    expectedPayloadSha256?: string,
+  ): Promise<DraftItem | null> {
     try {
       const sealed = await callMailApi<DraftItem>(
         "seal_and_send",
-        { draft_id: draftId, undo_window_seconds: undoWindowSeconds },
+        {
+          draft_id: draftId,
+          undo_window_seconds: undoWindowSeconds,
+          ...(expectedPayloadSha256 ? { expected_payload_sha256: expectedPayloadSha256 } : {}),
+        },
         "POST",
         "human_ui",
       );

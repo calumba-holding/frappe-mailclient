@@ -225,17 +225,28 @@ def decide_proposal(
             from mailclient.mail._core.triage import apply_triage
             from mailclient.mail._core.triage_policy import TriageActionKind
 
-            raw_action = str(args.get("action") or op_kind)
-            allowed_actions: dict[str, TriageActionKind] = {
-                "archive": "archive",
-                "move_to_inbox": "move_to_inbox",
-                "snooze": "snooze",
-                "trash": "trash",
-                "set_reply_reminder": "set_reply_reminder",
-                "clear_reply_reminder": "clear_reply_reminder",
-                "set_split": "set_split",
+            allowed_by_kind: dict[str, dict[str, TriageActionKind]] = {
+                "archive": {
+                    "archive": "archive",
+                    "move_to_inbox": "move_to_inbox",
+                    "set_split": "set_split",
+                },
+                "snooze": {
+                    "snooze": "snooze",
+                    "set_reply_reminder": "set_reply_reminder",
+                    "clear_reply_reminder": "clear_reply_reminder",
+                },
+                "trash": {
+                    "trash": "trash",
+                },
             }
-            action_name = allowed_actions.get(raw_action, "archive")
+            kind_map = allowed_by_kind[op_kind]
+            raw_action = str(args.get("action") or op_kind)
+            if raw_action not in kind_map:
+                raise ValidationError(
+                    f"Proposal action '{raw_action}' is not allowed for proposal kind '{op_kind}'."
+                )
+            action_name = kind_map[raw_action]
             applied_result = apply_triage(
                 thread_id=thread_id,
                 action=action_name,
@@ -267,17 +278,29 @@ def decide_proposal(
                     via="human_ui",
                 )
         elif op_kind == "assign_todo":
-            from mailclient.mail._core.todos import create_thread_todo
+            if args.get("todo_name"):
+                from mailclient.mail._core.todos import update_todo_status
 
-            applied_result = create_thread_todo(
-                thread_id=thread_id,
-                allocated_to=str(args["allocated_to"]),
-                description=str(args["description"]),
-                priority=args.get("priority", "Medium"),
-                due_date=args.get("due_date"),
-                user=resolved_user,
-                via="human_ui",
-            )
+                applied_result = update_todo_status(
+                    todo_name=str(args["todo_name"]),
+                    status=args.get("status"),
+                    allocated_to=args.get("allocated_to"),
+                    priority=args.get("priority"),
+                    user=resolved_user,
+                    via="human_ui",
+                )
+            else:
+                from mailclient.mail._core.todos import create_thread_todo
+
+                applied_result = create_thread_todo(
+                    thread_id=thread_id,
+                    allocated_to=str(args["allocated_to"]),
+                    description=str(args["description"]),
+                    priority=args.get("priority", "Medium"),
+                    due_date=args.get("due_date"),
+                    user=resolved_user,
+                    via="human_ui",
+                )
         elif op_kind == "comment":
             from mailclient.mail._core.comments import add_internal_comment
 

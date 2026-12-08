@@ -14,6 +14,7 @@ interface TypingPayload {
 
 interface DeltaPayload {
   readonly seq_id: number;
+  readonly op_id?: string;
   readonly event_type: string;
   readonly thread_id: string;
 }
@@ -21,6 +22,7 @@ interface DeltaPayload {
 export class MailRealtimeClient {
   private socket: Socket | null = null;
   private joinedThread: string | null = null;
+  private readonly seenOpIds = new Set<string>();
   private readonly store: ReturnType<typeof useMailStore>;
 
   constructor(store: ReturnType<typeof useMailStore>) {
@@ -60,8 +62,15 @@ export class MailRealtimeClient {
     });
 
     socket.on("mailclient:delta", (payload: DeltaPayload) => {
-      if (payload.seq_id <= this.store.latestSeq) return;
-      this.store.latestSeq = payload.seq_id;
+      if (payload.op_id) {
+        if (this.seenOpIds.has(payload.op_id)) return;
+        this.seenOpIds.add(payload.op_id);
+        if (this.seenOpIds.size > 500) {
+          const oldest = this.seenOpIds.values().next().value;
+          if (oldest) this.seenOpIds.delete(oldest);
+        }
+      }
+      this.store.latestSeq = Math.max(this.store.latestSeq, payload.seq_id);
       void this.store.bootstrap();
       if (payload.thread_id && payload.thread_id === this.store.selectedThreadId) {
         void this.store.selectThread(payload.thread_id);

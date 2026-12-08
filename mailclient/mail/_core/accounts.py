@@ -166,7 +166,7 @@ def get_agent_policy(principal: str, email_account: str) -> tuple[bool, dict[str
         for key, value in parsed.items():
             if value in ("deny", "propose", "apply"):
                 rules[str(key)] = value
-    return bool(getattr(doc, "is_agent_user", False)), rules
+    return is_agent_user(principal), rules
 
 
 def is_agent_user(user: str) -> bool:

@@ -331,16 +331,22 @@ def check_golden_path_registry() -> list[Violation]:
     data = json.loads(registry_path.read_text(encoding="utf-8"))
     paths = data.get("paths", [])
     expected_ids = {f"GP-0{i}" for i in range(1, 8)}
-    actual_ids = {str(entry.get("id", "")) for entry in paths if isinstance(entry, dict)}
+    raw_ids = [str(entry.get("id", "")) for entry in paths if isinstance(entry, dict)] if isinstance(paths, list) else []
+    actual_ids = set(raw_ids)
     missing_ids = sorted(expected_ids - actual_ids)
-    if not isinstance(paths, list) or missing_ids:
+    extra_ids = sorted(actual_ids - expected_ids)
+    has_duplicates = len(raw_ids) != len(actual_ids)
+    if not isinstance(paths, list) or missing_ids or extra_ids or has_duplicates:
         violations.append(
             Violation(
                 adr="ADR-0003",
                 path="specs/golden-paths.json",
                 line=1,
-                message=f"Golden path registry missing required IDs: {missing_ids}.",
-                fix="Register all required paths GP-01 through GP-07 with owner files, TLA+ specs, broken configs, and E2E tests.",
+                message=(
+                    f"Golden path registry must contain exact unique GP-01..GP-07 "
+                    f"(missing={missing_ids}, extra={extra_ids}, duplicates={has_duplicates})."
+                ),
+                fix="Register exactly GP-01 through GP-07 once each with owner files, TLA+ specs, broken configs, and E2E tests.",
             )
         )
         return violations

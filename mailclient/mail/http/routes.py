@@ -220,11 +220,16 @@ def patch_draft_block(
 
 
 @frappe.whitelist()
-def seal_and_send(draft_id: str, undo_window_seconds: int = 5) -> dict[str, Any]:
+def seal_and_send(
+    draft_id: str,
+    undo_window_seconds: int = 5,
+    expected_payload_sha256: str | None = None,
+) -> dict[str, Any]:
     return _run_facade(
         lambda: mail.seal_and_queue_draft(
             draft_id=draft_id,
             undo_window_seconds=int(undo_window_seconds),
+            expected_payload_sha256=expected_payload_sha256 or None,
             via=_via_header(),
         )
     )
@@ -232,7 +237,7 @@ def seal_and_send(draft_id: str, undo_window_seconds: int = 5) -> dict[str, Any]
 
 @frappe.whitelist()
 def cancel_send(draft_id: str) -> dict[str, Any]:
-    return _run_facade(lambda: mail.cancel_queued_send(draft_id=draft_id))
+    return _run_facade(lambda: mail.cancel_queued_send(draft_id=draft_id, via=_via_header()))
 
 
 @frappe.whitelist()

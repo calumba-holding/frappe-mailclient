@@ -56,7 +56,7 @@ watch(
 
 const isQueued = computed(() => store.activeDraft?.draft_state === "queued_undo");
 
-async function handleSaveDraft(): Promise<string | null> {
+async function handleSaveDraft(): Promise<{ name: string; payload_sha256: string } | null> {
   const recipients = toField.value
     .split(",")
     .map((s) => s.trim())
@@ -75,13 +75,13 @@ async function handleSaveDraft(): Promise<string | null> {
     subject: subjectField.value,
     body_html: paragraphs || "<p></p>",
   });
-  return saved?.name ?? null;
+  return saved ? { name: saved.name, payload_sha256: saved.payload_sha256 } : null;
 }
 
 async function handleSealAndSend(): Promise<void> {
-  const draftId = await handleSaveDraft();
-  if (!draftId) return;
-  const sealed = await store.sealAndQueueDraft(draftId, 5);
+  const saved = await handleSaveDraft();
+  if (!saved) return;
+  const sealed = await store.sealAndQueueDraft(saved.name, 5, saved.payload_sha256);
   if (!sealed) return;
   countdown.value = 5;
   clearTimer();
@@ -89,7 +89,7 @@ async function handleSealAndSend(): Promise<void> {
     countdown.value -= 1;
     if (countdown.value <= 0) {
       clearTimer();
-      void store.releaseSealedDraftNow(draftId);
+      void store.releaseSealedDraftNow(saved.name);
     }
   }, 1000);
 }

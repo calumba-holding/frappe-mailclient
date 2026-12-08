@@ -19,11 +19,14 @@ def process_due_snoozes_and_reminders() -> dict[str, int]:
         ignore_permissions=True,
     )
     released = 0
-    for draft_id in due_drafts:
+    for idx, draft_id in enumerate(due_drafts):
+        sp = f"mailclient_release_{idx}"
+        frappe.db.savepoint(sp)
         try:
             outcome = release_sealed_draft(draft_id=str(draft_id), via="system")
             if outcome.get("status") == "sent":
                 released += 1
         except Exception:
+            frappe.db.rollback(save_point=sp)
             frappe.log_error(title="Mailclient sealed draft release failed")
     return {"woken": timer_result["woken"], "released_drafts": released}

@@ -255,7 +255,31 @@ def update_todo_status(
         raise NotFoundError(f"Mail ToDo '{todo_name}' not found.")
     handoff = frappe.get_doc("Mail Handoff", todo_name)
     email_account = str(handoff.email_account)
-    assert_account_access(email_account, user=resolved_user)
+    policy_mode = check_op_policy(
+        user=resolved_user,
+        email_account=email_account,
+        via=via,
+        op_kind="assign_todo",
+    )
+    if policy_mode == "propose":
+        from mailclient.mail._core.proposals import create_proposal
+
+        return {
+            "status": "proposed",
+            "proposal": create_proposal(
+                thread_id=str(handoff.thread_id),
+                op_kind="assign_todo",
+                args={
+                    "todo_name": todo_name,
+                    "status": status,
+                    "allocated_to": allocated_to,
+                    "priority": priority,
+                },
+                rationale=f"Agent proposed updating ToDo {todo_name}.",
+                user=resolved_user,
+                via=via,
+            ),
+        }
 
     if allocated_to:
         assert_account_access(email_account, user=allocated_to)

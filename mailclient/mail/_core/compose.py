@@ -6,6 +6,7 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
+from email.utils import format_datetime
 from typing import Any
 
 import frappe
@@ -14,6 +15,8 @@ from mailclient.mail._core.accounts import assert_account_access, check_op_polic
 from mailclient.mail._core.errors import (
     HumanSealRequiredError,
     NotFoundError,
+    PolicyDeniedError,
+    SealMismatchError,
     ValidationError,
 )
 from mailclient.mail._core.events import record_event
@@ -154,9 +157,45 @@ def create_or_update_draft(
         if not frappe.db.exists("Mail Draft", draft_id):
             raise NotFoundError(f"Draft '{draft_id}' not found.")
         doc = frappe.get_doc("Mail Draft", draft_id)
-        assert_account_access(str(doc.email_account), user=resolved_user)
+        doc_account = str(doc.email_account)
         if str(doc.draft_state) in ("sent", "sending"):
             raise ValidationError("Cannot edit a draft that is already sending or sent.")
+        if agent_actor:
+            policy_mode = check_op_policy(
+                user=resolved_user,
+                email_account=doc_account,
+                via=via,
+                op_kind="draft_patch",
+            )
+            must_propose = policy_mode == "propose" or str(doc.owner_user or "") != resolved_user
+            if must_propose:
+                draft_thread = str(doc.thread_id or thread_id or "")
+                if not draft_thread:
+                    raise PolicyDeniedError(
+                        "Agents cannot directly overwrite a standalone human draft without a thread proposal."
+                    )
+                from mailclient.mail._core.proposals import create_proposal
+
+                return {
+                    "status": "proposed",
+                    "proposal": create_proposal(
+                        thread_id=draft_thread,
+                        op_kind="draft_reply",
+                        target_draft=draft_id,
+                        args={
+                            "recipients": clean_recipients,
+                            "cc": clean_cc,
+                            "bcc": clean_bcc,
+                            "subject": clean_subject,
+                            "body_html": rendered_html,
+                        },
+                        rationale=rationale or "Agent proposed update to existing draft.",
+                        user=resolved_user,
+                        via=via,
+                    ),
+                }
+        else:
+            assert_account_access(doc_account, user=resolved_user)
         doc.recipients_json = json.dumps(clean_recipients)
         doc.cc_json = json.dumps(clean_cc)
         doc.bcc_json = json.dumps(clean_bcc)
@@ -176,6 +215,13 @@ def create_or_update_draft(
         doc.payload_sha256 = _recompute_payload_hash(doc)
         doc.save(ignore_permissions=True)
     else:
+        if agent_actor:
+            check_op_policy(
+                user=resolved_user,
+                email_account=email_account,
+                via=via,
+                op_kind="draft_reply",
+            )
         msg_id = f"<mailclient-{uuid.uuid4().hex}@frappe.local>"
         doc = frappe.get_doc(
             {
@@ -259,10 +305,15 @@ def patch_draft_block(
         op_kind="draft_patch",
     )
     if policy_mode == "propose":
+        draft_thread = str(doc.thread_id or "")
+        if not draft_thread:
+            raise PolicyDeniedError(
+                "Agents cannot patch a standalone draft without a linked conversation thread."
+            )
         from mailclient.mail._core.proposals import create_proposal
 
         proposal = create_proposal(
-            thread_id=str(doc.thread_id or ""),
+            thread_id=draft_thread,
             op_kind="draft_patch",
             target_draft=draft_id,
             target_block_id=target_block_id,
@@ -322,6 +373,7 @@ def seal_and_queue_draft(
     *,
     draft_id: str,
     undo_window_seconds: int = 5,
+    expected_payload_sha256: str | None = None,
     user: str | None = None,
     via: ActorVia = "human_ui",
 ) -> dict[str, Any]:
@@ -355,6 +407,11 @@ def seal_and_queue_draft(
             active_holder = str(thread_doc.claim_holder)
 
     fresh_sha = _recompute_payload_hash(doc)
+    if expected_payload_sha256 and expected_payload_sha256 != fresh_sha:
+        raise SealMismatchError(
+            "Draft payload changed between save and seal; review changes before sending.",
+            details={"expected_payload_sha256": expected_payload_sha256, "actual_payload_sha256": fresh_sha},
+        )
     doc.payload_sha256 = fresh_sha
 
     validate_send_seal(
@@ -406,18 +463,27 @@ def seal_and_queue_draft(
     return _serialize_draft(doc)
 
 
-def cancel_queued_send(*, draft_id: str, user: str | None = None) -> dict[str, Any]:
+def cancel_queued_send(
+    *,
+    draft_id: str,
+    user: str | None = None,
+    via: ActorVia = "human_ui",
+) -> dict[str, Any]:
     resolved_user = user or frappe.session.user
+    if via != "human_ui" or is_agent_user(resolved_user):
+        raise HumanSealRequiredError("Only the sealing human user in the UI may cancel a queued send.")
     if not frappe.db.exists("Mail Draft", draft_id):
         raise NotFoundError(f"Draft '{draft_id}' not found.")
     locked = frappe.db.sql(
-        "SELECT draft_state, email_account FROM `tabMail Draft` WHERE name = %s FOR UPDATE",
+        "SELECT draft_state, email_account, sealed_by FROM `tabMail Draft` WHERE name = %s FOR UPDATE",
         (draft_id,),
     )
     if not locked:
         raise NotFoundError(f"Draft '{draft_id}' not found.")
-    locked_state, locked_acct = str(locked[0][0]), str(locked[0][1])
+    locked_state, locked_acct, locked_sealer = str(locked[0][0]), str(locked[0][1]), str(locked[0][2] or "")
     assert_account_access(locked_acct, user=resolved_user)
+    if locked_sealer and locked_sealer != resolved_user:
+        raise HumanSealRequiredError("Only the human user who sealed this draft may cancel its queued send.")
     if locked_state != "queued_undo":
         raise ValidationError(f"Draft '{draft_id}' is in state '{locked_state}', cannot undo send.")
     doc = frappe.get_doc("Mail Draft", draft_id)
@@ -452,23 +518,30 @@ def release_sealed_draft(
     if not frappe.db.exists("Mail Draft", draft_id):
         raise NotFoundError(f"Draft '{draft_id}' not found.")
     locked = frappe.db.sql(
-        "SELECT draft_state, email_account FROM `tabMail Draft` WHERE name = %s FOR UPDATE",
+        "SELECT draft_state, email_account, sent_communication, sealed_by FROM `tabMail Draft` WHERE name = %s FOR UPDATE",
         (draft_id,),
     )
     if not locked:
         raise NotFoundError(f"Draft '{draft_id}' not found.")
-    doc = frappe.get_doc("Mail Draft", draft_id)
-    email_account = str(doc.email_account)
+    locked_state = str(locked[0][0] or "")
+    email_account = str(locked[0][1] or "")
+    locked_sent_comm = str(locked[0][2] or "")
+    locked_sealer = str(locked[0][3] or "")
     if via != "system":
         assert_account_access(email_account, user=resolved_user, require_outgoing=True)
-    if str(doc.draft_state) == "sent" and doc.sent_communication:
-        return {"status": "already_sent", "draft": _serialize_draft(doc)}
-    if str(doc.draft_state) != "queued_undo":
-        raise ValidationError(f"Draft '{draft_id}' is not queued for send (state={doc.draft_state}).")
+    if locked_state == "sent" and locked_sent_comm:
+        return {
+            "status": "already_sent",
+            "communication": locked_sent_comm,
+            "draft": _serialize_draft(frappe.get_doc("Mail Draft", draft_id)),
+        }
+    if locked_state != "queued_undo":
+        raise ValidationError(f"Draft '{draft_id}' is not queued for send (state={locked_state}).")
 
-    sealer = str(doc.sealed_by or "")
+    sealer = locked_sealer
     if via != "system" and sealer != resolved_user:
         raise HumanSealRequiredError("Only the human user who sealed this draft may release it early.")
+    doc = frappe.get_doc("Mail Draft", draft_id)
     acct_info = assert_account_access(email_account, user=sealer, require_outgoing=True)
 
     current_inbound_rev = int(doc.base_inbound_rev or 1)
@@ -551,8 +624,19 @@ def release_sealed_draft(
         mime_msg["To"] = ", ".join(recipients)
         if cc:
             mime_msg["Cc"] = ", ".join(cc)
+        mime_msg["Date"] = format_datetime(_now_utc())
         mime_msg["Subject"] = str(doc.subject or "")
         mime_msg["Message-ID"] = str(doc.message_id_header or "")
+        if root_comm:
+            parent_msg_id = str(frappe.db.get_value("Communication", root_comm, "message_id") or "").strip()
+            if parent_msg_id:
+                formatted_parent = (
+                    parent_msg_id
+                    if parent_msg_id.startswith("<") and parent_msg_id.endswith(">")
+                    else f"<{parent_msg_id}>"
+                )
+                mime_msg["In-Reply-To"] = formatted_parent
+                mime_msg["References"] = formatted_parent
         mime_msg.set_content(full_body, subtype="html", charset="utf-8")
         all_envelope_recipients = list(dict.fromkeys([*recipients, *cc, *bcc]))
 

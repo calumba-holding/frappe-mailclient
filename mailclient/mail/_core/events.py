@@ -16,21 +16,22 @@ def next_op_id() -> str:
     return f"op_{uuid.uuid4().hex}"
 
 
-def ensure_event_sequence() -> None:
-    """Ensure the lock-free database sequence for Mail Event Log exists and stays ahead of max(seq_id)."""
-    frappe.db.create_sequence("Mail Event Log", check_not_exists=True)
+def _resync_event_sequence() -> None:
+    """Advance existing sequence above max(seq_id) without executing DDL inside a request transaction."""
     max_row = frappe.db.sql("SELECT COALESCE(MAX(seq_id), 0) FROM `tabMail Event Log`")
     max_seq = int(max_row[0][0]) if max_row and max_row[0] else 0
     if max_seq > 0:
         frappe.db.set_next_sequence_val("Mail Event Log", max_seq + 1, is_val_used=False)
 
 
+def ensure_event_sequence() -> None:
+    """Ensure the lock-free database sequence for Mail Event Log exists (call on migrate/seed)."""
+    frappe.db.create_sequence("Mail Event Log", check_not_exists=True)
+    _resync_event_sequence()
+
+
 def _allocate_next_seq() -> int:
-    try:
-        return int(frappe.db.get_next_sequence_val("Mail Event Log"))
-    except Exception:
-        ensure_event_sequence()
-        return int(frappe.db.get_next_sequence_val("Mail Event Log"))
+    return int(frappe.db.get_next_sequence_val("Mail Event Log"))
 
 
 def record_event(
@@ -83,7 +84,7 @@ def record_event(
             doc = candidate
             break
         except (frappe.DuplicateEntryError, frappe.UniqueValidationError):
-            ensure_event_sequence()
+            _resync_event_sequence()
     if doc is None:
         raise RuntimeError("Failed to allocate unique seq_id for Mail Event Log.")
 
@@ -114,14 +115,26 @@ def record_event(
     return event_payload
 
 
-def get_deltas_since(*, since_seq: int, user: str | None = None, limit: int = 200) -> dict[str, Any]:
+DELTA_OVERLAP_WINDOW = 64
+
+
+def get_deltas_since(
+    *,
+    since_seq: int,
+    user: str | None = None,
+    limit: int = 200,
+    seen_op_ids: list[str] | None = None,
+) -> dict[str, Any]:
     allowed = get_allowed_account_names(user)
     if not allowed:
         return {"latest_seq": since_seq, "events": []}
+    # Read a small overlap window below since_seq so out-of-order commits with lower seq_id are never skipped.
+    query_floor = max(0, int(since_seq) - DELTA_OVERLAP_WINDOW) if int(since_seq) > 0 else 0
+    seen_set = set(seen_op_ids or [])
     rows = frappe.get_all(
         "Mail Event Log",
         filters={
-            "seq_id": [">", int(since_seq)],
+            "seq_id": [">", query_floor],
             "email_account": ["in", allowed],
         },
         fields=[
@@ -140,13 +153,18 @@ def get_deltas_since(*, since_seq: int, user: str | None = None, limit: int = 20
     )
     events: list[dict[str, Any]] = []
     latest_seq = int(since_seq)
+    emitted_ops: set[str] = set()
     for row in rows:
         seq = int(row["seq_id"])
+        op = str(row["op_id"])
         latest_seq = max(latest_seq, seq)
+        if op in seen_set or op in emitted_ops:
+            continue
+        emitted_ops.add(op)
         events.append(
             {
                 "seq_id": seq,
-                "op_id": str(row["op_id"]),
+                "op_id": op,
                 "email_account": str(row["email_account"]),
                 "thread_id": str(row.get("thread_id") or ""),
                 "event_type": str(row["event_type"]),

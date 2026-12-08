@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -130,7 +131,8 @@ def sync_communication_to_thread(comm: Any, *, is_new: bool = True) -> dict[str,
     if frappe.db.exists("Mail Thread State", thread_id):
         existing_acct = str(frappe.db.get_value("Mail Thread State", thread_id, "email_account") or "")
         if existing_acct and existing_acct != email_account:
-            thread_id = f"{email_account}::{raw_thread_id}"[:140]
+            digest = hashlib.sha256(f"{email_account}\0{raw_thread_id}".encode()).hexdigest()[:24]
+            thread_id = f"{email_account[:60]}::{digest}"
 
     subject = str(getattr(comm, "subject", "") or "(No subject)")
     sender = str(getattr(comm, "sender", "") or "")
@@ -142,6 +144,16 @@ def sync_communication_to_thread(comm: Any, *, is_new: bool = True) -> dict[str,
     op_id = next_op_id()
     if frappe.db.exists("Mail Thread State", thread_id):
         doc = frappe.get_doc("Mail Thread State", thread_id)
+        if str(doc.email_account or "") != email_account:
+            digest = hashlib.sha256(
+                f"{email_account}\0{raw_thread_id}\0{comm.name}".encode()
+            ).hexdigest()[:24]
+            thread_id = f"{email_account[:60]}::{digest}"
+            doc = None
+    else:
+        doc = None
+
+    if doc is not None:
         participants = json.loads(str(doc.participants_json or "[]"))
         if sender and sender not in participants:
             participants.append(sender)

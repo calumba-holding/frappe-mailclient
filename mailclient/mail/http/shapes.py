@@ -217,6 +217,7 @@ CONTRACT_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "draft_id": {"type": "string"},
                     "undo_window_seconds": {"type": "integer", "minimum": 0, "maximum": 60},
+                    "expected_payload_sha256": {"type": "string"},
                 },
                 "additionalProperties": False,
             },

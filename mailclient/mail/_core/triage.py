@@ -262,7 +262,26 @@ def undo_triage(
         raise NotFoundError(f"Conversation '{thread_id}' not found.")
     doc = frappe.get_doc("Mail Thread State", thread_id)
     email_account = str(doc.email_account)
-    assert_account_access(email_account, user=resolved_user)
+    policy_mode = check_op_policy(
+        user=resolved_user,
+        email_account=email_account,
+        via=via,
+        op_kind="archive",
+    )
+    if policy_mode == "propose":
+        from mailclient.mail._core.proposals import create_proposal
+
+        return {
+            "status": "proposed",
+            "proposal": create_proposal(
+                thread_id=thread_id,
+                op_kind="archive",
+                args={"action": "move_to_inbox", "undo_target_op_id": target_op_id},
+                rationale=f"Agent proposed undoing triage operation {target_op_id}.",
+                user=resolved_user,
+                via=via,
+            ),
+        }
 
     event_name = frappe.db.get_value("Mail Event Log", {"op_id": target_op_id}, "name")
     if not event_name:
