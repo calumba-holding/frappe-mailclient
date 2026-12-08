@@ -1,0 +1,12 @@
+{
+  "suites": [
+    "header_injection_fuzz_80_examples",
+    "valid_email_normalization_80_examples",
+    "prompt_and_xss_quarantine_8_vectors",
+    "thread_id_extraction_fuzz_80_examples",
+    "post_seal_tamper_fuzz_80_examples",
+    "agent_policy_and_collision_proof",
+    "block_patch_conflict_and_revision_aware_undo"
+  ],
+  "passed": true
+}

@@ -1,0 +1,489 @@
+{
+  "config": {
+    "argv": [
+      "/Users/lana/.openclaw/tools/node-v24.19.0/bin/node",
+      "/Users/lana/projects/frappe-mailclient/node_modules/@playwright/test/cli.js",
+      "test"
+    ],
+    "configFile": "/Users/lana/projects/frappe-mailclient/playwright.config.ts",
+    "rootDir": "/Users/lana/projects/frappe-mailclient/e2e",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "/Users/lana/projects/frappe-mailclient/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "",
+        "name": "",
+        "testDir": "/Users/lana/projects/frappe-mailclient/e2e",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 60000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "/Users/lana/projects/frappe-mailclient/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "",
+        "testDir": "/Users/lana/projects/frappe-mailclient/e2e",
+        "snapshotDir": "/Users/lana/projects/frappe-mailclient/e2e",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 60000,
+        "use": {
+          "baseURL": "http://127.0.0.1:18000",
+          "trace": "on",
+          "screenshot": "on",
+          "video": "on",
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          }
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": ""
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list",
+        null
+      ],
+      [
+        "json",
+        {
+          "outputFile": "proof/e2e/playwright-results.json"
+        }
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.65.2",
+    "workers": 1,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "gp01-account-auth.spec.ts",
+      "file": "gp01-account-auth.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "GP-01: automatic per-user Frappe Email Account discovery with zero cross-user leakage",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 1349,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-08T23:07:39.484Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp01-account-auth-GP-01-au-cdde8-ith-zero-cross-user-leakage/test-finished-1.png"
+                    },
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp01-account-auth-GP-01-au-cdde8-ith-zero-cross-user-leakage/test-finished-2.png"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp01-account-auth-GP-01-au-cdde8-ith-zero-cross-user-leakage/trace.zip"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "709ad782e9381a2f7b1d-fd5eb4053f133d334858",
+          "file": "gp01-account-auth.spec.ts",
+          "line": 6,
+          "column": 1
+        }
+      ]
+    },
+    {
+      "title": "gp02-triage-undo.spec.ts",
+      "file": "gp02-triage-undo.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "GP-02: keyboard triage, natural-language snooze, undo, and <50ms warm latency budget",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 1930,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-08T23:07:41.199Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp02-triage-undo-GP-02-key-21445-nd-50ms-warm-latency-budget/test-finished-1.png"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp02-triage-undo-GP-02-key-21445-nd-50ms-warm-latency-budget/trace.zip"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "fb1f926b34310b2e7400-fd941fc437cf8fd93ff8",
+          "file": "gp02-triage-undo.spec.ts",
+          "line": 6,
+          "column": 1
+        }
+      ]
+    },
+    {
+      "title": "gp03-sealed-send.spec.ts",
+      "file": "gp03-sealed-send.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "GP-03: collaborative draft, human Send Seal, Undo Send cancel, and clean outbound delivery",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 1079,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-08T23:07:43.240Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp03-sealed-send-GP-03-col-572c4-and-clean-outbound-delivery/test-finished-1.png"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp03-sealed-send-GP-03-col-572c4-and-clean-outbound-delivery/trace.zip"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "e9abd83dd64c361588fe-1bf9caec1b640405f3c2",
+          "file": "gp03-sealed-send.spec.ts",
+          "line": 6,
+          "column": 1
+        }
+      ]
+    },
+    {
+      "title": "gp04-multiplayer-comments.spec.ts",
+      "file": "gp04-multiplayer-comments.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "GP-04: multiplayer drafting claim collision and internal team comments across two users",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 1314,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-08T23:07:44.386Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp04-multiplayer-comments--a350e-m-comments-across-two-users/test-finished-1.png"
+                    },
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp04-multiplayer-comments--a350e-m-comments-across-two-users/test-finished-2.png"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp04-multiplayer-comments--a350e-m-comments-across-two-users/trace.zip"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "22ec5595f7295b68ecc8-f603a55b0ad979f72d67",
+          "file": "gp04-multiplayer-comments.spec.ts",
+          "line": 6,
+          "column": 1
+        }
+      ]
+    },
+    {
+      "title": "gp05-doctype-activity-log.spec.ts",
+      "file": "gp05-doctype-activity-log.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "GP-05: DocType linking via Communication Link appears natively in Frappe Desk Activity Log",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 3016,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-08T23:07:45.770Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp05-doctype-activity-log--5afaf-in-Frappe-Desk-Activity-Log/test-finished-1.png"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp05-doctype-activity-log--5afaf-in-Frappe-Desk-Activity-Log/trace.zip"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "06acad540399326c77a7-f5e54f1672d96c185175",
+          "file": "gp05-doctype-activity-log.spec.ts",
+          "line": 6,
+          "column": 1
+        }
+      ]
+    },
+    {
+      "title": "gp06-todo-handoff.spec.ts",
+      "file": "gp06-todo-handoff.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "GP-06: collaborative ToDo assignment, MCP handoff lease, unauthorized assignee guard, and Desk sync",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 1927,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-08T23:07:48.890Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp06-todo-handoff-GP-06-co-7f9ba-ssignee-guard-and-Desk-sync/test-finished-1.png"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp06-todo-handoff-GP-06-co-7f9ba-ssignee-guard-and-Desk-sync/trace.zip"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "52d3b4048217b87fa8e7-8f8c782b50f81bf78b42",
+          "file": "gp06-todo-handoff.spec.ts",
+          "line": 6,
+          "column": 1
+        }
+      ]
+    },
+    {
+      "title": "gp07-ai-parity-mcp-webmcp.spec.ts",
+      "file": "gp07-ai-parity-mcp-webmcp.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "GP-07: live MCP + WebMCP parity, prompt-injection quarantine, and NoGhostSend proof",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 915,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-08T23:07:50.921Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp07-ai-parity-mcp-webmcp--a817d-ntine-and-NoGhostSend-proof/test-finished-1.png"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp07-ai-parity-mcp-webmcp--a817d-ntine-and-NoGhostSend-proof/trace.zip"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "b3f0915a1395161fc5c3-d9a97b7be0d5d42b5f94",
+          "file": "gp07-ai-parity-mcp-webmcp.spec.ts",
+          "line": 6,
+          "column": 1
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-08T23:07:39.177Z",
+    "duration": 12768.635,
+    "expected": 7,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "total_mutants": 6,
+  "killed": 6,
+  "survived": 0,
+  "kill_rate": 100.0,
+  "mutants": [
+    {
+      "id": "M1_allow_agent_send",
+      "file": "mailclient/mail/_core/triage_policy.py",
+      "killed": true,
+      "exit_code": 1
+    },
+    {
+      "id": "M2_skip_seal_hash_check",
+      "file": "mailclient/mail/_core/triage_policy.py",
+      "killed": true,
+      "exit_code": 1
+    },
+    {
+      "id": "M3_skip_inbound_collision_check",
+      "file": "mailclient/mail/_core/triage_policy.py",
+      "killed": true,
+      "exit_code": 1
+    },
+    {
+      "id": "M4_skip_revision_aware_undo_inbound_check",
+      "file": "mailclient/mail/_core/triage_policy.py",
+      "killed": true,
+      "exit_code": 1
+    },
+    {
+      "id": "M5_skip_hidden_prompt_strip",
+      "file": "mailclient/mail/_core/sanitize.py",
+      "killed": true,
+      "exit_code": 1
+    },
+    {
+      "id": "M6_skip_header_injection_check",
+      "file": "mailclient/mail/_core/sanitize.py",
+      "killed": true,
+      "exit_code": 1
+    }
+  ]
+}

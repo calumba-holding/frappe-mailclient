@@ -1,0 +1,51 @@
+{
+  "generated_at": "2026-12-08T23:07:41.041Z",
+  "cells": [
+    {
+      "user": "alice@acme.example",
+      "account": "Support",
+      "transport": "ui",
+      "allowed": true
+    },
+    {
+      "user": "alice@acme.example",
+      "account": "Executive",
+      "transport": "ui",
+      "allowed": true
+    },
+    {
+      "user": "bob@acme.example",
+      "account": "Support",
+      "transport": "ui",
+      "allowed": true
+    },
+    {
+      "user": "bob@acme.example",
+      "account": "Executive",
+      "transport": "ui",
+      "allowed": false
+    },
+    {
+      "user": "bob@acme.example",
+      "account": "Executive",
+      "transport": "http",
+      "status": 403,
+      "code": "ACCOUNT_ACCESS_DENIED",
+      "allowed": false
+    },
+    {
+      "user": "bob@acme.example",
+      "account": "Executive",
+      "transport": "mcp",
+      "isError": true,
+      "allowed": false
+    },
+    {
+      "user": "agent-triage@acme.example",
+      "account": "Executive",
+      "transport": "mcp",
+      "isError": true,
+      "allowed": false
+    }
+  ]
+}
