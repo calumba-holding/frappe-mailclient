@@ -11,7 +11,7 @@ from mailclient.mail import record_event, sync_communication_to_thread
 
 def on_communication_after_insert(doc: Any, method: str | None = None) -> None:
     _ = method
-    sync_communication_to_thread(doc)
+    sync_communication_to_thread(doc, is_new=True)
 
 
 def on_communication_on_update(doc: Any, method: str | None = None) -> None:
@@ -21,7 +21,7 @@ def on_communication_on_update(doc: Any, method: str | None = None) -> None:
     email_account = str(getattr(doc, "email_account", "") or "")
     if not email_account:
         return
-    sync_communication_to_thread(doc)
+    sync_communication_to_thread(doc, is_new=False)
 
 
 def on_communication_on_trash(doc: Any, method: str | None = None) -> None:

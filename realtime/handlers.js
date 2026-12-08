@@ -46,8 +46,9 @@ function mailclientHandlers(socket) {
         if (res && res.ok && res.data && res.data.allowed) {
           socket.join(accountRoom(emailAccount));
         }
+        return true;
       })
-      .catch(() => {});
+      .catch(() => false);
   });
 
   socket.on("mailclient:join_thread", (threadId) => {
@@ -60,12 +61,13 @@ function mailclientHandlers(socket) {
       { thread_id: threadId }
     )
       .then((res) => {
-        if (activeThreads.get(threadId) !== seq) return;
-        if (!(res && res.ok && res.data && res.data.allowed)) return;
+        if (activeThreads.get(threadId) !== seq) return false;
+        if (!(res && res.ok && res.data && res.data.allowed)) return false;
         socket.join(threadRoom(threadId));
         broadcastPresence(socket, threadId);
+        return true;
       })
-      .catch(() => {});
+      .catch(() => false);
   });
 
   socket.on("mailclient:leave_thread", (threadId) => {

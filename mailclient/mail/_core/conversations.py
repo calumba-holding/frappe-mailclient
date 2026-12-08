@@ -101,7 +101,7 @@ def upsert_user_flag(
     return {"seen": bool(doc.seen), "starred": bool(doc.starred), "pinned": bool(doc.pinned)}
 
 
-def sync_communication_to_thread(comm: Any) -> dict[str, Any] | None:
+def sync_communication_to_thread(comm: Any, *, is_new: bool = True) -> dict[str, Any] | None:
     if getattr(comm, "communication_medium", None) not in ("Email", None, ""):
         return None
     email_account = str(getattr(comm, "email_account", "") or "")
@@ -137,9 +137,10 @@ def sync_communication_to_thread(comm: Any) -> dict[str, Any] | None:
         doc.snippet = snippet or doc.snippet
         doc.participants_json = json.dumps(participants)
         doc.last_message_at = comm_date
-        doc.message_count = int(doc.message_count or 1) + 1
+        if is_new:
+            doc.message_count = len(get_thread_communications(thread_id, email_account))
 
-        if sent_or_received == "Received":
+        if is_new and sent_or_received == "Received":
             model = ThreadStateModel(
                 thread_id=thread_id,
                 email_account=email_account,
@@ -176,7 +177,7 @@ def sync_communication_to_thread(comm: Any) -> dict[str, Any] | None:
                 "status",
                 "superseded",
             )
-        else:
+        elif is_new:
             doc.thread_rev = int(doc.thread_rev or 1) + 1
         doc.save(ignore_permissions=True)
     else:

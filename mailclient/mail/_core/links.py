@@ -241,13 +241,16 @@ def list_doctype_verbs(
         raise DocTypePermissionError(f"User '{resolved_user}' cannot read {doctype} '{docname}'.")
 
     doc = frappe.get_doc(doctype, docname)
+    meta = frappe.get_meta(doctype)
+    title_field = meta.title_field or "name"
+    display_title = str(getattr(doc, title_field, None) or docname)
     verbs: list[dict[str, Any]] = []
 
     if frappe.has_permission(doctype, "write", doc=docname, user=resolved_user):
         verbs.append(
             {
                 "verb": "append_timeline_note",
-                "label": f"Add note on {doctype} {docname}",
+                "label": f"Add note on {doctype}: {display_title}",
                 "doctype": doctype,
                 "docname": docname,
                 "expected_modified": str(doc.modified),
@@ -262,7 +265,7 @@ def list_doctype_verbs(
                     verbs.append(
                         {
                             "verb": f"workflow:{action_name}",
-                            "label": f"{action_name} {doctype} {docname}",
+                            "label": f"{action_name} {doctype}: {display_title}",
                             "doctype": doctype,
                             "docname": docname,
                             "expected_modified": str(doc.modified),

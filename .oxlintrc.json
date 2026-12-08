@@ -7,6 +7,7 @@
   },
   "rules": {
     "no-console": ["error", { "allow": ["warn", "error"] }],
+    "import/no-unassigned-import": ["error", { "allow": ["**/*.css"] }],
     "no-debugger": "error",
     "no-dupe-keys": "error",
     "no-unsafe-finally": "error",

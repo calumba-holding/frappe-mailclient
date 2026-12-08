@@ -1,0 +1,772 @@
+import { defineStore } from "pinia";
+import { get as idbGet, set as idbSet } from "idb-keyval";
+import { ref, computed } from "vue";
+import { callMailApi, getBootPayload, MailApiError } from "@/client/api";
+import type {
+  ActorVia,
+  ContextEntity,
+  ConversationDetail,
+  ConversationRow,
+  DocTypeVerb,
+  DraftItem,
+  EmailAccountSummary,
+  ProposalItem,
+  TodoItem,
+  ViewFolder,
+} from "@/client/types";
+import {
+  applyFlagOp,
+  applyRevisionAwareUndo,
+  applyTriageOp,
+  type FlagActionKind,
+  type SplitCategory,
+  type ThreadStateModel,
+  type TriageActionKind,
+  type TriageUndoToken,
+} from "@/policy/triage";
+
+interface PerfSample {
+  readonly action: string;
+  readonly ms: number;
+  readonly ts: number;
+}
+
+interface ToastNotice {
+  readonly id: string;
+  readonly message: string;
+  readonly tone: "neutral" | "success" | "amber" | "error";
+  readonly undoable?: {
+    readonly threadId: string;
+    readonly token: TriageUndoToken;
+  };
+}
+
+interface PerfTelemetryHost {
+  mailclientPerf?: {
+    samples: PerfSample[];
+    summary: () => { count: number; p50: number; p95: number; p99: number; max: number };
+    reset: () => void;
+  };
+}
+
+function toStateModel(row: ConversationRow): ThreadStateModel {
+  return {
+    thread_id: row.thread_id,
+    email_account: row.email_account,
+    folder_state: row.folder_state,
+    split_category: row.split_category,
+    snooze_until: row.snooze_until,
+    reply_reminder_at: row.reply_reminder_at,
+    reply_reminder_active: row.reply_reminder_active,
+    thread_rev: row.thread_rev,
+    inbound_rev: row.inbound_rev,
+    last_triage_op_id: row.last_triage_op_id,
+    seen: row.seen,
+    starred: row.starred,
+    pinned: row.pinned,
+  };
+}
+
+const CACHE_KEY_CONVERSATIONS = "mailclient:v1:conversations";
+const CACHE_KEY_DETAILS = "mailclient:v1:details";
+
+function computePercentile(sorted: readonly number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return Number((sorted[idx] ?? 0).toFixed(2));
+}
+
+function makeOpId(): string {
+  const rand = Math.random().toString(16).slice(2, 10);
+  return `op_${Date.now().toString(16)}_${rand}`;
+}
+
+export const useMailStore = defineStore("mail", () => {
+  const boot = getBootPayload();
+  const currentUser = ref<string>(boot.user);
+  const accounts = ref<EmailAccountSummary[]>([]);
+  const selectedAccount = ref<string | null>(null);
+  const activeFolder = ref<ViewFolder>("inbox");
+  const activeSplit = ref<SplitCategory | "all">("all");
+  const searchQuery = ref<string>("");
+
+  const conversations = ref<ConversationRow[]>([]);
+  const selectedThreadId = ref<string | null>(null);
+  const detailCache = ref<Record<string, ConversationDetail>>({});
+  const proposals = ref<ProposalItem[]>([]);
+  const todos = ref<TodoItem[]>([]);
+  const presenceByThread = ref<Record<string, string[]>>({});
+  const typingByThread = ref<Record<string, string[]>>({});
+  const activeVerbs = ref<DocTypeVerb[]>([]);
+
+  const latestSeq = ref<number>(0);
+  const loading = ref<boolean>(false);
+  const toast = ref<ToastNotice | null>(null);
+  const perfSamples = ref<PerfSample[]>([]);
+
+  const showCommandPalette = ref<boolean>(false);
+  const showSnoozeDialog = ref<boolean>(false);
+  const snoozeMode = ref<"snooze" | "reply_reminder">("snooze");
+  const showLinkDialog = ref<boolean>(false);
+  const showTodoDialog = ref<boolean>(false);
+  const showComposer = ref<boolean>(false);
+  const activeDraft = ref<DraftItem | null>(null);
+
+  const host = window as unknown as PerfTelemetryHost;
+  host.mailclientPerf = {
+    samples: perfSamples.value,
+    summary: () => {
+      const sorted = perfSamples.value.map((s) => s.ms).toSorted((a, b) => a - b);
+      return {
+        count: sorted.length,
+        p50: computePercentile(sorted, 50),
+        p95: computePercentile(sorted, 95),
+        p99: computePercentile(sorted, 99),
+        max: sorted.length > 0 ? Number((sorted[sorted.length - 1] ?? 0).toFixed(2)) : 0,
+      };
+    },
+    reset: () => {
+      perfSamples.value.splice(0, perfSamples.value.length);
+    },
+  };
+
+  function recordLocalLatency(action: string, startMs: number): void {
+    requestAnimationFrame(() => {
+      const elapsed = Number((performance.now() - startMs).toFixed(2));
+      perfSamples.value.push({ action, ms: elapsed, ts: Date.now() });
+      if (perfSamples.value.length > 500) {
+        perfSamples.value.shift();
+      }
+    });
+  }
+
+  function showToast(notice: Omit<ToastNotice, "id">): void {
+    toast.value = { ...notice, id: makeOpId() };
+  }
+
+  const visibleConversations = computed<ConversationRow[]>(() => {
+    const query = searchQuery.value.trim().toLowerCase();
+    return conversations.value.filter((row) => {
+      if (selectedAccount.value && row.email_account !== selectedAccount.value) return false;
+      if (activeFolder.value === "starred" && !row.starred) return false;
+      if (activeFolder.value === "pinned" && !row.pinned) return false;
+      if (
+        activeFolder.value === "inbox" ||
+        activeFolder.value === "archived" ||
+        activeFolder.value === "snoozed" ||
+        activeFolder.value === "trashed"
+      ) {
+        if (row.folder_state !== activeFolder.value) return false;
+      }
+      if (activeFolder.value === "inbox" && activeSplit.value !== "all") {
+        if (row.split_category !== activeSplit.value) return false;
+      }
+      if (query) {
+        const hay = `${row.subject} ${row.snippet} ${row.participants.join(" ")}`.toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    });
+  });
+
+  const activeConversation = computed<ConversationDetail | null>(() => {
+    if (!selectedThreadId.value) return null;
+    return detailCache.value[selectedThreadId.value] ?? null;
+  });
+
+  const pendingProposalCount = computed<number>(
+    () => proposals.value.filter((p) => p.status === "proposed").length,
+  );
+
+  const openTodoCount = computed<number>(
+    () => todos.value.filter((t) => t.status === "Open").length,
+  );
+
+  async function hydrateFromCache(): Promise<void> {
+    try {
+      const cachedRows = await idbGet<ConversationRow[]>(CACHE_KEY_CONVERSATIONS);
+      if (Array.isArray(cachedRows) && cachedRows.length > 0 && conversations.value.length === 0) {
+        conversations.value = cachedRows;
+      }
+      const cachedDetails = await idbGet<Record<string, ConversationDetail>>(CACHE_KEY_DETAILS);
+      if (cachedDetails && typeof cachedDetails === "object") {
+        detailCache.value = { ...cachedDetails, ...detailCache.value };
+      }
+    } catch {
+      // IndexedDB unavailable in restricted environments; continue with network data.
+    }
+  }
+
+  async function persistCache(): Promise<void> {
+    try {
+      await idbSet(CACHE_KEY_CONVERSATIONS, conversations.value.slice(0, 200));
+      const trimmed: Record<string, ConversationDetail> = {};
+      const keys = Object.keys(detailCache.value).slice(-25);
+      for (const k of keys) {
+        const entry = detailCache.value[k];
+        if (entry) trimmed[k] = entry;
+      }
+      await idbSet(CACHE_KEY_DETAILS, trimmed);
+    } catch {
+      // Best-effort cache write.
+    }
+  }
+
+  async function bootstrap(): Promise<void> {
+    loading.value = true;
+    await hydrateFromCache();
+    try {
+      const [acctList, convRes, propList, todoList] = await Promise.all([
+        callMailApi<EmailAccountSummary[]>("list_accounts", {}, "GET"),
+        callMailApi<{ conversations: ConversationRow[]; total: number; latest_seq: number }>(
+          "list_conversations",
+          { folder: "all", limit: 200 },
+          "GET",
+        ),
+        callMailApi<ProposalItem[]>("list_proposals", { status: "proposed" }, "GET"),
+        callMailApi<TodoItem[]>("list_todos", { scope: "team", include_closed: true }, "GET"),
+      ]);
+      accounts.value = acctList;
+      conversations.value = convRes.conversations;
+      latestSeq.value = convRes.latest_seq;
+      proposals.value = propList;
+      todos.value = todoList;
+
+      if (!selectedThreadId.value && visibleConversations.value.length > 0) {
+        const first = visibleConversations.value[0];
+        if (first) {
+          await selectThread(first.thread_id);
+        }
+      }
+      void persistCache();
+    } catch (err) {
+      const msg = err instanceof MailApiError ? err.message : "Failed to load mailbox.";
+      showToast({ message: msg, tone: "error" });
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  async function selectThread(threadId: string, startMs?: number): Promise<void> {
+    const t0 = startMs ?? performance.now();
+    selectedThreadId.value = threadId;
+    const cached = detailCache.value[threadId];
+    if (cached) {
+      recordLocalLatency("select_cached_thread", t0);
+    }
+
+    const row = conversations.value.find((c) => c.thread_id === threadId);
+    if (row && !row.seen) {
+      void toggleFlag(threadId, "mark_read");
+    }
+
+    try {
+      const detail = await callMailApi<ConversationDetail>(
+        "get_conversation",
+        { thread_id: threadId, include_linked_context: true },
+        "GET",
+      );
+      detailCache.value = { ...detailCache.value, [threadId]: detail };
+      if (!cached) {
+        recordLocalLatency("select_cold_thread", t0);
+      }
+      const firstEntity = detail.context_lens.linked_entities[0];
+      if (firstEntity) {
+        void loadVerbsForEntity(firstEntity);
+      } else {
+        activeVerbs.value = [];
+      }
+      void prefetchNeighbors(threadId);
+      void persistCache();
+    } catch (err) {
+      const msg = err instanceof MailApiError ? err.message : "Failed to load conversation.";
+      showToast({ message: msg, tone: "error" });
+    }
+  }
+
+  async function prefetchNeighbors(currentId: string): Promise<void> {
+    const list = visibleConversations.value;
+    const idx = list.findIndex((c) => c.thread_id === currentId);
+    if (idx < 0) return;
+    const targets = list.slice(idx + 1, idx + 4);
+    for (const row of targets) {
+      if (detailCache.value[row.thread_id]) continue;
+      try {
+        const detail = await callMailApi<ConversationDetail>(
+          "get_conversation",
+          { thread_id: row.thread_id, include_linked_context: true },
+          "GET",
+        );
+        detailCache.value = { ...detailCache.value, [row.thread_id]: detail };
+      } catch {
+        // Prefetch failures are non-fatal.
+      }
+    }
+  }
+
+  function moveSelection(delta: number): void {
+    const t0 = performance.now();
+    const list = visibleConversations.value;
+    if (list.length === 0) return;
+    const currentIdx = list.findIndex((c) => c.thread_id === selectedThreadId.value);
+    const nextIdx =
+      currentIdx < 0
+        ? 0
+        : Math.min(list.length - 1, Math.max(0, currentIdx + delta));
+    const nextRow = list[nextIdx];
+    if (nextRow) {
+      void selectThread(nextRow.thread_id, t0);
+    }
+  }
+
+  async function runTriage(
+    threadId: string,
+    action: TriageActionKind,
+    options: {
+      snooze_until?: string;
+      reply_reminder_at?: string;
+      split_category?: SplitCategory;
+      via?: ActorVia;
+    } = {},
+  ): Promise<void> {
+    const t0 = performance.now();
+    const idx = conversations.value.findIndex((c) => c.thread_id === threadId);
+    const current = conversations.value[idx];
+    if (!current) return;
+
+    const opId = makeOpId();
+    const localResult = applyTriageOp(toStateModel(current), {
+      op_id: opId,
+      action,
+      snooze_until: options.snooze_until ?? null,
+      reply_reminder_at: options.reply_reminder_at ?? null,
+      split_category: options.split_category ?? null,
+      expected_thread_rev: current.thread_rev,
+    });
+
+    if (!localResult.ok) {
+      showToast({ message: localResult.message, tone: "amber" });
+      return;
+    }
+
+    const updatedRow: ConversationRow = {
+      ...current,
+      folder_state: localResult.state.folder_state,
+      split_category: localResult.state.split_category,
+      snooze_until: localResult.state.snooze_until,
+      reply_reminder_at: localResult.state.reply_reminder_at,
+      reply_reminder_active: localResult.state.reply_reminder_active,
+      thread_rev: localResult.state.thread_rev,
+      last_triage_op_id: localResult.state.last_triage_op_id,
+    };
+    conversations.value.splice(idx, 1, updatedRow);
+    recordLocalLatency(`triage:${action}`, t0);
+
+    showToast({
+      message:
+        action === "archive"
+          ? "Archived conversation."
+          : action === "snooze"
+            ? "Snoozed conversation."
+            : action === "trash"
+              ? "Moved to Trash."
+              : `Updated (${action}).`,
+      tone: "neutral",
+      undoable: { threadId, token: localResult.undo },
+    });
+
+    const nextVisible = visibleConversations.value[0];
+    if (selectedThreadId.value === threadId && nextVisible && nextVisible.thread_id !== threadId) {
+      void selectThread(nextVisible.thread_id);
+    }
+
+    try {
+      const serverRes = await callMailApi<{
+        status: string;
+        thread_rev?: number;
+        inbound_rev?: number;
+        folder_state?: ConversationRow["folder_state"];
+      }>(
+        "triage",
+        {
+          thread_id: threadId,
+          action,
+          op_id: opId,
+          snooze_until: options.snooze_until,
+          reply_reminder_at: options.reply_reminder_at,
+          split_category: options.split_category,
+          expected_thread_rev: current.thread_rev,
+        },
+        "POST",
+        options.via ?? "human_ui",
+      );
+      if (serverRes.status === "proposed") {
+        conversations.value.splice(idx, 1, current);
+        await refreshProposals();
+        showToast({ message: "Added to Agent Proposal Lane for human review.", tone: "amber" });
+      }
+      void persistCache();
+    } catch (err) {
+      conversations.value.splice(idx, 1, current);
+      const msg = err instanceof MailApiError ? err.message : "Triage failed.";
+      showToast({ message: msg, tone: "error" });
+    }
+  }
+
+  async function undoLastTriage(via: ActorVia = "human_ui"): Promise<void> {
+    const currentToast = toast.value;
+    if (!currentToast?.undoable) return;
+    const { threadId, token } = currentToast.undoable;
+    const t0 = performance.now();
+    const idx = conversations.value.findIndex((c) => c.thread_id === threadId);
+    const row = conversations.value[idx];
+    if (!row) return;
+
+    const undoOpId = makeOpId();
+    const localUndo = applyRevisionAwareUndo(toStateModel(row), token, undoOpId);
+    if (!localUndo.ok) {
+      showToast({ message: localUndo.message, tone: "amber" });
+      return;
+    }
+
+    conversations.value.splice(idx, 1, {
+      ...row,
+      folder_state: localUndo.state.folder_state,
+      snooze_until: localUndo.state.snooze_until,
+      reply_reminder_at: localUndo.state.reply_reminder_at,
+      reply_reminder_active: localUndo.state.reply_reminder_active,
+      split_category: localUndo.state.split_category,
+      thread_rev: localUndo.state.thread_rev,
+      last_triage_op_id: localUndo.state.last_triage_op_id,
+    });
+    recordLocalLatency("undo_triage", t0);
+
+    try {
+      await callMailApi(
+        "undo_triage",
+        { thread_id: threadId, target_op_id: token.op_id, op_id: undoOpId },
+        "POST",
+        via,
+      );
+      showToast({ message: "Undid last triage action.", tone: "success" });
+      void selectThread(threadId);
+    } catch (err) {
+      conversations.value.splice(idx, 1, row);
+      const msg = err instanceof MailApiError ? err.message : "Cannot undo.";
+      showToast({ message: msg, tone: "amber" });
+    }
+  }
+
+  async function toggleFlag(
+    threadId: string,
+    action: FlagActionKind,
+    via: ActorVia = "human_ui",
+  ): Promise<void> {
+    const t0 = performance.now();
+    const idx = conversations.value.findIndex((c) => c.thread_id === threadId);
+    const row = conversations.value[idx];
+    if (!row) return;
+
+    const next = applyFlagOp(toStateModel(row), action);
+    conversations.value.splice(idx, 1, {
+      ...row,
+      seen: next.seen,
+      starred: next.starred,
+      pinned: next.pinned,
+    });
+    recordLocalLatency(`flag:${action}`, t0);
+
+    try {
+      await callMailApi("toggle_flag", { thread_id: threadId, action }, "POST", via);
+    } catch (err) {
+      conversations.value.splice(idx, 1, row);
+      const msg = err instanceof MailApiError ? err.message : "Failed to update flag.";
+      showToast({ message: msg, tone: "error" });
+    }
+  }
+
+  async function refreshProposals(): Promise<void> {
+    proposals.value = await callMailApi<ProposalItem[]>("list_proposals", { status: "proposed" }, "GET");
+  }
+
+  async function decideProposal(
+    proposalId: string,
+    decision: "accept" | "reject",
+    note = "",
+  ): Promise<void> {
+    const t0 = performance.now();
+    try {
+      await callMailApi("decide_proposal", { proposal_id: proposalId, decision, note }, "POST");
+      recordLocalLatency(`proposal:${decision}`, t0);
+      await Promise.all([refreshProposals(), bootstrap()]);
+      if (selectedThreadId.value) {
+        await selectThread(selectedThreadId.value);
+      }
+      showToast({
+        message: decision === "accept" ? "Proposal applied." : "Proposal rejected.",
+        tone: decision === "accept" ? "success" : "neutral",
+      });
+    } catch (err) {
+      const msg = err instanceof MailApiError ? err.message : "Proposal action failed.";
+      showToast({ message: msg, tone: "amber" });
+    }
+  }
+
+  async function linkDocType(
+    threadId: string,
+    linkDoctype: string,
+    linkName: string,
+    via: ActorVia = "human_ui",
+  ): Promise<void> {
+    try {
+      await callMailApi(
+        "link_doctype",
+        { thread_id: threadId, link_doctype: linkDoctype, link_name: linkName },
+        "POST",
+        via,
+      );
+      await selectThread(threadId);
+      showToast({ message: `Linked ${linkDoctype} ${linkName} to Activity Log.`, tone: "success" });
+    } catch (err) {
+      const msg = err instanceof MailApiError ? err.message : "Failed to link DocType.";
+      showToast({ message: msg, tone: "error" });
+    }
+  }
+
+  async function loadVerbsForEntity(entity: ContextEntity): Promise<void> {
+    try {
+      activeVerbs.value = await callMailApi<DocTypeVerb[]>(
+        "list_doctype_verbs",
+        { doctype: entity.doctype, docname: entity.name },
+        "GET",
+      );
+    } catch {
+      activeVerbs.value = [];
+    }
+  }
+
+  async function executeVerb(
+    threadId: string,
+    verb: DocTypeVerb,
+    params: Record<string, unknown> = {},
+    via: ActorVia = "human_ui",
+  ): Promise<void> {
+    try {
+      await callMailApi(
+        "execute_doctype_verb",
+        {
+          thread_id: threadId,
+          doctype: verb.doctype,
+          docname: verb.docname,
+          verb: verb.verb,
+          expected_modified: verb.expected_modified,
+          params,
+        },
+        "POST",
+        via,
+      );
+      await selectThread(threadId);
+      showToast({ message: `Executed: ${verb.label}`, tone: "success" });
+    } catch (err) {
+      const msg = err instanceof MailApiError ? err.message : "DocType action failed.";
+      showToast({ message: msg, tone: "error" });
+    }
+  }
+
+  async function createTodo(
+    payload: {
+      thread_id: string;
+      allocated_to: string;
+      description: string;
+      priority: "High" | "Medium" | "Low";
+      due_date?: string;
+    },
+    via: ActorVia = "human_ui",
+  ): Promise<void> {
+    try {
+      await callMailApi("create_todo", payload, "POST", via);
+      todos.value = await callMailApi<TodoItem[]>("list_todos", { scope: "team", include_closed: true }, "GET");
+      await selectThread(payload.thread_id);
+      showToast({ message: `Assigned ToDo to ${payload.allocated_to}.`, tone: "success" });
+    } catch (err) {
+      const msg = err instanceof MailApiError ? err.message : "Failed to assign ToDo.";
+      showToast({ message: msg, tone: "error" });
+    }
+  }
+
+  async function updateTodoStatus(
+    todoName: string,
+    status: "Open" | "Closed" | "Cancelled",
+    via: ActorVia = "human_ui",
+  ): Promise<void> {
+    try {
+      await callMailApi("update_todo", { todo_name: todoName, status }, "POST", via);
+      todos.value = await callMailApi<TodoItem[]>("list_todos", { scope: "team", include_closed: true }, "GET");
+      if (selectedThreadId.value) {
+        await selectThread(selectedThreadId.value);
+      }
+      showToast({ message: `ToDo marked ${status}.`, tone: "success" });
+    } catch (err) {
+      const msg = err instanceof MailApiError ? err.message : "Failed to update ToDo.";
+      showToast({ message: msg, tone: "error" });
+    }
+  }
+
+  async function addComment(threadId: string, content: string, via: ActorVia = "human_ui"): Promise<void> {
+    try {
+      await callMailApi("add_comment", { thread_id: threadId, content }, "POST", via);
+      await selectThread(threadId);
+      showToast({ message: "Posted internal team note.", tone: "success" });
+    } catch (err) {
+      const msg = err instanceof MailApiError ? err.message : "Failed to post note.";
+      showToast({ message: msg, tone: "error" });
+    }
+  }
+
+  async function openReplyComposer(threadId?: string): Promise<void> {
+    const targetId = threadId ?? selectedThreadId.value;
+    const detail = targetId ? detailCache.value[targetId] : null;
+    if (detail && detail.drafts.length > 0 && detail.drafts[0]) {
+      activeDraft.value = detail.drafts[0];
+    } else {
+      activeDraft.value = null;
+    }
+    showComposer.value = true;
+    if (targetId) {
+      try {
+        await callMailApi("acquire_claim", { thread_id: targetId, kind: "drafting" }, "POST");
+      } catch (err) {
+        if (err instanceof MailApiError) {
+          showToast({ message: err.message, tone: "amber" });
+        }
+      }
+    }
+  }
+
+  async function saveDraft(
+    payload: {
+      email_account: string;
+      thread_id?: string | null;
+      draft_id?: string | null;
+      recipients: string[];
+      subject: string;
+      body_html: string;
+      rationale?: string;
+    },
+    via: ActorVia = "human_ui",
+  ): Promise<DraftItem | null> {
+    try {
+      const draft = await callMailApi<DraftItem>("upsert_draft", payload, "POST", via);
+      activeDraft.value = draft;
+      if (payload.thread_id) {
+        await selectThread(payload.thread_id);
+      }
+      return draft;
+    } catch (err) {
+      const msg = err instanceof MailApiError ? err.message : "Failed to save draft.";
+      showToast({ message: msg, tone: "error" });
+      return null;
+    }
+  }
+
+  async function sealAndQueueDraft(draftId: string, undoWindowSeconds = 5): Promise<DraftItem | null> {
+    try {
+      const sealed = await callMailApi<DraftItem>(
+        "seal_and_send",
+        { draft_id: draftId, undo_window_seconds: undoWindowSeconds },
+        "POST",
+        "human_ui",
+      );
+      activeDraft.value = sealed;
+      showToast({
+        message: `Sealed (${sealed.sealed_sha256?.slice(0, 10) ?? ""}). Sending in ${undoWindowSeconds}s.`,
+        tone: "success",
+      });
+      return sealed;
+    } catch (err) {
+      const msg = err instanceof MailApiError ? err.message : "Send blocked.";
+      showToast({ message: msg, tone: "error" });
+      return null;
+    }
+  }
+
+  async function releaseSealedDraftNow(draftId: string): Promise<boolean> {
+    try {
+      await callMailApi("release_send", { draft_id: draftId, force_immediate: true }, "POST", "human_ui");
+      showComposer.value = false;
+      activeDraft.value = null;
+      await bootstrap();
+      if (selectedThreadId.value) {
+        await selectThread(selectedThreadId.value);
+      }
+      showToast({ message: "Message sent and recorded in Frappe Communication.", tone: "success" });
+      return true;
+    } catch (err) {
+      const msg = err instanceof MailApiError ? err.message : "Send release failed.";
+      showToast({ message: msg, tone: "error" });
+      return false;
+    }
+  }
+
+  async function cancelSealedSend(draftId: string): Promise<void> {
+    try {
+      const restored = await callMailApi<DraftItem>("cancel_send", { draft_id: draftId }, "POST", "human_ui");
+      activeDraft.value = restored;
+      showToast({ message: "Send canceled. Draft returned to editing.", tone: "neutral" });
+    } catch (err) {
+      const msg = err instanceof MailApiError ? err.message : "Cancel send failed.";
+      showToast({ message: msg, tone: "error" });
+    }
+  }
+
+  return {
+    currentUser,
+    accounts,
+    selectedAccount,
+    activeFolder,
+    activeSplit,
+    searchQuery,
+    conversations,
+    visibleConversations,
+    selectedThreadId,
+    activeConversation,
+    detailCache,
+    proposals,
+    pendingProposalCount,
+    todos,
+    openTodoCount,
+    presenceByThread,
+    typingByThread,
+    activeVerbs,
+    latestSeq,
+    loading,
+    toast,
+    perfSamples,
+    showCommandPalette,
+    showSnoozeDialog,
+    snoozeMode,
+    showLinkDialog,
+    showTodoDialog,
+    showComposer,
+    activeDraft,
+    bootstrap,
+    selectThread,
+    moveSelection,
+    runTriage,
+    undoLastTriage,
+    toggleFlag,
+    refreshProposals,
+    decideProposal,
+    linkDocType,
+    executeVerb,
+    createTodo,
+    updateTodoStatus,
+    addComment,
+    openReplyComposer,
+    saveDraft,
+    sealAndQueueDraft,
+    releaseSealedDraftNow,
+    cancelSealedSend,
+    showToast,
+  };
+});

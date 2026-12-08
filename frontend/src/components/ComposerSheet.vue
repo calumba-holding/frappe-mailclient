@@ -1,0 +1,236 @@
+<script setup lang="ts">
+import { computed, onUnmounted, ref, watch } from "vue";
+import { Lock, Send, Undo2, X } from "lucide-vue-next";
+import { useMailStore } from "@/stores/mail";
+
+const store = useMailStore();
+
+const account = ref<string>("");
+const toField = ref<string>("");
+const subjectField = ref<string>("");
+const bodyField = ref<string>("");
+const countdown = ref<number>(0);
+let timerHandle: ReturnType<typeof setInterval> | null = null;
+
+function clearTimer(): void {
+  if (timerHandle !== null) {
+    clearInterval(timerHandle);
+    timerHandle = null;
+  }
+}
+
+watch(
+  () => [store.showComposer, store.activeDraft, store.activeConversation] as const,
+  ([open, draft, conv]) => {
+    if (!open) {
+      clearTimer();
+      return;
+    }
+    if (draft) {
+      account.value = draft.email_account || conv?.thread.email_account || store.accounts[0]?.name || "";
+      toField.value = draft.recipients.join(", ");
+      subjectField.value = draft.subject;
+      bodyField.value = draft.body_html.replaceAll("<p>", "").replaceAll("</p>", "\n").trim();
+    } else if (conv) {
+      account.value = conv.thread.email_account;
+      const lastSender = conv.messages[conv.messages.length - 1]?.sender || "";
+      toField.value = lastSender;
+      subjectField.value = conv.thread.subject.startsWith("Re:")
+        ? conv.thread.subject
+        : `Re: ${conv.thread.subject}`;
+      bodyField.value = "";
+    } else {
+      account.value = store.selectedAccount || store.accounts[0]?.name || "";
+      toField.value = "";
+      subjectField.value = "";
+      bodyField.value = "";
+    }
+  },
+  { immediate: true },
+);
+
+const isQueued = computed(() => store.activeDraft?.draft_state === "queued_undo");
+
+async function handleSaveDraft(): Promise<string | null> {
+  const recipients = toField.value
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const paragraphs = bodyField.value
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => `<p>${line}</p>`)
+    .join("");
+  const saved = await store.saveDraft({
+    email_account: account.value,
+    thread_id: store.activeConversation?.thread.thread_id ?? null,
+    draft_id: store.activeDraft?.name ?? null,
+    recipients,
+    subject: subjectField.value,
+    body_html: paragraphs || "<p></p>",
+  });
+  return saved?.name ?? null;
+}
+
+async function handleSealAndSend(): Promise<void> {
+  const draftId = await handleSaveDraft();
+  if (!draftId) return;
+  const sealed = await store.sealAndQueueDraft(draftId, 5);
+  if (!sealed) return;
+  countdown.value = 5;
+  clearTimer();
+  timerHandle = setInterval(() => {
+    countdown.value -= 1;
+    if (countdown.value <= 0) {
+      clearTimer();
+      void store.releaseSealedDraftNow(draftId);
+    }
+  }, 1000);
+}
+
+async function handleUndoSend(): Promise<void> {
+  clearTimer();
+  countdown.value = 0;
+  if (store.activeDraft) {
+    await store.cancelSealedSend(store.activeDraft.name);
+  }
+}
+
+async function handleSendNow(): Promise<void> {
+  clearTimer();
+  countdown.value = 0;
+  if (store.activeDraft) {
+    await store.releaseSealedDraftNow(store.activeDraft.name);
+  }
+}
+
+onUnmounted(clearTimer);
+</script>
+
+<template>
+  <div
+    v-if="store.showComposer"
+    class="fixed bottom-4 right-4 z-40 flex w-[560px] flex-col rounded-lg border border-[#d6d6d0] bg-white shadow-xl"
+    data-testid="composer-sheet"
+  >
+    <div class="flex items-center justify-between border-b border-[#e5e5e0] bg-[#f6f6f3] px-4 py-2.5">
+      <div class="flex items-center gap-2">
+        <span class="text-[13px] font-semibold text-[#141413]">
+          {{ store.activeDraft?.actor_kind === "mcp_agent" ? "Review agent draft" : "Compose reply" }}
+        </span>
+        <span
+          v-if="store.activeDraft?.payload_sha256"
+          class="font-mono text-[10.5px] text-[#5c5c57]"
+          data-testid="draft-sha"
+        >
+          {{ store.activeDraft.payload_sha256.slice(0, 12) }}
+        </span>
+      </div>
+      <button
+        type="button"
+        class="rounded p-1 text-[#5c5c57] hover:bg-[#e5e5e0]"
+        aria-label="Close composer"
+        @click="store.showComposer = false"
+      >
+        <X class="h-4 w-4" />
+      </button>
+    </div>
+
+    <div class="space-y-2 border-b border-[#efefe9] px-4 py-2.5 text-[12.5px]">
+      <div class="flex items-center gap-2">
+        <label class="w-16 text-[#7a7a74]" for="mc-from">From</label>
+        <select
+          id="mc-from"
+          v-model="account"
+          class="flex-1 rounded border border-[#e5e5e0] bg-white px-2 py-1 text-[#141413]"
+          data-testid="composer-account"
+        >
+          <option v-for="acct in store.accounts" :key="acct.name" :value="acct.name">
+            {{ acct.label }} ({{ acct.email_id }})
+          </option>
+        </select>
+      </div>
+      <div class="flex items-center gap-2">
+        <label class="w-16 text-[#7a7a74]" for="mc-to">To</label>
+        <input
+          id="mc-to"
+          v-model="toField"
+          type="text"
+          placeholder="recipient@company.com"
+          class="flex-1 rounded border border-[#e5e5e0] px-2 py-1 text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+          data-testid="composer-to"
+        />
+      </div>
+      <div class="flex items-center gap-2">
+        <label class="w-16 text-[#7a7a74]" for="mc-subject">Subject</label>
+        <input
+          id="mc-subject"
+          v-model="subjectField"
+          type="text"
+          class="flex-1 rounded border border-[#e5e5e0] px-2 py-1 text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+          data-testid="composer-subject"
+        />
+      </div>
+    </div>
+
+    <textarea
+      v-model="bodyField"
+      rows="7"
+      placeholder="Write your message. Press ⌘Enter to create a human Send Seal..."
+      class="w-full resize-none px-4 py-3 text-[13.5px] leading-relaxed text-[#141413] focus:outline-none"
+      data-testid="composer-body"
+      @keydown.meta.enter.prevent="handleSealAndSend"
+      @keydown.ctrl.enter.prevent="handleSealAndSend"
+    />
+
+    <div class="flex items-center justify-between border-t border-[#e5e5e0] bg-[#fafaf8] px-4 py-2.5">
+      <div v-if="isQueued" class="flex items-center gap-2 text-[12px] text-[#15803d]" data-testid="undo-send-bar">
+        <Lock class="h-3.5 w-3.5" />
+        <span>Sealed by {{ store.activeDraft?.sealed_by }} · Sending in {{ countdown }}s</span>
+      </div>
+      <div v-else class="text-[11.5px] text-[#7a7a74]">
+        Human Send Seal required before outbound delivery
+      </div>
+
+      <div class="flex items-center gap-2">
+        <template v-if="isQueued">
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 rounded border border-[#d6d6d0] bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#141413]"
+            data-testid="undo-send-button"
+            @click="handleUndoSend"
+          >
+            <Undo2 class="h-3.5 w-3.5" /> Undo send
+          </button>
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 rounded bg-[#15803d] px-3 py-1.5 text-[12px] font-medium text-white"
+            data-testid="send-now-button"
+            @click="handleSendNow"
+          >
+            Send now
+          </button>
+        </template>
+        <template v-else>
+          <button
+            type="button"
+            class="rounded border border-[#d6d6d0] bg-white px-2.5 py-1.5 text-[12px] text-[#444440]"
+            data-testid="save-draft-button"
+            @click="handleSaveDraft"
+          >
+            Save draft
+          </button>
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded bg-[#1d4ed8] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#1e40af]"
+            data-testid="seal-send-button"
+            @click="handleSealAndSend"
+          >
+            <Send class="h-3.5 w-3.5" /> Seal &amp; Send
+          </button>
+        </template>
+      </div>
+    </div>
+  </div>
+</template>

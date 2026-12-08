@@ -21,10 +21,8 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.52.0",
-    "fast-check": "^4.11.0",
     "knip": "^5.54.0",
     "oxlint": "^1.0.0",
-    "prettier": "^3.5.3",
     "typescript": "^5.8.3"
   }
 }

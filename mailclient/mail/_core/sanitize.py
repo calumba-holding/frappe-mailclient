@@ -69,21 +69,31 @@ class _TextExtractor(HTMLParser):
         super().__init__()
         self._chunks: list[str] = []
         self._skip_depth = 0
+        self._hidden_stack: list[bool] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in {"script", "style"}:
+        is_hidden = tag in {"script", "style"}
+        if not is_hidden:
+            for key, value in attrs:
+                if key == "style" and value:
+                    compact = "".join(value.lower().split())
+                    if "display:none" in compact or "visibility:hidden" in compact or "opacity:0" in compact:
+                        is_hidden = True
+                        break
+        self._hidden_stack.append(is_hidden)
+        if is_hidden:
             self._skip_depth += 1
             return
-        for key, value in attrs:
-            if key == "style" and value:
-                compact = "".join(value.lower().split())
-                if "display:none" in compact or "visibility:hidden" in compact or "opacity:0" in compact:
-                    self._skip_depth += 1
-                    return
+        if tag in {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4"}:
+            self._chunks.append(" ")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in {"script", "style"} and self._skip_depth > 0:
-            self._skip_depth -= 1
+        if self._hidden_stack:
+            was_hidden = self._hidden_stack.pop()
+            if was_hidden and self._skip_depth > 0:
+                self._skip_depth -= 1
+        if tag in {"p", "div", "li", "tr", "h1", "h2", "h3", "h4"} and self._skip_depth == 0:
+            self._chunks.append(" ")
 
     def handle_data(self, data: str) -> None:
         if self._skip_depth == 0:
@@ -91,6 +101,68 @@ class _TextExtractor(HTMLParser):
 
     def get_text(self) -> str:
         return " ".join("".join(self._chunks).split())
+
+
+class _HiddenElementStripper(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self._out: list[str] = []
+        self._skip_depth = 0
+        self._hidden_stack: list[bool] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        is_hidden = tag in {"script", "style"}
+        if not is_hidden:
+            for key, value in attrs:
+                if key == "style" and value:
+                    compact = "".join(value.lower().split())
+                    if "display:none" in compact or "visibility:hidden" in compact or "opacity:0" in compact:
+                        is_hidden = True
+                        break
+        self._hidden_stack.append(is_hidden)
+        if is_hidden:
+            self._skip_depth += 1
+            return
+        if self._skip_depth == 0:
+            attr_parts = []
+            for key, value in attrs:
+                if value is None:
+                    attr_parts.append(key)
+                else:
+                    escaped = value.replace('"', "&quot;")
+                    attr_parts.append(f'{key}="{escaped}"')
+            joined = (" " + " ".join(attr_parts)) if attr_parts else ""
+            self._out.append(f"<{tag}{joined}>")
+
+    def handle_endtag(self, tag: str) -> None:
+        was_hidden = self._hidden_stack.pop() if self._hidden_stack else False
+        if was_hidden and self._skip_depth > 0:
+            self._skip_depth -= 1
+            return
+        if self._skip_depth == 0:
+            self._out.append(f"</{tag}>")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0:
+            self._out.append(data)
+
+    def handle_entityref(self, name: str) -> None:
+        if self._skip_depth == 0:
+            self._out.append(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        if self._skip_depth == 0:
+            self._out.append(f"&#{name};")
+
+    def get_html(self) -> str:
+        return "".join(self._out)
+
+
+def _strip_hidden_elements(raw_html: str) -> str:
+    stripper = _HiddenElementStripper()
+    stripper.feed(raw_html)
+    stripper.close()
+    return stripper.get_html()
 
 
 def strip_invisible_chars(value: str) -> str:
@@ -133,7 +205,7 @@ def normalize_email_list(values: list[str]) -> list[str]:
 
 
 def sanitize_email_html(raw_html: str) -> str:
-    cleaned = strip_invisible_chars(raw_html)
+    cleaned = _strip_hidden_elements(strip_invisible_chars(raw_html))
     return nh3.clean(
         cleaned,
         tags=ALLOWED_HTML_TAGS,
@@ -144,9 +216,9 @@ def sanitize_email_html(raw_html: str) -> str:
 
 
 def html_to_plain_text(raw_html: str) -> str:
-    sanitized = sanitize_email_html(raw_html)
+    stripped = _strip_hidden_elements(strip_invisible_chars(raw_html))
     parser = _TextExtractor()
-    parser.feed(sanitized)
+    parser.feed(stripped)
     parser.close()
     return strip_invisible_chars(parser.get_text())
 
