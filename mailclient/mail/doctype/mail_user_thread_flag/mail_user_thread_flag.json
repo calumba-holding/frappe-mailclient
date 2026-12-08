@@ -1,0 +1,35 @@
+{
+  "actions": [],
+  "autoname": "field:flag_key",
+  "creation": "2026-12-08 00:00:00.000000",
+  "doctype": "DocType",
+  "engine": "InnoDB",
+  "field_order": [
+    "flag_key",
+    "thread_id",
+    "user",
+    "seen",
+    "starred",
+    "pinned"
+  ],
+  "fields": [
+    {"fieldname": "flag_key", "fieldtype": "Data", "label": "Flag Key", "reqd": 1, "unique": 1},
+    {"fieldname": "thread_id", "fieldtype": "Link", "label": "Thread ID", "options": "Mail Thread State", "reqd": 1, "search_index": 1},
+    {"fieldname": "user", "fieldtype": "Link", "label": "User", "options": "User", "reqd": 1, "search_index": 1},
+    {"fieldname": "seen", "fieldtype": "Check", "label": "Seen", "default": "0"},
+    {"fieldname": "starred", "fieldtype": "Check", "label": "Starred", "default": "0"},
+    {"fieldname": "pinned", "fieldtype": "Check", "label": "Pinned", "default": "0"}
+  ],
+  "links": [],
+  "modified": "2026-12-08 00:00:00.000000",
+  "modified_by": "Administrator",
+  "module": "Mail",
+  "name": "Mail User Thread Flag",
+  "owner": "Administrator",
+  "permissions": [
+    {"create": 1, "delete": 1, "read": 1, "role": "System Manager", "write": 1}
+  ],
+  "sort_field": "modified",
+  "sort_order": "DESC",
+  "states": []
+}

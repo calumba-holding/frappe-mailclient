@@ -1,0 +1,56 @@
+services:
+  db:
+    image: mariadb:11.8
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --skip-character-set-client-handshake
+      - --skip-innodb-read-only-compressed
+    environment:
+      MYSQL_ROOT_PASSWORD: admin
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  redis-cache:
+    image: redis:7.4-alpine
+
+  redis-queue:
+    image: redis:7.4-alpine
+
+  backend:
+    image: ccm-e2e-frappe:16.56.0
+    depends_on:
+      db:
+        condition: service_healthy
+      redis-cache:
+        condition: service_started
+      redis-queue:
+        condition: service_started
+    volumes:
+      - ..:/home/frappe/frappe-bench/apps/mailclient
+      - bench-sites:/home/frappe/frappe-bench/sites
+    ports:
+      - "18000:8000"
+    environment:
+      FRAPPE_SITE_NAME_HEADER: mailclient.localhost
+      GUNICORN_WORKERS: "2"
+      GUNICORN_THREADS: "4"
+    entrypoint: ["/bin/bash", "/home/frappe/frappe-bench/apps/mailclient/docker/boot-frappe.sh"]
+
+  socketio:
+    image: ccm-e2e-frappe:16.56.0
+    depends_on:
+      backend:
+        condition: service_healthy
+    volumes:
+      - ..:/home/frappe/frappe-bench/apps/mailclient
+      - bench-sites:/home/frappe/frappe-bench/sites
+    ports:
+      - "19000:9000"
+    entrypoint: ["/bin/bash", "/home/frappe/frappe-bench/apps/mailclient/docker/boot-socketio.sh"]
+
+volumes:
+  bench-sites:

@@ -1,0 +1,51 @@
+{
+  "actions": [],
+  "autoname": "hash",
+  "creation": "2026-12-08 00:00:00.000000",
+  "doctype": "DocType",
+  "engine": "InnoDB",
+  "field_order": [
+    "thread_id",
+    "email_account",
+    "proposer_user",
+    "via",
+    "op_kind",
+    "status",
+    "base_thread_rev",
+    "target_draft",
+    "target_block_id",
+    "target_block_sha256",
+    "args_json",
+    "rationale",
+    "decided_by",
+    "decision_note"
+  ],
+  "fields": [
+    {"fieldname": "thread_id", "fieldtype": "Link", "label": "Thread ID", "options": "Mail Thread State", "reqd": 1, "search_index": 1},
+    {"fieldname": "email_account", "fieldtype": "Link", "label": "Email Account", "options": "Email Account", "reqd": 1, "search_index": 1},
+    {"fieldname": "proposer_user", "fieldtype": "Link", "label": "Proposer User", "options": "User", "reqd": 1},
+    {"fieldname": "via", "fieldtype": "Select", "label": "Via", "options": "human_ui\nmcp\nwebmcp", "default": "mcp"},
+    {"fieldname": "op_kind", "fieldtype": "Select", "label": "Op Kind", "options": "archive\nsnooze\nlink_doctype\nassign_todo\ndraft_patch\ndraft_reply\nworkflow_action", "reqd": 1},
+    {"fieldname": "status", "fieldtype": "Select", "label": "Status", "options": "proposed\napplied\nrejected\nsuperseded", "default": "proposed", "search_index": 1},
+    {"fieldname": "base_thread_rev", "fieldtype": "Int", "label": "Base Thread Revision", "default": "1"},
+    {"fieldname": "target_draft", "fieldtype": "Link", "label": "Target Draft", "options": "Mail Draft"},
+    {"fieldname": "target_block_id", "fieldtype": "Data", "label": "Target Block ID"},
+    {"fieldname": "target_block_sha256", "fieldtype": "Data", "label": "Target Block SHA256"},
+    {"fieldname": "args_json", "fieldtype": "Long Text", "label": "Args JSON"},
+    {"fieldname": "rationale", "fieldtype": "Small Text", "label": "Rationale"},
+    {"fieldname": "decided_by", "fieldtype": "Link", "label": "Decided By", "options": "User"},
+    {"fieldname": "decision_note", "fieldtype": "Small Text", "label": "Decision Note"}
+  ],
+  "links": [],
+  "modified": "2026-12-08 00:00:00.000000",
+  "modified_by": "Administrator",
+  "module": "Mail",
+  "name": "Mail Proposal",
+  "owner": "Administrator",
+  "permissions": [
+    {"create": 1, "delete": 1, "read": 1, "role": "System Manager", "write": 1}
+  ],
+  "sort_field": "creation",
+  "sort_order": "DESC",
+  "states": []
+}

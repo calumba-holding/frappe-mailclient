@@ -1,0 +1,29 @@
+# Dependencies and caches
+node_modules/
+.pnpm-store/
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.cache/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.vitest/
+states/
+*.tla.old
+
+# Built frontend assets (rebuilt deterministically via pnpm build)
+mailclient/public/frontend/
+mailclient/www/mailclient.html
+
+# Test outputs (curated proof artifacts live under proof/)
+test-results/
+playwright-report/
+blob-report/
+coverage/
+*.log
+.env
+.DS_Store

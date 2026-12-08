@@ -1,0 +1,30 @@
+{
+  "name": "frappe-mailclient",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "packageManager": "pnpm@12.5.1",
+  "scripts": {
+    "dev": "pnpm --dir frontend dev",
+    "build": "pnpm --dir frontend build",
+    "typecheck": "pnpm --dir frontend typecheck",
+    "lint": "oxlint --config .oxlintrc.json frontend/src realtime e2e",
+    "knip": "knip --config knip.json",
+    "test:frontend": "pnpm --dir frontend test:run",
+    "test:e2e": "playwright test",
+    "guard": "uv run python scripts/guard.py",
+    "specs": "uv run python scripts/verify_specs.py",
+    "check:all": "pnpm guard && pnpm specs && uv run ruff check mailclient scripts tests && uv run mypy && pnpm typecheck && pnpm lint && pnpm knip"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.52.0",
+    "fast-check": "^4.11.0",
+    "knip": "^5.54.0",
+    "oxlint": "^1.0.0",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.3"
+  }
+}

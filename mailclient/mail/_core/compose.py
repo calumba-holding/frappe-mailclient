@@ -1,0 +1,518 @@
+"""Collaborative drafts, block-level patches, cryptographic human Send Seal, and outbound delivery."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import frappe
+
+from mailclient.mail._core.accounts import assert_account_access, is_agent_user
+from mailclient.mail._core.errors import (
+    HumanSealRequiredError,
+    NotFoundError,
+    ValidationError,
+)
+from mailclient.mail._core.events import record_event
+from mailclient.mail._core.sanitize import (
+    normalize_email_list,
+    sanitize_email_html,
+    validate_no_header_injection,
+)
+from mailclient.mail._core.triage_policy import (
+    ActorVia,
+    DraftBlock,
+    apply_block_patch,
+    compute_draft_payload_sha256,
+    make_draft_block,
+    validate_send_seal,
+)
+from mailclient.mail._core.write_trace import record_db_write
+
+
+def _now_utc() -> datetime:
+    return datetime.now(UTC)
+
+
+def _format_dt(dt: datetime) -> str:
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _serialize_blocks(blocks: tuple[DraftBlock, ...]) -> tuple[str, str]:
+    blocks_payload = [
+        {"block_id": b.block_id, "html": b.html, "sha256": b.sha256}
+        for b in blocks
+    ]
+    rendered = "\n".join(b.html for b in blocks)
+    return json.dumps(blocks_payload), rendered
+
+
+def _parse_blocks(raw_json: str) -> tuple[DraftBlock, ...]:
+    parsed = json.loads(raw_json or "[]")
+    blocks: list[DraftBlock] = []
+    for item in parsed:
+        blocks.append(make_draft_block(str(item["block_id"]), sanitize_email_html(str(item["html"]))))
+    return tuple(blocks)
+
+
+def _recompute_payload_hash(doc: Any) -> str:
+    return compute_draft_payload_sha256(
+        draft_id=str(doc.name),
+        email_account=str(doc.email_account),
+        recipients=json.loads(str(doc.recipients_json or "[]")),
+        cc=json.loads(str(doc.cc_json or "[]")),
+        bcc=json.loads(str(doc.bcc_json or "[]")),
+        subject=str(doc.subject or ""),
+        body_html=str(doc.body_html or ""),
+        attachment_hashes=json.loads(str(doc.attachment_files_json or "[]")),
+        base_inbound_rev=int(doc.base_inbound_rev or 1),
+    )
+
+
+def _serialize_draft(doc: Any) -> dict[str, Any]:
+    return {
+        "name": str(doc.name),
+        "thread_id": str(doc.thread_id) if doc.thread_id else None,
+        "email_account": str(doc.email_account),
+        "owner_user": str(doc.owner_user),
+        "actor_kind": str(doc.actor_kind),
+        "draft_state": str(doc.draft_state),
+        "base_thread_rev": int(doc.base_thread_rev or 1),
+        "base_inbound_rev": int(doc.base_inbound_rev or 1),
+        "draft_revision": int(doc.draft_revision or 1),
+        "recipients": json.loads(str(doc.recipients_json or "[]")),
+        "cc": json.loads(str(doc.cc_json or "[]")),
+        "bcc": json.loads(str(doc.bcc_json or "[]")),
+        "subject": str(doc.subject or ""),
+        "blocks": json.loads(str(doc.blocks_json or "[]")),
+        "body_html": str(doc.body_html or ""),
+        "cited_entities": json.loads(str(doc.cited_entities_json or "[]")),
+        "rationale": str(doc.rationale or ""),
+        "payload_sha256": str(doc.payload_sha256 or ""),
+        "sealed_by": str(doc.sealed_by) if doc.sealed_by else None,
+        "sealed_sha256": str(doc.sealed_sha256) if doc.sealed_sha256 else None,
+        "send_after": str(doc.send_after) if doc.send_after else None,
+        "sent_communication": str(doc.sent_communication) if doc.sent_communication else None,
+        "message_id_header": str(doc.message_id_header or ""),
+    }
+
+
+def create_or_update_draft(
+    *,
+    email_account: str,
+    recipients: list[str],
+    subject: str,
+    body_html: str,
+    thread_id: str | None = None,
+    draft_id: str | None = None,
+    cc: list[str] | None = None,
+    bcc: list[str] | None = None,
+    blocks: list[dict[str, str]] | None = None,
+    cited_entities: list[dict[str, str]] | None = None,
+    rationale: str = "",
+    user: str | None = None,
+    via: ActorVia = "human_ui",
+) -> dict[str, Any]:
+    resolved_user = user or frappe.session.user
+    assert_account_access(email_account, user=resolved_user)
+
+    clean_subject = validate_no_header_injection("subject", subject)
+    clean_recipients = normalize_email_list(recipients)
+    clean_cc = normalize_email_list(cc or [])
+    clean_bcc = normalize_email_list(bcc or [])
+    if not clean_recipients:
+        raise ValidationError("At least one valid recipient email address is required.")
+
+    if blocks:
+        block_models = tuple(
+            make_draft_block(str(b["block_id"]), sanitize_email_html(str(b["html"])))
+            for b in blocks
+        )
+    else:
+        block_models = (make_draft_block("b1", sanitize_email_html(body_html)),)
+    blocks_json, rendered_html = _serialize_blocks(block_models)
+
+    base_thread_rev = 1
+    base_inbound_rev = 1
+    if thread_id:
+        if not frappe.db.exists("Mail Thread State", thread_id):
+            raise NotFoundError(f"Conversation '{thread_id}' not found.")
+        thread_doc = frappe.get_doc("Mail Thread State", thread_id)
+        if str(thread_doc.email_account) != email_account:
+            raise ValidationError("Draft email_account does not match conversation email_account.")
+        base_thread_rev = int(thread_doc.thread_rev or 1)
+        base_inbound_rev = int(thread_doc.inbound_rev or 1)
+
+    agent_actor = is_agent_user(resolved_user) or via != "human_ui"
+    actor_kind = "mcp_agent" if via == "mcp" else ("webmcp_agent" if via == "webmcp" else "human")
+    target_state = "proposed" if agent_actor else "editing"
+
+    if draft_id:
+        if not frappe.db.exists("Mail Draft", draft_id):
+            raise NotFoundError(f"Draft '{draft_id}' not found.")
+        doc = frappe.get_doc("Mail Draft", draft_id)
+        assert_account_access(str(doc.email_account), user=resolved_user)
+        if str(doc.draft_state) in ("sent", "sending"):
+            raise ValidationError("Cannot edit a draft that is already sending or sent.")
+        doc.recipients_json = json.dumps(clean_recipients)
+        doc.cc_json = json.dumps(clean_cc)
+        doc.bcc_json = json.dumps(clean_bcc)
+        doc.subject = clean_subject
+        doc.blocks_json = blocks_json
+        doc.body_html = rendered_html
+        doc.cited_entities_json = json.dumps(cited_entities or [])
+        doc.rationale = rationale
+        doc.draft_revision = int(doc.draft_revision or 1) + 1
+        doc.base_thread_rev = base_thread_rev
+        doc.base_inbound_rev = base_inbound_rev
+        doc.draft_state = target_state
+        doc.sealed_by = None
+        doc.sealed_at = None
+        doc.sealed_sha256 = None
+        doc.send_after = None
+        doc.payload_sha256 = _recompute_payload_hash(doc)
+        doc.save(ignore_permissions=True)
+    else:
+        msg_id = f"<mailclient-{uuid.uuid4().hex}@frappe.local>"
+        doc = frappe.get_doc(
+            {
+                "doctype": "Mail Draft",
+                "thread_id": thread_id,
+                "email_account": email_account,
+                "owner_user": resolved_user,
+                "actor_kind": actor_kind,
+                "draft_state": target_state,
+                "base_thread_rev": base_thread_rev,
+                "base_inbound_rev": base_inbound_rev,
+                "draft_revision": 1,
+                "recipients_json": json.dumps(clean_recipients),
+                "cc_json": json.dumps(clean_cc),
+                "bcc_json": json.dumps(clean_bcc),
+                "subject": clean_subject,
+                "blocks_json": blocks_json,
+                "body_html": rendered_html,
+                "attachment_files_json": "[]",
+                "cited_entities_json": json.dumps(cited_entities or []),
+                "rationale": rationale,
+                "message_id_header": msg_id,
+            }
+        )
+        doc.insert(ignore_permissions=True)
+        doc.payload_sha256 = _recompute_payload_hash(doc)
+        doc.save(ignore_permissions=True)
+
+    record_event(
+        email_account=email_account,
+        thread_id=thread_id or "",
+        event_type="draft_updated",
+        actor_user=resolved_user,
+        via=via,
+        payload={
+            "draft_id": str(doc.name),
+            "draft_state": str(doc.draft_state),
+            "draft_revision": int(doc.draft_revision),
+            "payload_sha256": str(doc.payload_sha256),
+        },
+    )
+
+    record_db_write(
+        golden_path="GP-03",
+        action="UpsertDraft",
+        doctype="Mail Draft",
+        docname=str(doc.name),
+        state_snapshot={
+            "draft_state": str(doc.draft_state),
+            "draft_revision": int(doc.draft_revision),
+            "sealed_by": None,
+            "payload_sha256": str(doc.payload_sha256),
+        },
+    )
+    return _serialize_draft(doc)
+
+
+def patch_draft_block(
+    *,
+    draft_id: str,
+    target_block_id: str,
+    new_html: str,
+    expected_block_sha256: str | None = None,
+    user: str | None = None,
+    via: ActorVia = "human_ui",
+) -> dict[str, Any]:
+    resolved_user = user or frappe.session.user
+    if not frappe.db.exists("Mail Draft", draft_id):
+        raise NotFoundError(f"Draft '{draft_id}' not found.")
+    doc = frappe.get_doc("Mail Draft", draft_id)
+    assert_account_access(str(doc.email_account), user=resolved_user)
+
+    current_blocks = _parse_blocks(str(doc.blocks_json or "[]"))
+    outcome = apply_block_patch(
+        current_blocks,
+        draft_revision=int(doc.draft_revision or 1),
+        target_block_id=target_block_id,
+        expected_block_sha256=expected_block_sha256,
+        new_html=sanitize_email_html(new_html),
+    )
+    if outcome.status == "conflict":
+        return {
+            "status": "conflict",
+            "conflict_reason": outcome.conflict_reason,
+            "draft": _serialize_draft(doc),
+        }
+
+    blocks_json, rendered_html = _serialize_blocks(outcome.blocks)
+    doc.blocks_json = blocks_json
+    doc.body_html = rendered_html
+    doc.draft_revision = outcome.draft_revision
+    doc.sealed_by = None
+    doc.sealed_at = None
+    doc.sealed_sha256 = None
+    doc.send_after = None
+    doc.payload_sha256 = _recompute_payload_hash(doc)
+    doc.save(ignore_permissions=True)
+
+    record_event(
+        email_account=str(doc.email_account),
+        thread_id=str(doc.thread_id or ""),
+        event_type="draft_updated",
+        actor_user=resolved_user,
+        via=via,
+        payload={
+            "draft_id": str(doc.name),
+            "target_block_id": target_block_id,
+            "draft_revision": int(doc.draft_revision),
+            "payload_sha256": str(doc.payload_sha256),
+        },
+    )
+    return {"status": "applied", "draft": _serialize_draft(doc)}
+
+
+def seal_and_queue_draft(
+    *,
+    draft_id: str,
+    undo_window_seconds: int = 5,
+    user: str | None = None,
+    via: ActorVia = "human_ui",
+) -> dict[str, Any]:
+    resolved_user = user or frappe.session.user
+    if via != "human_ui" or is_agent_user(resolved_user):
+        raise HumanSealRequiredError("Only an authenticated human user in the UI may seal and send a draft.")
+    if not frappe.db.exists("Mail Draft", draft_id):
+        raise NotFoundError(f"Draft '{draft_id}' not found.")
+
+    doc = frappe.get_doc("Mail Draft", draft_id)
+    email_account = str(doc.email_account)
+    assert_account_access(email_account, user=resolved_user, require_outgoing=True)
+
+    current_inbound_rev = int(doc.base_inbound_rev or 1)
+    active_holder: str | None = None
+    if doc.thread_id and frappe.db.exists("Mail Thread State", doc.thread_id):
+        thread_doc = frappe.get_doc("Mail Thread State", doc.thread_id)
+        current_inbound_rev = int(thread_doc.inbound_rev or 1)
+        now_str = _format_dt(_now_utc())
+        if (
+            thread_doc.claim_holder
+            and thread_doc.claim_kind == "drafting"
+            and thread_doc.claim_expires_at
+            and str(thread_doc.claim_expires_at) > now_str
+        ):
+            active_holder = str(thread_doc.claim_holder)
+
+    fresh_sha = _recompute_payload_hash(doc)
+    doc.payload_sha256 = fresh_sha
+
+    validate_send_seal(
+        payload_sha256=fresh_sha,
+        sealed_sha256=fresh_sha,
+        sealed_by=resolved_user,
+        sealer_is_agent=False,
+        base_inbound_rev=int(doc.base_inbound_rev or 1),
+        current_inbound_rev=current_inbound_rev,
+        active_draft_claim_holder=active_holder,
+        sender_user=resolved_user,
+    )
+
+    now = _now_utc()
+    send_after = _format_dt(now + timedelta(seconds=max(0, min(undo_window_seconds, 60))))
+    doc.sealed_by = resolved_user
+    doc.sealed_at = _format_dt(now)
+    doc.sealed_sha256 = fresh_sha
+    doc.send_after = send_after
+    doc.draft_state = "queued_undo"
+    doc.save(ignore_permissions=True)
+
+    record_event(
+        email_account=email_account,
+        thread_id=str(doc.thread_id or ""),
+        event_type="draft_sealed",
+        actor_user=resolved_user,
+        via=via,
+        payload={
+            "draft_id": str(doc.name),
+            "sealed_by": resolved_user,
+            "sealed_sha256": fresh_sha,
+            "send_after": send_after,
+        },
+    )
+
+    record_db_write(
+        golden_path="GP-03",
+        action="SealDraft",
+        doctype="Mail Draft",
+        docname=str(doc.name),
+        state_snapshot={
+            "draft_state": "queued_undo",
+            "sealed_by": resolved_user,
+            "sealed_sha256": fresh_sha,
+            "payload_sha256": fresh_sha,
+        },
+    )
+    return _serialize_draft(doc)
+
+
+def cancel_queued_send(*, draft_id: str, user: str | None = None) -> dict[str, Any]:
+    resolved_user = user or frappe.session.user
+    if not frappe.db.exists("Mail Draft", draft_id):
+        raise NotFoundError(f"Draft '{draft_id}' not found.")
+    doc = frappe.get_doc("Mail Draft", draft_id)
+    assert_account_access(str(doc.email_account), user=resolved_user)
+    if str(doc.draft_state) != "queued_undo":
+        raise ValidationError(f"Draft '{draft_id}' is in state '{doc.draft_state}', cannot undo send.")
+
+    doc.draft_state = "editing"
+    doc.sealed_by = None
+    doc.sealed_at = None
+    doc.sealed_sha256 = None
+    doc.send_after = None
+    doc.save(ignore_permissions=True)
+
+    record_db_write(
+        golden_path="GP-03",
+        action="CancelQueuedSend",
+        doctype="Mail Draft",
+        docname=str(doc.name),
+        state_snapshot={"draft_state": "editing", "sealed_by": None, "sent_communication": None},
+    )
+    return _serialize_draft(doc)
+
+
+def release_sealed_draft(
+    *,
+    draft_id: str,
+    force_immediate: bool = False,
+    user: str | None = None,
+) -> dict[str, Any]:
+    resolved_user = user or frappe.session.user
+    if not frappe.db.exists("Mail Draft", draft_id):
+        raise NotFoundError(f"Draft '{draft_id}' not found.")
+    doc = frappe.get_doc("Mail Draft", draft_id)
+    if str(doc.draft_state) == "sent" and doc.sent_communication:
+        return {"status": "already_sent", "draft": _serialize_draft(doc)}
+    if str(doc.draft_state) != "queued_undo":
+        raise ValidationError(f"Draft '{draft_id}' is not queued for send (state={doc.draft_state}).")
+
+    email_account = str(doc.email_account)
+    sealer = str(doc.sealed_by or "")
+    acct_info = assert_account_access(email_account, user=sealer or resolved_user, require_outgoing=True)
+
+    current_inbound_rev = int(doc.base_inbound_rev or 1)
+    active_holder: str | None = None
+    root_comm: str | None = None
+    if doc.thread_id and frappe.db.exists("Mail Thread State", doc.thread_id):
+        thread_doc = frappe.get_doc("Mail Thread State", doc.thread_id)
+        current_inbound_rev = int(thread_doc.inbound_rev or 1)
+        root_comm = str(thread_doc.root_communication)
+        now_str = _format_dt(_now_utc())
+        if (
+            thread_doc.claim_holder
+            and thread_doc.claim_kind == "drafting"
+            and thread_doc.claim_expires_at
+            and str(thread_doc.claim_expires_at) > now_str
+        ):
+            active_holder = str(thread_doc.claim_holder)
+
+    fresh_sha = _recompute_payload_hash(doc)
+    validate_send_seal(
+        payload_sha256=fresh_sha,
+        sealed_sha256=str(doc.sealed_sha256 or "") or None,
+        sealed_by=sealer or None,
+        sealer_is_agent=is_agent_user(sealer) if sealer else True,
+        base_inbound_rev=int(doc.base_inbound_rev or 1),
+        current_inbound_rev=current_inbound_rev,
+        active_draft_claim_holder=active_holder,
+        sender_user=sealer,
+    )
+
+    now_str = _format_dt(_now_utc())
+    if not force_immediate and doc.send_after and str(doc.send_after) > now_str:
+        return {"status": "waiting_undo_window", "draft": _serialize_draft(doc)}
+
+    doc.draft_state = "sending"
+    doc.save(ignore_permissions=True)
+
+    recipients = json.loads(str(doc.recipients_json or "[]"))
+    cc = json.loads(str(doc.cc_json or "[]"))
+    bcc = json.loads(str(doc.bcc_json or "[]"))
+    signature = str(acct_info.get("signature") or "")
+    full_body = str(doc.body_html or "")
+    if signature:
+        full_body = f"{full_body}<br><div class=\"mailclient-signature\">{sanitize_email_html(signature)}</div>"
+
+    comm = frappe.get_doc(
+        {
+            "doctype": "Communication",
+            "communication_type": "Communication",
+            "communication_medium": "Email",
+            "sent_or_received": "Sent",
+            "status": "Linked",
+            "email_account": email_account,
+            "sender": acct_info["email_id"],
+            "recipients": ", ".join(recipients),
+            "cc": ", ".join(cc),
+            "bcc": ", ".join(bcc),
+            "subject": str(doc.subject or ""),
+            "content": full_body,
+            "in_reply_to": root_comm,
+            "message_id": str(doc.message_id_header or ""),
+            "user": sealer,
+            "seen": 1,
+        }
+    )
+    comm.insert(ignore_permissions=True)
+
+    doc.draft_state = "sent"
+    doc.sent_communication = str(comm.name)
+    doc.save(ignore_permissions=True)
+
+    record_event(
+        email_account=email_account,
+        thread_id=str(doc.thread_id or ""),
+        event_type="draft_sent",
+        actor_user=sealer,
+        via="human_ui",
+        payload={
+            "draft_id": str(doc.name),
+            "communication": str(comm.name),
+            "sealed_by": sealer,
+            "sealed_sha256": str(doc.sealed_sha256),
+        },
+    )
+
+    record_db_write(
+        golden_path="GP-03",
+        action="ReleaseSealedDraft",
+        doctype="Communication",
+        docname=str(comm.name),
+        state_snapshot={
+            "draft_id": str(doc.name),
+            "draft_state": "sent",
+            "sealed_by": sealer,
+            "sealed_sha256": str(doc.sealed_sha256),
+            "payload_sha256": fresh_sha,
+            "sent_communication": str(comm.name),
+        },
+    )
+
+    return {"status": "sent", "communication": str(comm.name), "draft": _serialize_draft(doc)}

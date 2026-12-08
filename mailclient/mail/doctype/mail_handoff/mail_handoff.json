@@ -1,0 +1,43 @@
+{
+  "actions": [],
+  "autoname": "field:todo_name",
+  "creation": "2026-12-08 00:00:00.000000",
+  "doctype": "DocType",
+  "engine": "InnoDB",
+  "field_order": [
+    "todo_name",
+    "thread_id",
+    "email_account",
+    "initiating_user",
+    "assigned_user",
+    "allowed_actions_json",
+    "lease_generation",
+    "lease_holder",
+    "lease_expires_at",
+    "status"
+  ],
+  "fields": [
+    {"fieldname": "todo_name", "fieldtype": "Link", "label": "ToDo", "options": "ToDo", "reqd": 1, "unique": 1},
+    {"fieldname": "thread_id", "fieldtype": "Link", "label": "Thread ID", "options": "Mail Thread State", "reqd": 1, "search_index": 1},
+    {"fieldname": "email_account", "fieldtype": "Link", "label": "Email Account", "options": "Email Account", "reqd": 1, "search_index": 1},
+    {"fieldname": "initiating_user", "fieldtype": "Link", "label": "Initiating User", "options": "User", "reqd": 1},
+    {"fieldname": "assigned_user", "fieldtype": "Link", "label": "Assigned User", "options": "User", "reqd": 1},
+    {"fieldname": "allowed_actions_json", "fieldtype": "Long Text", "label": "Allowed Actions JSON"},
+    {"fieldname": "lease_generation", "fieldtype": "Int", "label": "Lease Generation", "default": "0"},
+    {"fieldname": "lease_holder", "fieldtype": "Link", "label": "Lease Holder", "options": "User"},
+    {"fieldname": "lease_expires_at", "fieldtype": "Datetime", "label": "Lease Expires At"},
+    {"fieldname": "status", "fieldtype": "Select", "label": "Status", "options": "open\nclaimed\nhanded_back\ncompleted\nexpired", "default": "open", "search_index": 1}
+  ],
+  "links": [],
+  "modified": "2026-12-08 00:00:00.000000",
+  "modified_by": "Administrator",
+  "module": "Mail",
+  "name": "Mail Handoff",
+  "owner": "Administrator",
+  "permissions": [
+    {"create": 1, "delete": 1, "read": 1, "role": "System Manager", "write": 1}
+  ],
+  "sort_field": "modified",
+  "sort_order": "DESC",
+  "states": []
+}

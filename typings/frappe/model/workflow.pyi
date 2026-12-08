@@ -1,0 +1,6 @@
+from __future__ import annotations
+
+from typing import Any
+
+def get_transitions(doc: Any) -> list[dict[str, Any]]: ...
+def apply_workflow(doc: Any, action: str) -> Any: ...

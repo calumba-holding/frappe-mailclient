@@ -1,0 +1,21 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "workspaces": {
+    "frontend": {
+      "entry": [
+        "src/main.ts",
+        "src/**/*.test.ts"
+      ],
+      "project": [
+        "src/**/*.{ts,vue}"
+      ],
+      "ignore": [
+        "src/client/generated.ts"
+      ]
+    }
+  },
+  "ignore": [
+    "realtime/handlers.js",
+    "e2e/**/*.ts"
+  ]
+}

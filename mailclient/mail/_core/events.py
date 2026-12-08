@@ -1,0 +1,133 @@
+"""Transactional Mail Event Log writer and realtime delta publisher."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Any
+
+import frappe
+
+from mailclient.mail._core.accounts import get_allowed_account_names
+from mailclient.mail._core.triage_policy import ActorVia
+
+
+def next_op_id() -> str:
+    return f"op_{uuid.uuid4().hex}"
+
+
+def record_event(
+    *,
+    email_account: str,
+    thread_id: str,
+    event_type: str,
+    actor_user: str,
+    via: ActorVia,
+    payload: dict[str, Any],
+    op_id: str | None = None,
+    inverse: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    resolved_op_id = op_id or next_op_id()
+    existing_name = frappe.db.get_value("Mail Event Log", {"op_id": resolved_op_id}, "name")
+    if existing_name:
+        existing = frappe.get_doc("Mail Event Log", existing_name)
+        return {
+            "seq_id": int(existing.seq_id),
+            "op_id": str(existing.op_id),
+            "email_account": str(existing.email_account),
+            "thread_id": str(existing.thread_id or ""),
+            "event_type": str(existing.event_type),
+            "actor_user": str(existing.actor_user),
+            "via": str(existing.via),
+            "payload": json.loads(str(existing.payload_json or "{}")),
+            "duplicate": True,
+        }
+
+    max_row = frappe.db.sql("SELECT COALESCE(MAX(seq_id), 0) FROM `tabMail Event Log`")
+    next_seq = int(max_row[0][0]) + 1 if max_row else 1
+
+    doc = frappe.get_doc(
+        {
+            "doctype": "Mail Event Log",
+            "seq_id": next_seq,
+            "op_id": resolved_op_id,
+            "email_account": email_account,
+            "thread_id": thread_id,
+            "event_type": event_type,
+            "actor_user": actor_user,
+            "via": via,
+            "payload_json": json.dumps(payload, sort_keys=True),
+            "inverse_json": json.dumps(inverse or {}, sort_keys=True),
+        }
+    )
+    doc.insert(ignore_permissions=True)
+
+    event_payload = {
+        "seq_id": next_seq,
+        "op_id": resolved_op_id,
+        "email_account": email_account,
+        "thread_id": thread_id,
+        "event_type": event_type,
+        "actor_user": actor_user,
+        "via": via,
+        "payload": payload,
+        "duplicate": False,
+    }
+    frappe.publish_realtime(
+        event="mailclient:delta",
+        message=event_payload,
+        room=f"mailclient_account:{email_account}",
+        after_commit=True,
+    )
+    if thread_id:
+        frappe.publish_realtime(
+            event="mailclient:thread_update",
+            message=event_payload,
+            room=f"mailclient_thread:{thread_id}",
+            after_commit=True,
+        )
+    return event_payload
+
+
+def get_deltas_since(*, since_seq: int, user: str | None = None, limit: int = 200) -> dict[str, Any]:
+    allowed = get_allowed_account_names(user)
+    if not allowed:
+        return {"latest_seq": since_seq, "events": []}
+    rows = frappe.get_all(
+        "Mail Event Log",
+        filters={
+            "seq_id": [">", int(since_seq)],
+            "email_account": ["in", allowed],
+        },
+        fields=[
+            "seq_id",
+            "op_id",
+            "email_account",
+            "thread_id",
+            "event_type",
+            "actor_user",
+            "via",
+            "payload_json",
+        ],
+        order_by="seq_id asc",
+        limit_page_length=min(max(limit, 1), 500),
+        ignore_permissions=True,
+    )
+    events: list[dict[str, Any]] = []
+    latest_seq = int(since_seq)
+    for row in rows:
+        seq = int(row["seq_id"])
+        latest_seq = max(latest_seq, seq)
+        events.append(
+            {
+                "seq_id": seq,
+                "op_id": str(row["op_id"]),
+                "email_account": str(row["email_account"]),
+                "thread_id": str(row.get("thread_id") or ""),
+                "event_type": str(row["event_type"]),
+                "actor_user": str(row["actor_user"]),
+                "via": str(row["via"]),
+                "payload": json.loads(str(row.get("payload_json") or "{}")),
+            }
+        )
+    return {"latest_seq": latest_seq, "events": events}

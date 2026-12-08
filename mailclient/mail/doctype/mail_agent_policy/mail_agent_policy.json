@@ -1,0 +1,35 @@
+{
+  "actions": [],
+  "autoname": "field:policy_key",
+  "creation": "2026-12-08 00:00:00.000000",
+  "doctype": "DocType",
+  "engine": "InnoDB",
+  "field_order": [
+    "policy_key",
+    "principal",
+    "email_account",
+    "is_agent_user",
+    "rules_json",
+    "allowed_recipient_domains_json"
+  ],
+  "fields": [
+    {"fieldname": "policy_key", "fieldtype": "Data", "label": "Policy Key", "reqd": 1, "unique": 1},
+    {"fieldname": "principal", "fieldtype": "Link", "label": "Principal", "options": "User", "reqd": 1, "search_index": 1},
+    {"fieldname": "email_account", "fieldtype": "Link", "label": "Email Account", "options": "Email Account", "reqd": 1, "search_index": 1},
+    {"fieldname": "is_agent_user", "fieldtype": "Check", "label": "Is Agent User", "default": "1"},
+    {"fieldname": "rules_json", "fieldtype": "Long Text", "label": "Rules JSON"},
+    {"fieldname": "allowed_recipient_domains_json", "fieldtype": "Long Text", "label": "Allowed Recipient Domains JSON"}
+  ],
+  "links": [],
+  "modified": "2026-12-08 00:00:00.000000",
+  "modified_by": "Administrator",
+  "module": "Mail",
+  "name": "Mail Agent Policy",
+  "owner": "Administrator",
+  "permissions": [
+    {"create": 1, "delete": 1, "read": 1, "role": "System Manager", "write": 1}
+  ],
+  "sort_field": "modified",
+  "sort_order": "DESC",
+  "states": []
+}

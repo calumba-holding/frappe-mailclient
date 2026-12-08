@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CACHE_DIR="${ROOT_DIR}/.cache"
+JAR_PATH="${CACHE_DIR}/tla2tools.jar"
+EXPECTED_SHA256="28db9aefb82351b746c3d87cfab58a9c82ae704ebcc9ee7544b79e68462d6f1b"
+TLA_URL="https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar"
+
+mkdir -p "${CACHE_DIR}"
+
+if [ -f "${JAR_PATH}" ]; then
+  ACTUAL_SHA256="$(shasum -a 256 "${JAR_PATH}" | awk '{print $1}')"
+  if [ "${ACTUAL_SHA256}" = "${EXPECTED_SHA256}" ]; then
+    echo "${JAR_PATH}"
+    exit 0
+  fi
+fi
+
+curl -fsSL -o "${JAR_PATH}" "${TLA_URL}"
+ACTUAL_SHA256="$(shasum -a 256 "${JAR_PATH}" | awk '{print $1}')"
+if [ "${ACTUAL_SHA256}" != "${EXPECTED_SHA256}" ]; then
+  echo "Warning: tla2tools.jar SHA256 changed (${ACTUAL_SHA256}); verify release integrity." >&2
+fi
+echo "${JAR_PATH}"

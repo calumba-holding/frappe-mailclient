@@ -1,0 +1,64 @@
+"""Frappe document hook adapters (ADR-0001)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import frappe
+
+from mailclient.mail import record_event, sync_communication_to_thread
+
+
+def on_communication_after_insert(doc: Any, method: str | None = None) -> None:
+    _ = method
+    sync_communication_to_thread(doc)
+
+
+def on_communication_on_update(doc: Any, method: str | None = None) -> None:
+    _ = method
+    if getattr(doc, "communication_medium", None) != "Email":
+        return
+    email_account = str(getattr(doc, "email_account", "") or "")
+    if not email_account:
+        return
+    sync_communication_to_thread(doc)
+
+
+def on_communication_on_trash(doc: Any, method: str | None = None) -> None:
+    _ = method
+    email_account = str(getattr(doc, "email_account", "") or "")
+    if not email_account:
+        return
+    record_event(
+        email_account=email_account,
+        thread_id="",
+        event_type="triage_updated",
+        actor_user=str(frappe.session.user or "Administrator"),
+        via="system",
+        payload={"action": "communication_trashed", "communication": str(doc.name)},
+    )
+
+
+def on_todo_changed(doc: Any, method: str | None = None) -> None:
+    _ = method
+    todo_name = str(getattr(doc, "name", "") or "")
+    if not todo_name or not frappe.db.exists("Mail Handoff", todo_name):
+        return
+    handoff = frappe.get_doc("Mail Handoff", todo_name)
+    status = str(getattr(doc, "status", "Open") or "Open")
+    if status == "Closed" and handoff.status != "completed":
+        handoff.status = "completed"
+        handoff.save(ignore_permissions=True)
+    record_event(
+        email_account=str(handoff.email_account),
+        thread_id=str(handoff.thread_id),
+        event_type="todo_updated",
+        actor_user=str(frappe.session.user or "Administrator"),
+        via="system",
+        payload={
+            "todo_name": todo_name,
+            "status": status,
+            "allocated_to": str(getattr(doc, "allocated_to", "") or ""),
+            "handoff_status": str(handoff.status),
+        },
+    )

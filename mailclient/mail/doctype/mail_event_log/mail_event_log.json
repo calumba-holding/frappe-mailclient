@@ -1,0 +1,41 @@
+{
+  "actions": [],
+  "autoname": "hash",
+  "creation": "2026-12-08 00:00:00.000000",
+  "doctype": "DocType",
+  "engine": "InnoDB",
+  "field_order": [
+    "seq_id",
+    "op_id",
+    "email_account",
+    "thread_id",
+    "event_type",
+    "actor_user",
+    "via",
+    "payload_json",
+    "inverse_json"
+  ],
+  "fields": [
+    {"fieldname": "seq_id", "fieldtype": "Int", "label": "Sequence ID", "reqd": 1, "unique": 1, "search_index": 1},
+    {"fieldname": "op_id", "fieldtype": "Data", "label": "Operation ID", "reqd": 1, "unique": 1, "search_index": 1},
+    {"fieldname": "email_account", "fieldtype": "Link", "label": "Email Account", "options": "Email Account", "reqd": 1, "search_index": 1},
+    {"fieldname": "thread_id", "fieldtype": "Data", "label": "Thread ID", "search_index": 1},
+    {"fieldname": "event_type", "fieldtype": "Select", "label": "Event Type", "options": "message_inserted\ntriage_updated\nflag_updated\ndraft_updated\ndraft_sealed\ndraft_sent\nproposal_created\nproposal_decided\nlink_updated\ntodo_updated\ncomment_added\nclaim_updated\nhandoff_updated", "reqd": 1},
+    {"fieldname": "actor_user", "fieldtype": "Link", "label": "Actor User", "options": "User", "reqd": 1},
+    {"fieldname": "via", "fieldtype": "Select", "label": "Via", "options": "human_ui\nmcp\nwebmcp\nsystem", "default": "human_ui"},
+    {"fieldname": "payload_json", "fieldtype": "Long Text", "label": "Payload JSON"},
+    {"fieldname": "inverse_json", "fieldtype": "Long Text", "label": "Inverse JSON"}
+  ],
+  "links": [],
+  "modified": "2026-12-08 00:00:00.000000",
+  "modified_by": "Administrator",
+  "module": "Mail",
+  "name": "Mail Event Log",
+  "owner": "Administrator",
+  "permissions": [
+    {"create": 1, "delete": 1, "read": 1, "role": "System Manager", "write": 1}
+  ],
+  "sort_field": "seq_id",
+  "sort_order": "DESC",
+  "states": []
+}
