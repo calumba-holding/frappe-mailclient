@@ -43,24 +43,34 @@ def record_event(
             "duplicate": True,
         }
 
-    max_row = frappe.db.sql("SELECT COALESCE(MAX(seq_id), 0) FROM `tabMail Event Log`")
+    max_row = frappe.db.sql("SELECT COALESCE(MAX(seq_id), 0) FROM `tabMail Event Log` FOR UPDATE")
     next_seq = int(max_row[0][0]) + 1 if max_row else 1
 
-    doc = frappe.get_doc(
-        {
-            "doctype": "Mail Event Log",
-            "seq_id": next_seq,
-            "op_id": resolved_op_id,
-            "email_account": email_account,
-            "thread_id": thread_id,
-            "event_type": event_type,
-            "actor_user": actor_user,
-            "via": via,
-            "payload_json": json.dumps(payload, sort_keys=True),
-            "inverse_json": json.dumps(inverse or {}, sort_keys=True),
-        }
-    )
-    doc.insert(ignore_permissions=True)
+    doc = None
+    for _attempt in range(10):
+        candidate = frappe.get_doc(
+            {
+                "doctype": "Mail Event Log",
+                "seq_id": next_seq,
+                "op_id": resolved_op_id,
+                "email_account": email_account,
+                "thread_id": thread_id,
+                "event_type": event_type,
+                "actor_user": actor_user,
+                "via": via,
+                "payload_json": json.dumps(payload, sort_keys=True),
+                "inverse_json": json.dumps(inverse or {}, sort_keys=True),
+            }
+        )
+        try:
+            candidate.insert(ignore_permissions=True)
+            doc = candidate
+            break
+        except Exception:
+            max_row = frappe.db.sql("SELECT COALESCE(MAX(seq_id), 0) FROM `tabMail Event Log` FOR UPDATE")
+            next_seq = int(max_row[0][0]) + 1 if max_row else next_seq + 1
+    if doc is None:
+        raise RuntimeError("Failed to allocate unique seq_id for Mail Event Log.")
 
     event_payload = {
         "seq_id": next_seq,

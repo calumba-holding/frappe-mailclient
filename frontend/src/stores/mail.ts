@@ -103,6 +103,7 @@ export const useMailStore = defineStore("mail", () => {
   const loading = ref<boolean>(false);
   const toast = ref<ToastNotice | null>(null);
   const perfSamples = ref<PerfSample[]>([]);
+  const pendingOpPromises = new Map<string, Promise<void>>();
 
   const showCommandPalette = ref<boolean>(false);
   const showSnoozeDialog = ref<boolean>(false);
@@ -380,37 +381,43 @@ export const useMailStore = defineStore("mail", () => {
       void selectThread(nextVisible.thread_id);
     }
 
-    try {
-      const serverRes = await callMailApi<{
-        status: string;
-        thread_rev?: number;
-        inbound_rev?: number;
-        folder_state?: ConversationRow["folder_state"];
-      }>(
-        "triage",
-        {
-          thread_id: threadId,
-          action,
-          op_id: opId,
-          snooze_until: options.snooze_until,
-          reply_reminder_at: options.reply_reminder_at,
-          split_category: options.split_category,
-          expected_thread_rev: current.thread_rev,
-        },
-        "POST",
-        options.via ?? "human_ui",
-      );
-      if (serverRes.status === "proposed") {
+    const persistPromise = (async () => {
+      try {
+        const serverRes = await callMailApi<{
+          status: string;
+          thread_rev?: number;
+          inbound_rev?: number;
+          folder_state?: ConversationRow["folder_state"];
+        }>(
+          "triage",
+          {
+            thread_id: threadId,
+            action,
+            op_id: opId,
+            snooze_until: options.snooze_until,
+            reply_reminder_at: options.reply_reminder_at,
+            split_category: options.split_category,
+            expected_thread_rev: current.thread_rev,
+          },
+          "POST",
+          options.via ?? "human_ui",
+        );
+        if (serverRes.status === "proposed") {
+          conversations.value.splice(idx, 1, current);
+          await refreshProposals();
+          showToast({ message: "Added to Agent Proposal Lane for human review.", tone: "amber" });
+        }
+        void persistCache();
+      } catch (err) {
         conversations.value.splice(idx, 1, current);
-        await refreshProposals();
-        showToast({ message: "Added to Agent Proposal Lane for human review.", tone: "amber" });
+        const msg = err instanceof MailApiError ? err.message : "Triage failed.";
+        showToast({ message: msg, tone: "error" });
+      } finally {
+        pendingOpPromises.delete(opId);
       }
-      void persistCache();
-    } catch (err) {
-      conversations.value.splice(idx, 1, current);
-      const msg = err instanceof MailApiError ? err.message : "Triage failed.";
-      showToast({ message: msg, tone: "error" });
-    }
+    })();
+    pendingOpPromises.set(opId, persistPromise);
+    await persistPromise;
   }
 
   async function undoLastTriage(via: ActorVia = "human_ui"): Promise<void> {
@@ -440,6 +447,11 @@ export const useMailStore = defineStore("mail", () => {
       last_triage_op_id: localUndo.state.last_triage_op_id,
     });
     recordLocalLatency("undo_triage", t0);
+
+    const inflight = pendingOpPromises.get(token.op_id);
+    if (inflight) {
+      await inflight;
+    }
 
     try {
       await callMailApi(

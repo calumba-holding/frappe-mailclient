@@ -77,6 +77,7 @@ def _ensure_email_account(
     signature: str,
 ) -> None:
     if frappe.db.exists("Email Account", name):
+        frappe.db.set_value("Email Account", name, "awaiting_password", 0)
         return
     doc = frappe.get_doc(
         {
@@ -89,7 +90,7 @@ def _ensure_email_account(
             "default_outgoing": 1 if default_outgoing else 0,
             "add_signature": 1,
             "signature": signature,
-            "awaiting_password": 1,
+            "awaiting_password": 0,
         }
     )
     doc.flags.ignore_validate = True
@@ -122,6 +123,8 @@ def _ensure_comm(
     if existing:
         comm = frappe.get_doc("Communication", str(existing))
         mail.sync_communication_to_thread(comm, is_new=False)
+        if frappe.db.exists("Mail Thread State", message_id):
+            frappe.db.set_value("Mail Thread State", message_id, "folder_state", "inbox")
         return str(existing)
     comm = frappe.get_doc(
         {

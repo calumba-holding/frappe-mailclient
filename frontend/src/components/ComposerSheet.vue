@@ -20,21 +20,26 @@ function clearTimer(): void {
 }
 
 watch(
-  () => [store.showComposer, store.activeDraft, store.activeConversation] as const,
-  ([open, draft, conv]) => {
+  () => store.showComposer,
+  (open) => {
     if (!open) {
       clearTimer();
       return;
     }
-    if (draft) {
+    const draft = store.activeDraft;
+    const conv = store.activeConversation;
+    if (draft && draft.draft_state !== "sent" && draft.draft_state !== "discarded") {
       account.value = draft.email_account || conv?.thread.email_account || store.accounts[0]?.name || "";
       toField.value = draft.recipients.join(", ");
       subjectField.value = draft.subject;
       bodyField.value = draft.body_html.replaceAll("<p>", "").replaceAll("</p>", "\n").trim();
     } else if (conv) {
       account.value = conv.thread.email_account;
-      const lastSender = conv.messages[conv.messages.length - 1]?.sender || "";
-      toField.value = lastSender;
+      const lastInbound = conv.messages
+        .toReversed()
+        .find((m) => m.sent_or_received === "Received");
+      const fallbackSender = conv.messages[0]?.sender || "";
+      toField.value = lastInbound?.sender || fallbackSender;
       subjectField.value = conv.thread.subject.startsWith("Re:")
         ? conv.thread.subject
         : `Re: ${conv.thread.subject}`;

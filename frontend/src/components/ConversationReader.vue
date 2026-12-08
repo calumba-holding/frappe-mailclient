@@ -76,14 +76,6 @@ defineExpose({ focusComment });
             <span class="shrink-0 rounded bg-[#f0f0ec] px-2 py-0.5 text-[11px] font-medium text-[#5c5c57]">
               {{ store.activeConversation.thread.email_account }}
             </span>
-            <span
-              v-if="store.activeConversation.thread.claim_holder"
-              class="truncate text-[11.5px] font-medium text-[#15803d]"
-              data-testid="presence-bar"
-            >
-              {{ store.activeConversation.thread.claim_holder }} is
-              {{ store.activeConversation.thread.claim_kind }}
-            </span>
           </div>
 
           <div class="flex shrink-0 items-center gap-1">
@@ -179,12 +171,22 @@ defineExpose({ focusComment });
           </div>
         </div>
 
-        <h1
-          class="mt-2 text-[17px] font-semibold leading-snug tracking-tight text-[#141413]"
-          data-testid="reader-subject"
-        >
-          {{ store.activeConversation.thread.subject }}
-        </h1>
+        <div class="mt-2 flex flex-wrap items-baseline justify-between gap-2">
+          <h1
+            class="text-[17px] font-semibold leading-snug tracking-tight text-[#141413]"
+            data-testid="reader-subject"
+          >
+            {{ store.activeConversation.thread.subject }}
+          </h1>
+          <span
+            v-if="store.activeConversation.thread.claim_holder"
+            class="shrink-0 rounded bg-[#f0fdf4] px-2 py-0.5 text-[11.5px] font-medium text-[#15803d]"
+            data-testid="presence-bar"
+          >
+            {{ store.activeConversation.thread.claim_holder }} is
+            {{ store.activeConversation.thread.claim_kind }}
+          </span>
+        </div>
       </header>
 
       <div class="flex-1 overflow-y-auto px-5 py-4">

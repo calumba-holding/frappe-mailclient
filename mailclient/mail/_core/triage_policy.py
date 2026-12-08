@@ -162,6 +162,8 @@ def resolve_effective_policy(
     is_agent_user: bool,
     custom_rules: dict[str, PolicyMode] | None,
 ) -> PolicyMode:
+    if custom_rules and custom_rules.get("send") == "apply":
+        raise PolicyDeniedError("Agent policy may never allow auto-apply for outbound send.")
     if op_kind == "send" and (is_agent_user or via != "human_ui"):
         return "deny"
     if via == "human_ui" and not is_agent_user:
@@ -169,8 +171,6 @@ def resolve_effective_policy(
     merged: dict[str, PolicyMode] = dict(DEFAULT_AGENT_POLICY_RULES)
     if custom_rules:
         for key, value in custom_rules.items():
-            if key == "send" and value == "apply":
-                raise PolicyDeniedError("Agent policy may never allow auto-apply for outbound send.")
             merged[key] = value
     mode = merged.get(op_kind, "propose")
     if op_kind == "send" and mode == "apply":

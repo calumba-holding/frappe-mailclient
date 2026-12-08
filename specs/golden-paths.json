@@ -1,0 +1,114 @@
+{
+  "version": "1.0.0",
+  "core_shared_files": [
+    "mailclient/mail/__init__.py",
+    "mailclient/mail/_core/errors.py",
+    "mailclient/mail/_core/events.py",
+    "mailclient/mail/_core/sanitize.py",
+    "mailclient/mail/_core/triage_policy.py",
+    "mailclient/mail/http/routes.py",
+    "mailclient/mail/http/shapes.py",
+    "frontend/src/policy/triage.ts",
+    "frontend/src/stores/mail.ts"
+  ],
+  "paths": [
+    {
+      "id": "GP-01",
+      "name": "Account discovery and authorization",
+      "entry_point": "mailclient.mail.list_user_accounts / assert_account_access",
+      "state_changes": ["User Email grant resolution", "Account authorization trace"],
+      "owner_files": [
+        "mailclient/mail/_core/accounts.py",
+        "mailclient/mail/doctype/mail_agent_policy/mail_agent_policy.py"
+      ],
+      "tla_spec": "specs/tla/GP01_AccountAuth.tla",
+      "tla_cfg": "specs/tla/GP01_AccountAuth.cfg",
+      "tla_broken_cfg": "specs/tla/GP01_AccountAuth_broken.cfg",
+      "e2e_test": "e2e/gp01-account-auth.spec.ts"
+    },
+    {
+      "id": "GP-02",
+      "name": "Inbox sync, read, triage, and revision-aware undo",
+      "entry_point": "mailclient.mail.apply_triage / undo_triage / sync_communication_to_thread",
+      "state_changes": ["Mail Thread State.folder_state", "Mail Thread State.thread_rev", "Mail User Thread Flag", "Mail Event Log"],
+      "owner_files": [
+        "mailclient/mail/_core/conversations.py",
+        "mailclient/mail/_core/triage.py",
+        "mailclient/mail/_core/triage_policy.py",
+        "frontend/src/policy/triage.ts"
+      ],
+      "tla_spec": "specs/tla/GP02_TriageAndUndo.tla",
+      "tla_cfg": "specs/tla/GP02_TriageAndUndo.cfg",
+      "tla_broken_cfg": "specs/tla/GP02_TriageAndUndo_broken.cfg",
+      "e2e_test": "e2e/gp02-triage-undo.spec.ts"
+    },
+    {
+      "id": "GP-03",
+      "name": "Collaborative drafts, human Send Seal, and Undo Send",
+      "entry_point": "mailclient.mail.create_or_update_draft / seal_and_queue_draft / release_sealed_draft",
+      "state_changes": ["Mail Draft.draft_state", "Mail Draft.sealed_sha256", "Communication (Sent)"],
+      "owner_files": [
+        "mailclient/mail/_core/compose.py"
+      ],
+      "tla_spec": "specs/tla/GP03_SealedSend.tla",
+      "tla_cfg": "specs/tla/GP03_SealedSend.cfg",
+      "tla_broken_cfg": "specs/tla/GP03_SealedSend_broken.cfg",
+      "e2e_test": "e2e/gp03-sealed-send.spec.ts"
+    },
+    {
+      "id": "GP-04",
+      "name": "Multiplayer presence, claim fencing, and internal comments",
+      "entry_point": "mailclient.mail.acquire_claim / add_internal_comment + realtime/handlers.js",
+      "state_changes": ["Mail Thread State.claim_holder", "Mail Thread State.claim_epoch", "Comment"],
+      "owner_files": [
+        "mailclient/mail/_core/comments.py",
+        "realtime/handlers.js"
+      ],
+      "tla_spec": "specs/tla/GP04_MultiplayerPresence.tla",
+      "tla_cfg": "specs/tla/GP04_MultiplayerPresence.cfg",
+      "tla_broken_cfg": "specs/tla/GP04_MultiplayerPresence_broken.cfg",
+      "e2e_test": "e2e/gp04-multiplayer-comments.spec.ts"
+    },
+    {
+      "id": "GP-05",
+      "name": "DocType linking and Frappe Desk Activity Log sync",
+      "entry_point": "mailclient.mail.link_doctype_to_thread / execute_doctype_verb",
+      "state_changes": ["Communication.timeline_links (Communication Link)", "Target DocType Comment/Workflow"],
+      "owner_files": [
+        "mailclient/mail/_core/links.py"
+      ],
+      "tla_spec": "specs/tla/GP05_DocTypeLinking.tla",
+      "tla_cfg": "specs/tla/GP05_DocTypeLinking.cfg",
+      "tla_broken_cfg": "specs/tla/GP05_DocTypeLinking_broken.cfg",
+      "e2e_test": "e2e/gp05-doctype-activity-log.spec.ts"
+    },
+    {
+      "id": "GP-06",
+      "name": "Collaborative ToDo assignment and Mail Handoff lease",
+      "entry_point": "mailclient.mail.create_thread_todo / claim_handoff / hand_back_handoff",
+      "state_changes": ["ToDo", "Mail Handoff.lease_generation", "Mail Handoff.status"],
+      "owner_files": [
+        "mailclient/mail/_core/todos.py"
+      ],
+      "tla_spec": "specs/tla/GP06_ToDoHandoff.tla",
+      "tla_cfg": "specs/tla/GP06_ToDoHandoff.cfg",
+      "tla_broken_cfg": "specs/tla/GP06_ToDoHandoff_broken.cfg",
+      "e2e_test": "e2e/gp06-todo-handoff.spec.ts"
+    },
+    {
+      "id": "GP-07",
+      "name": "AI parity via MCP, WebMCP, Proposal Lane, and injection quarantine",
+      "entry_point": "mailclient.mail.mcp.server.handle_rpc / frontend/src/webmcp/bridge.ts / decide_proposal",
+      "state_changes": ["Mail Proposal.status", "Untrusted envelope quarantine", "Policy enforcement"],
+      "owner_files": [
+        "mailclient/mail/mcp/server.py",
+        "mailclient/mail/_core/proposals.py",
+        "frontend/src/webmcp/bridge.ts"
+      ],
+      "tla_spec": "specs/tla/GP07_AiParityAndPolicy.tla",
+      "tla_cfg": "specs/tla/GP07_AiParityAndPolicy.cfg",
+      "tla_broken_cfg": "specs/tla/GP07_AiParityAndPolicy_broken.cfg",
+      "e2e_test": "e2e/gp07-ai-parity-mcp-webmcp.spec.ts"
+    }
+  ]
+}

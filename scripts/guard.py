@@ -154,13 +154,14 @@ def check_python_file(path: Path) -> list[Violation]:
 
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module:
-            if is_compose and "comments" in node.module:
+            imported_names = {alias.name for alias in node.names}
+            if is_compose and ("comments" in node.module or "comments" in imported_names):
                 violations.append(
                     Violation(
                         adr="ADR-0005",
                         path=rel,
                         line=node.lineno,
-                        message=f"Outbound compose module imports '{node.module}'.",
+                        message=f"Outbound compose module imports comments from '{node.module}'.",
                         fix="Remove the comments import so internal notes can never leak into outbound MIME.",
                     )
                 )
