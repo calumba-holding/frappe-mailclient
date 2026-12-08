@@ -17,9 +17,9 @@
       "tla_cfg_sha256": "cbc16cc3b4654619d95e023c0bd4bde45acff7f918d23178b231ad7fa5f696e1",
       "tla_broken_cfg_sha256": "0e9cbab97760ad66cd3e7d2ac6d421359e62baf7547f14f3815dc419e294bc1e",
       "owner_files_sha256": {
-        "mailclient/mail/_core/conversations.py": "12bb2d1ca2aa01ff2e2ce0b1655f16db9defa8c9cdaa3c3e9f464d111c9272d1",
-        "mailclient/mail/_core/triage.py": "d0d40e775dd36eb1129d2045d4e840fc95b710bf960429b269249d1a46cfbb5e",
-        "mailclient/mail/_core/triage_policy.py": "604db80140b7dac39f2efbec78af90db042e3034ce86ff16a6a703b041879720",
+        "mailclient/mail/_core/conversations.py": "8b19cff7acd3c6d7107d6f83909f8241fb5311e1fda9256aa84b2c81acc0a38b",
+        "mailclient/mail/_core/triage.py": "cdeee1c65c53043b1b92461b693277a3b2374c13a5a6005dbc240ab0b97898cf",
+        "mailclient/mail/_core/triage_policy.py": "af1dc313c3db73ae1a66faac0438daa8a397bf7c0bd9282b84bf4c21d5cbbd86",
         "frontend/src/policy/triage.ts": "fe2ded124845a02608cda84f7a180219a5c262965bdc7127336c9e5c9e690205"
       }
     },
@@ -29,7 +29,7 @@
       "tla_cfg_sha256": "12b0a277256a3e00c64edd2ac883cffebbf35e605daced99ae39df71f820b70e",
       "tla_broken_cfg_sha256": "13c0abc49e6ad429ab541a0f86f59e24b9d55b6ecb363fa8108fd89bdd531ea3",
       "owner_files_sha256": {
-        "mailclient/mail/_core/compose.py": "e867e211a842ba50dc321d2ddf93f500a5703405e68ce052e8519b16998e2924"
+        "mailclient/mail/_core/compose.py": "c047503eebf6f1f6ebc0f9247249e6eddee09214bc67432bf6c579185b238793"
       }
     },
     "GP-04": {
@@ -38,8 +38,8 @@
       "tla_cfg_sha256": "56b7651c4acf17372a2c5bc66abe9e2bb445e0ade7438a63076905900ab5fee6",
       "tla_broken_cfg_sha256": "671d71bffa898cc7cd4a00b62519a095bb382c243f284040dc81c5d7e5c90087",
       "owner_files_sha256": {
-        "mailclient/mail/_core/comments.py": "f5061eca5eaacf8c28be5e7914ac2e63dad577d2e387c67b9c0bf703b3b07489",
-        "realtime/handlers.js": "c8961feae607bd69a14bfa2cebd4575a5c03039b716ab54beaba3d50ef74adf5"
+        "mailclient/mail/_core/comments.py": "5bdaa781de5bd1ee4cdebee353c575e96a95ad6aa32311bc98c96f5249e916e6",
+        "realtime/handlers.js": "e7577cc4ad95c518f4064fc2cc6061edce60162bb3e62fa8684007c2c8549ccf"
       }
     },
     "GP-05": {
@@ -48,7 +48,7 @@
       "tla_cfg_sha256": "f2ac30b65f8ef94ef35b17476fa9616e08aa9929972128a83e84ecc5a1e2ca53",
       "tla_broken_cfg_sha256": "b661de9d946c12179e8953cd0e4c814186c6320470245d2e244b70bd2788da5a",
       "owner_files_sha256": {
-        "mailclient/mail/_core/links.py": "cc77f29141a3e522f9b86a887ece44d1770e3c08841f5cf753707e027bf3005e"
+        "mailclient/mail/_core/links.py": "b549bcf1043bc6c77051270cce518fad6571e41b56655aef5aa7127230d9e54c"
       }
     },
     "GP-06": {
@@ -57,7 +57,7 @@
       "tla_cfg_sha256": "fc0d6117b480160e78b39af6dac6e4d6feebdc22b906bf035f5e97353284cc37",
       "tla_broken_cfg_sha256": "9b4f8ecc746ece6ba7aa3ffa80b94f7746238dade0c2f3ca03e40e492979ef82",
       "owner_files_sha256": {
-        "mailclient/mail/_core/todos.py": "af79e82be5bd67b868d960201f400c713f63d0dfb9ff1a72458a6d9a8cf1d1c0"
+        "mailclient/mail/_core/todos.py": "1b901fa8bf3359784c6b2a17a4043663e77d5b9b804e347982a6edacc62a8c94"
       }
     },
     "GP-07": {
@@ -66,9 +66,9 @@
       "tla_cfg_sha256": "4c64053aaa5bcd5d63221dcb3cfd274edb6801edf9f13235b1f91a3ecd26f426",
       "tla_broken_cfg_sha256": "8750dc260c6c86dc4bd198cf3165b2d8fb9ae272f4af272438dfe2863e9de8f0",
       "owner_files_sha256": {
-        "mailclient/mail/mcp/server.py": "db889836314e16bf7dc82eaea25497c0e87437f8ff1a80d074198daa80f6a422",
-        "mailclient/mail/_core/proposals.py": "0ca973af7a0af660c80aa4a069b8aa0697655659eea056c8a92f6e539fa07515",
-        "frontend/src/webmcp/bridge.ts": "b22804ed098bf853dbfd484d6eb79773a555cfa35f8143c5464283b1a1a3ca9c"
+        "mailclient/mail/mcp/server.py": "ea77b503313bbff42077e338c253b1ebcdeabf2ecc698ad5018f3151ccbd828f",
+        "mailclient/mail/_core/proposals.py": "4fc7438b07dd008828866841686093a1cf946e0ef23cac89eb51b20f9778ab38",
+        "frontend/src/webmcp/bridge.ts": "5841a806f8a0409d1b2dc7447ccdc8809781df3b03c83d3ce9f8a19411cff7b0"
       }
     }
   }

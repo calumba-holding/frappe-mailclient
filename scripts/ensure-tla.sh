@@ -20,6 +20,7 @@ fi
 curl -fsSL -o "${JAR_PATH}" "${TLA_URL}"
 ACTUAL_SHA256="$(shasum -a 256 "${JAR_PATH}" | awk '{print $1}')"
 if [ "${ACTUAL_SHA256}" != "${EXPECTED_SHA256}" ]; then
-  echo "Warning: tla2tools.jar SHA256 changed (${ACTUAL_SHA256}); verify release integrity." >&2
+  echo "Error: tla2tools.jar SHA256 mismatch (${ACTUAL_SHA256} != ${EXPECTED_SHA256})." >&2
+  exit 1
 fi
 echo "${JAR_PATH}"

@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 import frappe
 
-from mailclient.mail._core.accounts import assert_account_access, get_allowed_account_names
+from mailclient.mail._core.accounts import assert_account_access, check_op_policy, get_allowed_account_names
 from mailclient.mail._core.errors import (
     AccountAccessDeniedError,
     HandoffLeaseError,
@@ -48,7 +48,29 @@ def create_thread_todo(
         raise NotFoundError(f"Conversation '{thread_id}' not found.")
     thread_doc = frappe.get_doc("Mail Thread State", thread_id)
     email_account = str(thread_doc.email_account)
-    assert_account_access(email_account, user=resolved_user)
+    policy_mode = check_op_policy(
+        user=resolved_user,
+        email_account=email_account,
+        via=via,
+        op_kind="assign_todo",
+    )
+    if policy_mode == "propose":
+        from mailclient.mail._core.proposals import create_proposal
+
+        proposal = create_proposal(
+            thread_id=thread_id,
+            op_kind="assign_todo",
+            args={
+                "allocated_to": allocated_to,
+                "description": description,
+                "priority": priority,
+                "due_date": due_date,
+            },
+            rationale=f"Agent proposed assigning ToDo to {allocated_to}.",
+            user=resolved_user,
+            via=via,
+        )
+        return {"status": "proposed", "proposal": proposal}
 
     if not frappe.db.exists("User", allocated_to):
         raise ValidationError(f"Assignee user '{allocated_to}' does not exist.")
@@ -365,16 +387,22 @@ def hand_back_handoff(
     email_account = str(handoff.email_account)
     assert_account_access(email_account, user=resolved_user)
 
-    if int(handoff.lease_generation or 0) != lease_generation or str(handoff.lease_holder or "") != resolved_user:
+    if (
+        str(handoff.status) != "claimed"
+        or int(handoff.lease_generation or 0) != lease_generation
+        or str(handoff.lease_holder or "") != resolved_user
+    ):
         raise HandoffLeaseError(
-            "Stale or unowned handoff lease cannot complete hand-back.",
+            "Stale, unowned, or non-claimed handoff lease cannot complete hand-back.",
             details={
+                "status": str(handoff.status),
                 "expected_generation": lease_generation,
                 "actual_generation": int(handoff.lease_generation or 0),
             },
         )
     if handoff.lease_expires_at and str(handoff.lease_expires_at) < _format_dt(_now_utc()):
         handoff.status = "expired"
+        handoff.lease_holder = None
         handoff.save(ignore_permissions=True)
         raise HandoffLeaseError("Handoff lease expired; re-claim before completing.")
 
@@ -389,6 +417,8 @@ def hand_back_handoff(
 
     handoff.assigned_user = target_user
     handoff.status = "handed_back"
+    handoff.lease_holder = None
+    handoff.lease_expires_at = None
     handoff.save(ignore_permissions=True)
 
     record_event(

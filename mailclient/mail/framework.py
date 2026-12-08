@@ -6,7 +6,11 @@ from typing import Any
 
 import frappe
 
-from mailclient.mail import record_event, sync_communication_to_thread
+from mailclient.mail import ensure_event_sequence, record_event, sync_communication_to_thread
+
+
+def on_after_migrate() -> None:
+    ensure_event_sequence()
 
 
 def on_communication_after_insert(doc: Any, method: str | None = None) -> None:

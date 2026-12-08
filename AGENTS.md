@@ -1,28 +1,26 @@
 # Frappe Mailclient
 
-Keyboard-first, collaborative, AI-native email client built as a Frappe v16 app.
+Frappe v16 email client.
 
-## Done predicate
+## Done
 
-A change is done only when `make check` passes (guards, TLA+ specs + broken configs + drift lock, `ruff`, `mypy --strict`, `vue-tsc`, `oxlint`, `knip`, pytest fuzz/differential suite, Vitest property suite) and affected Playwright E2E tests pass against the live Frappe v16 stack (`docker compose -f docker/docker-compose.yml up -d`).
+Run `make check` and affected Playwright E2E tests (`uv run python scripts/select_affected_tests.py`).
 
-## Where truth lives
+## Truth
 
-- Golden path registry: `specs/golden-paths.json` (`GP-01` through `GP-07`)
-- Formal specs and drift lock: `specs/tla/` and `specs/drift-lock.json`
-- Architectural laws: `docs/adr/ADR-0001.md` through `docs/adr/ADR-0005.md`
-- Reproducible proof ledger: `proof/` and `proof/manifest.json`
+- Golden paths: `specs/golden-paths.json` (`GP-01`..`GP-07`)
+- Formal specs and drift lock: `specs/tla/`, `specs/drift-lock.json`
+- Laws: `docs/adr/ADR-0001.md`..`ADR-0005.md`
+- Proof ledger: `proof/manifest.json`
 
 ## Commands
 
-- Full static, formal, and fast test gate: `make check`
-- Regenerate API/MCP/TS contract: `uv run python scripts/generate_contract.py`
-- Update drift lock after verified spec change: `uv run python scripts/verify_specs.py --update-lock`
-- Select affected E2E tests for changed files: `uv run python scripts/select_affected_tests.py`
-- Run full proof bundle: `make prove`
+- `make check`: guards, TLC specs + broken configs + drift lock, ruff, mypy, vue-tsc, oxlint, knip, pytest, vitest
+- `make prove`: full check, mutation proof, MariaDB trace replay, 7 E2E tests, manifest
+- `uv run python scripts/generate_contract.py`: regenerate `contract.json` and `generated.ts`
+- `uv run python scripts/verify_specs.py --update-lock`: refresh drift lock after spec update
 
-## Irreducible engineering judgment
+## Judgment
 
-- Prefer native Frappe DocTypes (`Email Account`, `User Email`, `Communication`, `Communication Link`, `ToDo`, `Comment`) over parallel tables.
-- Keep UI interactions under 50 ms locally and inspect live rendered screens before shipping UI changes.
-- Commit small atomic Conventional Commits directly to `main`.
+- Push small atomic Conventional Commits directly to `main`.
+- Inspect live rendered UI in local Chromium (`http://mailclient.localhost:18000/mailclient`) on UI changes.

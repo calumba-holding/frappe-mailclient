@@ -111,16 +111,24 @@ export function registerWebMcpTools(store: ReturnType<typeof useMailStore>): {
       },
       execute: async (args) => {
         const threadId = String(args.thread_id ?? store.selectedThreadId ?? "");
-        const action = String(args.action ?? "archive");
-        await store.runTriage(
-          threadId,
-          action === "snooze" || action === "trash" || action === "move_to_inbox" ? action : "archive",
-          {
-            ...(typeof args.snooze_until === "string" ? { snooze_until: args.snooze_until } : {}),
-            via: "webmcp",
-          },
-        );
-        return { ok: true, threadId, action };
+        const action = String(args.action ?? "");
+        if (
+          action !== "archive" &&
+          action !== "snooze" &&
+          action !== "trash" &&
+          action !== "move_to_inbox"
+        ) {
+          return {
+            ok: false,
+            error: `Unsupported triage action '${action}'. Allowed: archive, move_to_inbox, snooze, trash.`,
+          };
+        }
+        await store.runTriage(threadId, action, {
+          ...(typeof args.snooze_until === "string" ? { snooze_until: args.snooze_until } : {}),
+          via: "webmcp",
+        });
+        const failed = store.toast?.tone === "error";
+        return { ok: !failed, threadId, action, notice: store.toast?.message ?? null };
       },
     },
     {
@@ -143,7 +151,8 @@ export function registerWebMcpTools(store: ReturnType<typeof useMailStore>): {
           String(args.link_name ?? ""),
           "webmcp",
         );
-        return { ok: true, threadId };
+        const failed = store.toast?.tone === "error";
+        return { ok: !failed, threadId, notice: store.toast?.message ?? null };
       },
     },
     {
@@ -173,7 +182,8 @@ export function registerWebMcpTools(store: ReturnType<typeof useMailStore>): {
           },
           "webmcp",
         );
-        return { ok: true, threadId };
+        const failed = store.toast?.tone === "error";
+        return { ok: !failed, threadId, notice: store.toast?.message ?? null };
       },
     },
     {

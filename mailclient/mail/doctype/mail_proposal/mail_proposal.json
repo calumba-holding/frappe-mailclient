@@ -25,7 +25,7 @@
     {"fieldname": "email_account", "fieldtype": "Link", "label": "Email Account", "options": "Email Account", "reqd": 1, "search_index": 1},
     {"fieldname": "proposer_user", "fieldtype": "Link", "label": "Proposer User", "options": "User", "reqd": 1},
     {"fieldname": "via", "fieldtype": "Select", "label": "Via", "options": "human_ui\nmcp\nwebmcp", "default": "mcp"},
-    {"fieldname": "op_kind", "fieldtype": "Select", "label": "Op Kind", "options": "archive\nsnooze\nlink_doctype\nassign_todo\ndraft_patch\ndraft_reply\nworkflow_action", "reqd": 1},
+    {"fieldname": "op_kind", "fieldtype": "Select", "label": "Op Kind", "options": "archive\nsnooze\ntrash\nlink_doctype\nassign_todo\ncomment\ndraft_patch\ndraft_reply\nworkflow_action", "reqd": 1},
     {"fieldname": "status", "fieldtype": "Select", "label": "Status", "options": "proposed\napplied\nrejected\nsuperseded", "default": "proposed", "search_index": 1},
     {"fieldname": "base_thread_rev", "fieldtype": "Int", "label": "Base Thread Revision", "default": "1"},
     {"fieldname": "target_draft", "fieldtype": "Link", "label": "Target Draft", "options": "Mail Draft"},

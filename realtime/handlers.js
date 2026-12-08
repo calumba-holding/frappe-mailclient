@@ -32,6 +32,18 @@ function broadcastPresence(socket, threadId) {
   });
 }
 
+function parseAllowedResponse(res) {
+  if (!res) return Promise.resolve(false);
+  if (typeof res.json === "function") {
+    return res
+      .json()
+      .then((body) => Boolean(body && body.message && body.message.ok && body.message.data && body.message.data.allowed))
+      .catch(() => false);
+  }
+  const inner = res.message || res;
+  return Promise.resolve(Boolean(inner && inner.ok && inner.data && inner.data.allowed));
+}
+
 function mailclientHandlers(socket) {
   const activeThreads = new Map();
   let joinSeq = 0;
@@ -42,11 +54,12 @@ function mailclientHandlers(socket) {
       "/api/method/mailclient.mail.http.routes.check_realtime_permission",
       { email_account: emailAccount }
     )
-      .then((res) => {
-        if (res && res.ok && res.data && res.data.allowed) {
+      .then((res) => parseAllowedResponse(res))
+      .then((allowed) => {
+        if (allowed) {
           socket.join(accountRoom(emailAccount));
         }
-        return true;
+        return allowed;
       })
       .catch(() => false);
   });
@@ -60,9 +73,10 @@ function mailclientHandlers(socket) {
       "/api/method/mailclient.mail.http.routes.check_realtime_permission",
       { thread_id: threadId }
     )
-      .then((res) => {
+      .then((res) => parseAllowedResponse(res))
+      .then((allowed) => {
         if (activeThreads.get(threadId) !== seq) return false;
-        if (!(res && res.ok && res.data && res.data.allowed)) return false;
+        if (!allowed) return false;
         socket.join(threadRoom(threadId));
         broadcastPresence(socket, threadId);
         return true;

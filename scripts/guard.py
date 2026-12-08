@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import io
 import json
+import os
 import sys
 import tokenize
 from dataclasses import dataclass
@@ -81,14 +82,16 @@ class Violation:
 
 def iter_source_files(suffixes: tuple[str, ...]) -> list[Path]:
     found: list[Path] = []
-    for path in ROOT.rglob("*"):
-        if any(part in SKIP_DIRS for part in path.parts):
-            continue
-        if path.is_file() and path.suffix in suffixes:
-            rel = path.relative_to(ROOT).as_posix()
-            if rel.startswith("mailclient/public/frontend/"):
-                continue
-            found.append(path)
+    for dirpath, dirnames, filenames in os.walk(ROOT):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        base = Path(dirpath)
+        for fname in filenames:
+            path = base / fname
+            if path.suffix in suffixes:
+                rel = path.relative_to(ROOT).as_posix()
+                if rel.startswith("mailclient/public/frontend/"):
+                    continue
+                found.append(path)
     return sorted(found)
 
 
@@ -296,6 +299,17 @@ def scan_js_comments_and_skips(path: Path) -> list[Violation]:
                 )
             )
 
+        if rel.startswith("frontend/src/policy/") and not is_test and (".test(" in line or "new RegExp(" in line):
+            violations.append(
+                Violation(
+                    adr="ADR-0002",
+                    path=rel,
+                    line=idx,
+                    message="Policy module uses regex matching (.test / new RegExp).",
+                    fix="Use explicit structural string checks (.includes) instead of regexes.",
+                )
+            )
+
     return violations
 
 
@@ -303,18 +317,30 @@ def check_golden_path_registry() -> list[Violation]:
     violations: list[Violation] = []
     registry_path = ROOT / "specs/golden-paths.json"
     if not registry_path.exists():
-        return violations
-
-    data = json.loads(registry_path.read_text(encoding="utf-8"))
-    paths = data.get("paths", [])
-    if not isinstance(paths, list) or not paths:
         violations.append(
             Violation(
                 adr="ADR-0003",
                 path="specs/golden-paths.json",
                 line=1,
-                message="Golden path registry has no registered paths.",
-                fix="Register GP-01 through GP-07 with owner files, TLA+ spec, broken config, and E2E test.",
+                message="Golden path registry specs/golden-paths.json is missing.",
+                fix="Restore specs/golden-paths.json registering GP-01 through GP-07.",
+            )
+        )
+        return violations
+
+    data = json.loads(registry_path.read_text(encoding="utf-8"))
+    paths = data.get("paths", [])
+    expected_ids = {f"GP-0{i}" for i in range(1, 8)}
+    actual_ids = {str(entry.get("id", "")) for entry in paths if isinstance(entry, dict)}
+    missing_ids = sorted(expected_ids - actual_ids)
+    if not isinstance(paths, list) or missing_ids:
+        violations.append(
+            Violation(
+                adr="ADR-0003",
+                path="specs/golden-paths.json",
+                line=1,
+                message=f"Golden path registry missing required IDs: {missing_ids}.",
+                fix="Register all required paths GP-01 through GP-07 with owner files, TLA+ specs, broken configs, and E2E tests.",
             )
         )
         return violations

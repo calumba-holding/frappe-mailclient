@@ -21,7 +21,7 @@ def process_due_snoozes_and_reminders() -> dict[str, int]:
     released = 0
     for draft_id in due_drafts:
         try:
-            outcome = release_sealed_draft(draft_id=str(draft_id))
+            outcome = release_sealed_draft(draft_id=str(draft_id), via="system")
             if outcome.get("status") == "sent":
                 released += 1
         except Exception:

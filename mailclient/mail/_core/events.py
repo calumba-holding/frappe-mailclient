@@ -16,6 +16,23 @@ def next_op_id() -> str:
     return f"op_{uuid.uuid4().hex}"
 
 
+def ensure_event_sequence() -> None:
+    """Ensure the lock-free database sequence for Mail Event Log exists and stays ahead of max(seq_id)."""
+    frappe.db.create_sequence("Mail Event Log", check_not_exists=True)
+    max_row = frappe.db.sql("SELECT COALESCE(MAX(seq_id), 0) FROM `tabMail Event Log`")
+    max_seq = int(max_row[0][0]) if max_row and max_row[0] else 0
+    if max_seq > 0:
+        frappe.db.set_next_sequence_val("Mail Event Log", max_seq + 1, is_val_used=False)
+
+
+def _allocate_next_seq() -> int:
+    try:
+        return int(frappe.db.get_next_sequence_val("Mail Event Log"))
+    except Exception:
+        ensure_event_sequence()
+        return int(frappe.db.get_next_sequence_val("Mail Event Log"))
+
+
 def record_event(
     *,
     email_account: str,
@@ -43,11 +60,10 @@ def record_event(
             "duplicate": True,
         }
 
-    max_row = frappe.db.sql("SELECT COALESCE(MAX(seq_id), 0) FROM `tabMail Event Log` FOR UPDATE")
-    next_seq = int(max_row[0][0]) + 1 if max_row else 1
-
     doc = None
+    next_seq = 0
     for _attempt in range(10):
+        next_seq = _allocate_next_seq()
         candidate = frappe.get_doc(
             {
                 "doctype": "Mail Event Log",
@@ -66,9 +82,8 @@ def record_event(
             candidate.insert(ignore_permissions=True)
             doc = candidate
             break
-        except Exception:
-            max_row = frappe.db.sql("SELECT COALESCE(MAX(seq_id), 0) FROM `tabMail Event Log` FOR UPDATE")
-            next_seq = int(max_row[0][0]) + 1 if max_row else next_seq + 1
+        except (frappe.DuplicateEntryError, frappe.UniqueValidationError):
+            ensure_event_sequence()
     if doc is None:
         raise RuntimeError("Failed to allocate unique seq_id for Mail Event Log.")
 

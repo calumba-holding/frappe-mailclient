@@ -85,7 +85,9 @@ def apply_triage(
     if policy_mode == "propose":
         from mailclient.mail._core.proposals import ProposalOpKind, create_proposal
 
-        proposal_kind: ProposalOpKind = "snooze" if action == "snooze" else "archive"
+        proposal_kind: ProposalOpKind = (
+            "snooze" if action == "snooze" else ("trash" if action == "trash" else "archive")
+        )
         return {
             "status": "proposed",
             "proposal": create_proposal(
@@ -368,15 +370,24 @@ def acquire_claim(
         and existing_expires > now_str
     )
 
-    if kind == "drafting" and active_foreign_draft:
-        raise CollisionBlockedError(
-            f"{existing_holder} already holds the drafting lease on this conversation.",
-            details={
-                "claim_holder": existing_holder,
-                "claim_epoch": int(doc.claim_epoch or 0),
-                "claim_expires_at": existing_expires,
-            },
-        )
+    if active_foreign_draft:
+        if kind == "drafting":
+            raise CollisionBlockedError(
+                f"{existing_holder} already holds the drafting lease on this conversation.",
+                details={
+                    "claim_holder": existing_holder,
+                    "claim_epoch": int(doc.claim_epoch or 0),
+                    "claim_expires_at": existing_expires,
+                },
+            )
+        # Never overwrite an active foreign drafting claim with a viewing claim.
+        return {
+            "thread_id": thread_id,
+            "claim_holder": existing_holder,
+            "claim_kind": existing_kind,
+            "claim_epoch": int(doc.claim_epoch or 0),
+            "claim_expires_at": existing_expires,
+        }
 
     new_epoch = int(doc.claim_epoch or 0) + 1
     expires = _format_dt(now + timedelta(seconds=max(10, min(ttl_seconds, 600))))
@@ -476,6 +487,8 @@ def process_due_timers(*, now_iso: str | None = None) -> dict[str, int]:
             continue
         doc.folder_state = next_model.folder_state
         doc.snooze_until = next_model.snooze_until
+        doc.reply_reminder_active = 1 if next_model.reply_reminder_active else 0
+        doc.reply_reminder_at = next_model.reply_reminder_at
         doc.thread_rev = next_model.thread_rev
         doc.last_triage_op_id = next_model.last_triage_op_id
         doc.save(ignore_permissions=True)

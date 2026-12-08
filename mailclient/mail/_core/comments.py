@@ -6,7 +6,7 @@ from typing import Any
 
 import frappe
 
-from mailclient.mail._core.accounts import assert_account_access
+from mailclient.mail._core.accounts import check_op_policy
 from mailclient.mail._core.errors import NotFoundError, ValidationError
 from mailclient.mail._core.events import record_event
 from mailclient.mail._core.sanitize import sanitize_email_html
@@ -27,7 +27,26 @@ def add_internal_comment(
         raise NotFoundError(f"Conversation '{thread_id}' not found.")
     thread_doc = frappe.get_doc("Mail Thread State", thread_id)
     email_account = str(thread_doc.email_account)
-    assert_account_access(email_account, user=resolved_user)
+    policy_mode = check_op_policy(
+        user=resolved_user,
+        email_account=email_account,
+        via=via,
+        op_kind="comment",
+    )
+    if policy_mode == "propose":
+        from mailclient.mail._core.proposals import create_proposal
+
+        return {
+            "status": "proposed",
+            "proposal": create_proposal(
+                thread_id=thread_id,
+                op_kind="comment",
+                args={"comment_content": content, "mentions": mentions or []},
+                rationale="Agent proposed internal comment (policy requires human approval).",
+                user=resolved_user,
+                via=via,
+            ),
+        }
 
     safe_html = sanitize_email_html(content).strip()
     if not safe_html:

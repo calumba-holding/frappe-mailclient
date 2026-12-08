@@ -36,6 +36,10 @@ doc_events = {
     },
 }
 
+after_migrate = [
+    "mailclient.mail.framework.on_after_migrate",
+]
+
 scheduler_events = {
     "cron": {
         "* * * * *": [

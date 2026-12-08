@@ -67,8 +67,17 @@ function toStateModel(row: ConversationRow): ThreadStateModel {
   };
 }
 
-const CACHE_KEY_CONVERSATIONS = "mailclient:v1:conversations";
-const CACHE_KEY_DETAILS = "mailclient:v1:details";
+function cacheKeysForUser(user: string): { conversations: string; details: string } {
+  const safeUser = user || "Guest";
+  return {
+    conversations: `mailclient:v1:${safeUser}:conversations`,
+    details: `mailclient:v1:${safeUser}:details`,
+  };
+}
+
+function clonePlain<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
 
 function computePercentile(sorted: readonly number[], p: number): number {
   if (sorted.length === 0) return 0;
@@ -184,12 +193,14 @@ export const useMailStore = defineStore("mail", () => {
   );
 
   async function hydrateFromCache(): Promise<void> {
+    if (!currentUser.value || currentUser.value === "Guest") return;
+    const keys = cacheKeysForUser(currentUser.value);
     try {
-      const cachedRows = await idbGet<ConversationRow[]>(CACHE_KEY_CONVERSATIONS);
+      const cachedRows = await idbGet<ConversationRow[]>(keys.conversations);
       if (Array.isArray(cachedRows) && cachedRows.length > 0 && conversations.value.length === 0) {
         conversations.value = cachedRows;
       }
-      const cachedDetails = await idbGet<Record<string, ConversationDetail>>(CACHE_KEY_DETAILS);
+      const cachedDetails = await idbGet<Record<string, ConversationDetail>>(keys.details);
       if (cachedDetails && typeof cachedDetails === "object") {
         detailCache.value = { ...cachedDetails, ...detailCache.value };
       }
@@ -199,15 +210,18 @@ export const useMailStore = defineStore("mail", () => {
   }
 
   async function persistCache(): Promise<void> {
+    if (!currentUser.value || currentUser.value === "Guest") return;
+    const keys = cacheKeysForUser(currentUser.value);
     try {
-      await idbSet(CACHE_KEY_CONVERSATIONS, conversations.value.slice(0, 200));
+      const plainRows = clonePlain(conversations.value.slice(0, 200));
+      await idbSet(keys.conversations, plainRows);
       const trimmed: Record<string, ConversationDetail> = {};
-      const keys = Object.keys(detailCache.value).slice(-25);
-      for (const k of keys) {
+      const detailKeys = Object.keys(detailCache.value).slice(-25);
+      for (const k of detailKeys) {
         const entry = detailCache.value[k];
-        if (entry) trimmed[k] = entry;
+        if (entry) trimmed[k] = clonePlain(entry);
       }
-      await idbSet(CACHE_KEY_DETAILS, trimmed);
+      await idbSet(keys.details, trimmed);
     } catch {
       // Best-effort cache write.
     }
@@ -403,13 +417,15 @@ export const useMailStore = defineStore("mail", () => {
           options.via ?? "human_ui",
         );
         if (serverRes.status === "proposed") {
-          conversations.value.splice(idx, 1, current);
+          const revertIdx = conversations.value.findIndex((c) => c.thread_id === threadId);
+          if (revertIdx >= 0) conversations.value.splice(revertIdx, 1, current);
           await refreshProposals();
           showToast({ message: "Added to Agent Proposal Lane for human review.", tone: "amber" });
         }
         void persistCache();
       } catch (err) {
-        conversations.value.splice(idx, 1, current);
+        const revertIdx = conversations.value.findIndex((c) => c.thread_id === threadId);
+        if (revertIdx >= 0) conversations.value.splice(revertIdx, 1, current);
         const msg = err instanceof MailApiError ? err.message : "Triage failed.";
         showToast({ message: msg, tone: "error" });
       } finally {

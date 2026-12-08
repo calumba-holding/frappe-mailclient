@@ -147,8 +147,28 @@ def _ensure_comm(
     return str(comm.name)
 
 
-def seed_demo_site() -> dict[str, Any]:
+def _purge_demo_mail_state() -> None:
+    for dt in (
+        "Mail Handoff",
+        "Mail Proposal",
+        "Mail Draft",
+        "Mail Event Log",
+        "Mail User Thread Flag",
+        "Mail Thread State",
+    ):
+        frappe.db.delete(dt)
+    frappe.db.delete("Communication Link")
+    frappe.db.delete("Communication", {"communication_medium": "Email"})
+    frappe.db.delete("Comment", {"reference_doctype": "Mail Thread State"})
+    frappe.db.delete("ToDo", {"reference_type": ["in", ["Communication", "Mail Thread State"]]})
+    frappe.db.commit()
+
+
+def seed_demo_site(clean: bool = False) -> dict[str, Any]:
     frappe.set_user("Administrator")
+    if clean:
+        _purge_demo_mail_state()
+    mail.ensure_event_sequence()
     _ensure_role("Mail Agent")
 
     _ensure_email_account(

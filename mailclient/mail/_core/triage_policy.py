@@ -333,6 +333,8 @@ def apply_due_timer(
         current = replace(
             current,
             folder_state="inbox" if current.folder_state != "trashed" else current.folder_state,
+            reply_reminder_active=False,
+            reply_reminder_at=None,
             seen=False,
             thread_rev=current.thread_rev + 1,
             last_triage_op_id=op_id,

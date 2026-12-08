@@ -30,10 +30,20 @@ test("GP-03: collaborative draft, human Send Seal, Undo Send cancel, and clean o
   await expect(page.getByTestId("toast-notice")).toContainText("Send canceled");
   await expect(page.getByTestId("seal-send-button")).toBeVisible();
 
-  // Re-seal and release immediately
+  // Re-seal and release immediately; verify real Frappe Email Queue delivery row
   await page.getByTestId("seal-send-button").click();
   await expect(page.getByTestId("send-now-button")).toBeVisible();
+  const releaseResponsePromise = page.waitForResponse(
+    (resp) => resp.url().includes("mailclient.mail.http.routes.release_send") && resp.status() === 200,
+  );
   await page.getByTestId("send-now-button").click();
+  const releasePayload = (await (await releaseResponsePromise).json()) as {
+    message: { ok: boolean; data: { status: string; communication: string; email_queue: string } };
+  };
+  expect(releasePayload.message.ok).toBe(true);
+  expect(releasePayload.message.data.status).toBe("sent");
+  expect(releasePayload.message.data.communication).toBeTruthy();
+  expect(releasePayload.message.data.email_queue).toBeTruthy();
 
   await expect(page.getByTestId("toast-notice")).toContainText("Message sent");
   await expect(page.getByTestId("conversation-reader")).toContainText(replyText);

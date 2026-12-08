@@ -40,7 +40,7 @@ if TYPE_CHECKING:
         list_conversations,
         sync_communication_to_thread,
     )
-    from mailclient.mail._core.events import get_deltas_since, record_event
+    from mailclient.mail._core.events import ensure_event_sequence, get_deltas_since, record_event
     from mailclient.mail._core.links import (
         execute_doctype_verb,
         link_doctype_to_thread,
@@ -83,6 +83,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "list_conversations": ("mailclient.mail._core.conversations", "list_conversations"),
     "get_conversation_detail": ("mailclient.mail._core.conversations", "get_conversation_detail"),
     "sync_communication_to_thread": ("mailclient.mail._core.conversations", "sync_communication_to_thread"),
+    "ensure_event_sequence": ("mailclient.mail._core.events", "ensure_event_sequence"),
     "record_event": ("mailclient.mail._core.events", "record_event"),
     "get_deltas_since": ("mailclient.mail._core.events", "get_deltas_since"),
     "link_doctype_to_thread": ("mailclient.mail._core.links", "link_doctype_to_thread"),
@@ -142,6 +143,7 @@ __all__ = [
     "create_proposal",
     "create_thread_todo",
     "decide_proposal",
+    "ensure_event_sequence",
     "execute_doctype_verb",
     "get_allowed_account_names",
     "get_conversation_detail",

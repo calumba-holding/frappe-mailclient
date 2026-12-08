@@ -2,6 +2,7 @@
 
 check:
 	uv run python scripts/guard.py
+	uv run python scripts/generate_contract.py --check
 	uv run python scripts/verify_specs.py
 	uv run ruff check mailclient scripts tests
 	uv run mypy

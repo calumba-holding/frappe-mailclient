@@ -30,6 +30,10 @@ def _parse_bool(value: Any, default: bool = False) -> bool:
 def _via_header() -> Any:
     request = getattr(frappe.local, "request", None)
     if request is not None:
+        # API key / Bearer token auth is always treated as server MCP/API, never human_ui.
+        auth = str(request.headers.get("Authorization", "")).strip()
+        if auth:
+            return "mcp"
         raw = str(request.headers.get("X-Mailclient-Via", "human_ui")).strip().lower()
         if raw in ("human_ui", "webmcp", "mcp"):
             return raw
@@ -237,6 +241,7 @@ def release_send(draft_id: str, force_immediate: Any = False) -> dict[str, Any]:
         lambda: mail.release_sealed_draft(
             draft_id=draft_id,
             force_immediate=_parse_bool(force_immediate, False),
+            via=_via_header(),
         )
     )
 
@@ -275,7 +280,14 @@ def create_proposal(
 @frappe.whitelist()
 def decide_proposal(proposal_id: str, decision: str, note: str = "") -> dict[str, Any]:
     dec_val: Any = "accept" if decision == "accept" else "reject"
-    return _run_facade(lambda: mail.decide_proposal(proposal_id=proposal_id, decision=dec_val, note=note))
+    return _run_facade(
+        lambda: mail.decide_proposal(
+            proposal_id=proposal_id,
+            decision=dec_val,
+            note=note,
+            via=_via_header(),
+        )
+    )
 
 
 @frappe.whitelist()

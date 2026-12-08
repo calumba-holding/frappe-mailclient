@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
+from email.message import EmailMessage
 from typing import Any
 
 import frappe
 
-from mailclient.mail._core.accounts import assert_account_access, is_agent_user
+from mailclient.mail._core.accounts import assert_account_access, check_op_policy, is_agent_user
 from mailclient.mail._core.errors import (
     HumanSealRequiredError,
     NotFoundError,
@@ -245,7 +246,33 @@ def patch_draft_block(
     if not frappe.db.exists("Mail Draft", draft_id):
         raise NotFoundError(f"Draft '{draft_id}' not found.")
     doc = frappe.get_doc("Mail Draft", draft_id)
-    assert_account_access(str(doc.email_account), user=resolved_user)
+    email_account = str(doc.email_account)
+    if str(doc.draft_state) in ("sent", "sending"):
+        raise ValidationError(
+            f"Cannot patch draft '{draft_id}' in state '{doc.draft_state}'.",
+            details={"draft_state": str(doc.draft_state)},
+        )
+    policy_mode = check_op_policy(
+        user=resolved_user,
+        email_account=email_account,
+        via=via,
+        op_kind="draft_patch",
+    )
+    if policy_mode == "propose":
+        from mailclient.mail._core.proposals import create_proposal
+
+        proposal = create_proposal(
+            thread_id=str(doc.thread_id or ""),
+            op_kind="draft_patch",
+            target_draft=draft_id,
+            target_block_id=target_block_id,
+            target_block_sha256=expected_block_sha256,
+            args={"draft_id": draft_id, "target_block_id": target_block_id, "new_html": new_html},
+            rationale="Agent proposed draft block patch.",
+            user=resolved_user,
+            via=via,
+        )
+        return {"status": "proposed", "proposal": proposal}
 
     current_blocks = _parse_blocks(str(doc.blocks_json or "[]"))
     outcome = apply_block_patch(
@@ -266,6 +293,8 @@ def patch_draft_block(
     doc.blocks_json = blocks_json
     doc.body_html = rendered_html
     doc.draft_revision = outcome.draft_revision
+    if str(doc.draft_state) == "queued_undo":
+        doc.draft_state = "editing"
     doc.sealed_by = None
     doc.sealed_at = None
     doc.sealed_sha256 = None
@@ -305,6 +334,11 @@ def seal_and_queue_draft(
     doc = frappe.get_doc("Mail Draft", draft_id)
     email_account = str(doc.email_account)
     assert_account_access(email_account, user=resolved_user, require_outgoing=True)
+    if str(doc.draft_state) not in ("editing", "proposed"):
+        raise ValidationError(
+            f"Draft '{draft_id}' in state '{doc.draft_state}' cannot be sealed.",
+            details={"draft_state": str(doc.draft_state)},
+        )
 
     current_inbound_rev = int(doc.base_inbound_rev or 1)
     active_holder: str | None = None
@@ -376,10 +410,17 @@ def cancel_queued_send(*, draft_id: str, user: str | None = None) -> dict[str, A
     resolved_user = user or frappe.session.user
     if not frappe.db.exists("Mail Draft", draft_id):
         raise NotFoundError(f"Draft '{draft_id}' not found.")
+    locked = frappe.db.sql(
+        "SELECT draft_state, email_account FROM `tabMail Draft` WHERE name = %s FOR UPDATE",
+        (draft_id,),
+    )
+    if not locked:
+        raise NotFoundError(f"Draft '{draft_id}' not found.")
+    locked_state, locked_acct = str(locked[0][0]), str(locked[0][1])
+    assert_account_access(locked_acct, user=resolved_user)
+    if locked_state != "queued_undo":
+        raise ValidationError(f"Draft '{draft_id}' is in state '{locked_state}', cannot undo send.")
     doc = frappe.get_doc("Mail Draft", draft_id)
-    assert_account_access(str(doc.email_account), user=resolved_user)
-    if str(doc.draft_state) != "queued_undo":
-        raise ValidationError(f"Draft '{draft_id}' is in state '{doc.draft_state}', cannot undo send.")
 
     doc.draft_state = "editing"
     doc.sealed_by = None
@@ -403,19 +444,32 @@ def release_sealed_draft(
     draft_id: str,
     force_immediate: bool = False,
     user: str | None = None,
+    via: ActorVia = "human_ui",
 ) -> dict[str, Any]:
     resolved_user = user or frappe.session.user
+    if via != "system" and (via != "human_ui" or is_agent_user(resolved_user)):
+        raise HumanSealRequiredError("Only the sealing human user or system scheduler may release a sealed draft.")
     if not frappe.db.exists("Mail Draft", draft_id):
         raise NotFoundError(f"Draft '{draft_id}' not found.")
+    locked = frappe.db.sql(
+        "SELECT draft_state, email_account FROM `tabMail Draft` WHERE name = %s FOR UPDATE",
+        (draft_id,),
+    )
+    if not locked:
+        raise NotFoundError(f"Draft '{draft_id}' not found.")
     doc = frappe.get_doc("Mail Draft", draft_id)
+    email_account = str(doc.email_account)
+    if via != "system":
+        assert_account_access(email_account, user=resolved_user, require_outgoing=True)
     if str(doc.draft_state) == "sent" and doc.sent_communication:
         return {"status": "already_sent", "draft": _serialize_draft(doc)}
     if str(doc.draft_state) != "queued_undo":
         raise ValidationError(f"Draft '{draft_id}' is not queued for send (state={doc.draft_state}).")
 
-    email_account = str(doc.email_account)
     sealer = str(doc.sealed_by or "")
-    acct_info = assert_account_access(email_account, user=sealer or resolved_user, require_outgoing=True)
+    if via != "system" and sealer != resolved_user:
+        raise HumanSealRequiredError("Only the human user who sealed this draft may release it early.")
+    acct_info = assert_account_access(email_account, user=sealer, require_outgoing=True)
 
     current_inbound_rev = int(doc.base_inbound_rev or 1)
     active_holder: str | None = None
@@ -482,6 +536,43 @@ def release_sealed_draft(
     )
     comm.insert(ignore_permissions=True)
 
+    # Enqueue one idempotent Frappe Email Queue entry with RFC 5322 UTF-8 MIME and all recipients.
+    existing_queue = frappe.db.get_value(
+        "Email Queue",
+        {"communication": str(comm.name)},
+        "name",
+    )
+    email_queue_name: str
+    if existing_queue:
+        email_queue_name = str(existing_queue)
+    else:
+        mime_msg = EmailMessage()
+        mime_msg["From"] = acct_info["email_id"]
+        mime_msg["To"] = ", ".join(recipients)
+        if cc:
+            mime_msg["Cc"] = ", ".join(cc)
+        mime_msg["Subject"] = str(doc.subject or "")
+        mime_msg["Message-ID"] = str(doc.message_id_header or "")
+        mime_msg.set_content(full_body, subtype="html", charset="utf-8")
+        all_envelope_recipients = list(dict.fromkeys([*recipients, *cc, *bcc]))
+
+        eq = frappe.get_doc(
+            {
+                "doctype": "Email Queue",
+                "sender": acct_info["email_id"],
+                "email_account": email_account,
+                "message_id": str(doc.message_id_header or ""),
+                "communication": str(comm.name),
+                "reference_doctype": "Communication",
+                "reference_name": str(comm.name),
+                "status": "Not Sent",
+                "message": mime_msg.as_string(),
+                "recipients": [{"recipient": r, "status": "Not Sent"} for r in all_envelope_recipients],
+            }
+        )
+        eq.insert(ignore_permissions=True)
+        email_queue_name = str(eq.name)
+
     doc.draft_state = "sent"
     doc.sent_communication = str(comm.name)
     doc.save(ignore_permissions=True)
@@ -491,10 +582,11 @@ def release_sealed_draft(
         thread_id=str(doc.thread_id or ""),
         event_type="draft_sent",
         actor_user=sealer,
-        via="human_ui",
+        via=via,
         payload={
             "draft_id": str(doc.name),
             "communication": str(comm.name),
+            "email_queue": email_queue_name,
             "sealed_by": sealer,
             "sealed_sha256": str(doc.sealed_sha256),
         },
@@ -512,7 +604,13 @@ def release_sealed_draft(
             "sealed_sha256": str(doc.sealed_sha256),
             "payload_sha256": fresh_sha,
             "sent_communication": str(comm.name),
+            "email_queue": email_queue_name,
         },
     )
 
-    return {"status": "sent", "communication": str(comm.name), "draft": _serialize_draft(doc)}
+    return {
+        "status": "sent",
+        "communication": str(comm.name),
+        "email_queue": email_queue_name,
+        "draft": _serialize_draft(doc),
+    }

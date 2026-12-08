@@ -64,6 +64,26 @@ ZERO_WIDTH_CODEPOINTS = frozenset(
 )
 
 
+VOID_HTML_TAGS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+)
+
+
 class _TextExtractor(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
@@ -80,14 +100,20 @@ class _TextExtractor(HTMLParser):
                     if "display:none" in compact or "visibility:hidden" in compact or "opacity:0" in compact:
                         is_hidden = True
                         break
+        if tag in VOID_HTML_TAGS:
+            if tag == "br" and self._skip_depth == 0 and not is_hidden:
+                self._chunks.append(" ")
+            return
         self._hidden_stack.append(is_hidden)
         if is_hidden:
             self._skip_depth += 1
             return
-        if tag in {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4"}:
+        if tag in {"p", "div", "li", "tr", "h1", "h2", "h3", "h4"}:
             self._chunks.append(" ")
 
     def handle_endtag(self, tag: str) -> None:
+        if tag in VOID_HTML_TAGS:
+            return
         if self._hidden_stack:
             was_hidden = self._hidden_stack.pop()
             if was_hidden and self._skip_depth > 0:
@@ -119,6 +145,18 @@ class _HiddenElementStripper(HTMLParser):
                     if "display:none" in compact or "visibility:hidden" in compact or "opacity:0" in compact:
                         is_hidden = True
                         break
+        if tag in VOID_HTML_TAGS:
+            if self._skip_depth == 0 and not is_hidden:
+                attr_parts = []
+                for key, value in attrs:
+                    if value is None:
+                        attr_parts.append(key)
+                    else:
+                        escaped = value.replace('"', "&quot;")
+                        attr_parts.append(f'{key}="{escaped}"')
+                joined = (" " + " ".join(attr_parts)) if attr_parts else ""
+                self._out.append(f"<{tag}{joined}>")
+            return
         self._hidden_stack.append(is_hidden)
         if is_hidden:
             self._skip_depth += 1
@@ -135,6 +173,8 @@ class _HiddenElementStripper(HTMLParser):
             self._out.append(f"<{tag}{joined}>")
 
     def handle_endtag(self, tag: str) -> None:
+        if tag in VOID_HTML_TAGS:
+            return
         was_hidden = self._hidden_stack.pop() if self._hidden_stack else False
         if was_hidden and self._skip_depth > 0:
             self._skip_depth -= 1

@@ -6,7 +6,7 @@ from typing import Any
 
 import frappe
 
-from mailclient.mail._core.accounts import assert_account_access
+from mailclient.mail._core.accounts import check_op_policy
 from mailclient.mail._core.errors import (
     DocTypePermissionError,
     NotFoundError,
@@ -47,7 +47,26 @@ def link_doctype_to_thread(
         raise NotFoundError(f"Conversation '{thread_id}' not found.")
     thread_doc = frappe.get_doc("Mail Thread State", thread_id)
     email_account = str(thread_doc.email_account)
-    assert_account_access(email_account, user=resolved_user)
+    policy_mode = check_op_policy(
+        user=resolved_user,
+        email_account=email_account,
+        via=via,
+        op_kind="link_doctype",
+    )
+    if policy_mode == "propose":
+        from mailclient.mail._core.proposals import create_proposal
+
+        return {
+            "status": "proposed",
+            "proposal": create_proposal(
+                thread_id=thread_id,
+                op_kind="link_doctype",
+                args={"link_doctype": link_doctype, "link_name": link_name},
+                rationale=f"Agent proposed linking {link_doctype} {link_name}.",
+                user=resolved_user,
+                via=via,
+            ),
+        }
 
     if not frappe.db.exists("DocType", link_doctype):
         raise ValidationError(f"DocType '{link_doctype}' does not exist.")
@@ -129,7 +148,26 @@ def unlink_doctype_from_thread(
         raise NotFoundError(f"Conversation '{thread_id}' not found.")
     thread_doc = frappe.get_doc("Mail Thread State", thread_id)
     email_account = str(thread_doc.email_account)
-    assert_account_access(email_account, user=resolved_user)
+    policy_mode = check_op_policy(
+        user=resolved_user,
+        email_account=email_account,
+        via=via,
+        op_kind="link_doctype",
+    )
+    if policy_mode == "propose":
+        from mailclient.mail._core.proposals import create_proposal
+
+        return {
+            "status": "proposed",
+            "proposal": create_proposal(
+                thread_id=thread_id,
+                op_kind="link_doctype",
+                args={"link_doctype": link_doctype, "link_name": link_name, "unlink": True},
+                rationale=f"Agent proposed unlinking {link_doctype} {link_name}.",
+                user=resolved_user,
+                via=via,
+            ),
+        }
 
     if not frappe.has_permission(link_doctype, "write", doc=link_name, user=resolved_user):
         raise DocTypePermissionError(
@@ -289,7 +327,33 @@ def execute_doctype_verb(
     if not frappe.db.exists("Mail Thread State", thread_id):
         raise NotFoundError(f"Conversation '{thread_id}' not found.")
     thread_doc = frappe.get_doc("Mail Thread State", thread_id)
-    assert_account_access(str(thread_doc.email_account), user=resolved_user)
+    email_account = str(thread_doc.email_account)
+    policy_mode = check_op_policy(
+        user=resolved_user,
+        email_account=email_account,
+        via=via,
+        op_kind="workflow_action",
+    )
+    if policy_mode == "propose":
+        from mailclient.mail._core.proposals import create_proposal
+
+        return {
+            "status": "proposed",
+            "proposal": create_proposal(
+                thread_id=thread_id,
+                op_kind="workflow_action",
+                args={
+                    "doctype": doctype,
+                    "docname": docname,
+                    "verb": verb,
+                    "expected_modified": expected_modified,
+                    "params": params or {},
+                },
+                rationale=f"Agent proposed DocType action '{verb}' on {doctype} {docname}.",
+                user=resolved_user,
+                via=via,
+            ),
+        }
 
     if not frappe.db.exists(doctype, docname):
         raise NotFoundError(f"{doctype} '{docname}' not found.")

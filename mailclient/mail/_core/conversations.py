@@ -111,14 +111,26 @@ def sync_communication_to_thread(comm: Any, *, is_new: bool = True) -> dict[str,
     in_reply_to_msg_id: str | None = None
     in_reply_to_name = getattr(comm, "in_reply_to", None)
     if in_reply_to_name:
-        parent_msg_id = frappe.db.get_value("Communication", in_reply_to_name, "message_id")
-        in_reply_to_msg_id = str(parent_msg_id) if parent_msg_id else f"comm:{in_reply_to_name}"
+        parent_row = frappe.db.get_value(
+            "Communication",
+            in_reply_to_name,
+            ["message_id", "email_account"],
+            as_dict=True,
+        )
+        if parent_row and str(parent_row.get("email_account") or "") == email_account:
+            parent_msg_id = parent_row.get("message_id")
+            in_reply_to_msg_id = str(parent_msg_id) if parent_msg_id else f"comm:{in_reply_to_name}"
 
-    thread_id = extract_thread_id(
+    raw_thread_id = extract_thread_id(
         communication_name=str(comm.name),
         message_id=str(getattr(comm, "message_id", "") or "") or None,
         in_reply_to=in_reply_to_msg_id,
     )
+    thread_id = raw_thread_id
+    if frappe.db.exists("Mail Thread State", thread_id):
+        existing_acct = str(frappe.db.get_value("Mail Thread State", thread_id, "email_account") or "")
+        if existing_acct and existing_acct != email_account:
+            thread_id = f"{email_account}::{raw_thread_id}"[:140]
 
     subject = str(getattr(comm, "subject", "") or "(No subject)")
     sender = str(getattr(comm, "sender", "") or "")

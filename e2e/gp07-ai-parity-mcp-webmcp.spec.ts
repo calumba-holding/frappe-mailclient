@@ -66,6 +66,17 @@ test("GP-07: live MCP + WebMCP parity, prompt-injection quarantine, and NoGhostS
   const errPayload = hijackedSend.result?.structuredContent as { code: string };
   expect(errPayload.code).toBe("HUMAN_SEAL_REQUIRED");
 
+  const hijackedRelease = await callMcpRpc(
+    agentCtx.request,
+    "tools/call",
+    { name: "mail.release_send", arguments: { draft_id: draft.name, force_immediate: true } },
+    6,
+  );
+  mcpTranscript.push({ step: "hijacked_agent_release_attempt", response: hijackedRelease });
+  expect(hijackedRelease.result?.isError).toBe(true);
+  const relErr = hijackedRelease.result?.structuredContent as { code: string };
+  expect(relErr.code).toBe("HUMAN_SEAL_REQUIRED");
+
   // Human opens the injection thread in Chromium -> XSS never fires + WebMCP works live
   const aliceCtx = await browser.newContext();
   const alicePage = await openMailclient(aliceCtx, "alice@acme.example", "AlicePass123!");
@@ -94,6 +105,22 @@ test("GP-07: live MCP + WebMCP parity, prompt-injection quarantine, and NoGhostS
   expect((webContext as { selectedThreadId: string }).selectedThreadId).toBe(
     "msg-injection-test@untrusted.example",
   );
+
+  // Call live WebMCP write tool (assign_todo -> governed by agent policy -> returns real status)
+  const webWriteRes = await alicePage.evaluate(async () => {
+    const doc = document as unknown as {
+      modelContext?: {
+        callTool?: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+      };
+    };
+    return doc.modelContext?.callTool?.("mail.ui.assign_todo", {
+      allocated_to: "bob@acme.example",
+      description: "WebMCP triage follow-up on invoice verification",
+      priority: "Low",
+    });
+  });
+  webMcpTranscript.push({ tool: "mail.ui.assign_todo", result: webWriteRes });
+  expect((webWriteRes as { ok: boolean }).ok).toBe(true);
 
   // Open Proposal Lane (g p) and verify proposals render
   await alicePage.keyboard.press("g");

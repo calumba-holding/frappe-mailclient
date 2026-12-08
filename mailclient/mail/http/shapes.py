@@ -274,7 +274,17 @@ CONTRACT_SCHEMA: dict[str, Any] = {
                     "thread_id": {"type": "string"},
                     "op_kind": {
                         "type": "string",
-                        "enum": ["archive", "snooze", "link_doctype", "assign_todo", "draft_patch", "draft_reply", "workflow_action"],
+                        "enum": [
+                            "archive",
+                            "snooze",
+                            "trash",
+                            "link_doctype",
+                            "assign_todo",
+                            "comment",
+                            "draft_patch",
+                            "draft_reply",
+                            "workflow_action",
+                        ],
                     },
                     "args": {"type": "object"},
                     "rationale": {"type": "string"},

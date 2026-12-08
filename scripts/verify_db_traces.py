@@ -43,6 +43,9 @@ draft = mail.create_or_update_draft(
 )
 mail.seal_and_queue_draft(draft_id=draft["name"], undo_window_seconds=0)
 mail.cancel_queued_send(draft_id=draft["name"])
+mail.seal_and_queue_draft(draft_id=draft["name"], undo_window_seconds=0)
+release_res = mail.release_sealed_draft(draft_id=draft["name"], force_immediate=True)
+assert release_res["status"] == "sent" and release_res.get("email_queue"), release_res
 
 mail.acquire_claim(thread_id="msg-updates-ci@noreply.github.example", kind="drafting")
 mail.add_internal_comment(
@@ -105,13 +108,25 @@ def verify_trace_invariants(entries: list[dict[str, Any]]) -> list[str]:
         ):
             violations.append(f"Row {idx}: GP-01 violated NoUnauthorizedAccess.")
         if (
+            gp == "GP-02"
+            and action == "UndoTriage"
+            and int(state.get("thread_rev", 0)) < 1
+        ):
+            violations.append(f"Row {idx}: GP-02 violated thread_rev monotonic invariant.")
+        if (
             gp == "GP-03"
             and action == "ReleaseSealedDraft"
-            and (not state.get("sealed_by") or state.get("sealed_sha256") != state.get("payload_sha256"))
+            and (
+                not state.get("sealed_by")
+                or state.get("sealed_sha256") != state.get("payload_sha256")
+                or not state.get("email_queue")
+            )
         ):
-            violations.append(f"Row {idx}: GP-03 violated NoGhostSend.")
+            violations.append(f"Row {idx}: GP-03 violated NoGhostSend or Email Queue enqueue.")
         if gp == "GP-04" and action == "AddInternalComment" and not state.get("internal_only"):
             violations.append(f"Row {idx}: GP-04 violated InternalCommentsNeverLeak.")
+        if gp == "GP-05" and action == "LinkDocType" and not state.get("linked"):
+            violations.append(f"Row {idx}: GP-05 violated LinkDocType invariant.")
         if gp == "GP-06" and action == "HandBackHandoff" and int(state.get("lease_generation", 0)) < 1:
             violations.append(f"Row {idx}: GP-06 violated HandoffSafe.")
         if (
@@ -120,6 +135,10 @@ def verify_trace_invariants(entries: list[dict[str, Any]]) -> list[str]:
             and state.get("decided_by") == "agent-triage@acme.example"
         ):
             violations.append(f"Row {idx}: GP-07 violated human proposal decision rule.")
+
+    actions_seen = {str(e.get("action", "")) for e in entries}
+    if "ReleaseSealedDraft" not in actions_seen:
+        violations.append("Missing ReleaseSealedDraft trace row; GP-03 send invariant not exercised.")
 
     missing = {"GP-01", "GP-02", "GP-03", "GP-04", "GP-05", "GP-06", "GP-07"} - seen_gps
     if missing:

@@ -11,6 +11,14 @@ test("GP-04: multiplayer drafting claim collision and internal team comments acr
 
   const alicePage = await openMailclient(aliceCtx, "alice@acme.example", "AlicePass123!");
   const bobPage = await openMailclient(bobCtx, "bob@acme.example", "BobPass123!");
+  const serverErrors: string[] = [];
+  for (const p of [alicePage, bobPage]) {
+    p.on("response", (resp) => {
+      if (resp.status() >= 500) {
+        serverErrors.push(`${resp.status()} ${resp.url()}`);
+      }
+    });
+  }
 
   const threadId = "msg-renewal-root@acmegmbh.example";
   await alicePage.getByTestId(`thread-row-${threadId}`).click();
@@ -43,6 +51,7 @@ test("GP-04: multiplayer drafting claim collision and internal team comments acr
   const collisionJson = (await collisionRes.json()) as { message: { error: { code: string } } };
   expect(collisionJson.message.error.code).toBe("COLLISION_BLOCKED");
 
+  expect(serverErrors).toEqual([]);
   fs.mkdirSync(path.resolve("proof/e2e"), { recursive: true });
   await bobPage.screenshot({ path: "proof/e2e/gp04-multiplayer-collision.png" });
 

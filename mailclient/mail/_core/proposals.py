@@ -16,8 +16,10 @@ from mailclient.mail._core.write_trace import record_db_write
 ProposalOpKind = Literal[
     "archive",
     "snooze",
+    "trash",
     "link_doctype",
     "assign_todo",
+    "comment",
     "draft_patch",
     "draft_reply",
     "workflow_action",
@@ -184,10 +186,11 @@ def decide_proposal(
     decision: Literal["accept", "reject"],
     note: str = "",
     user: str | None = None,
+    via: ActorVia = "human_ui",
 ) -> dict[str, Any]:
     resolved_user = user or frappe.session.user
-    if is_agent_user(resolved_user):
-        raise PolicyDeniedError("Only a human user may accept or reject proposals.")
+    if via != "human_ui" or is_agent_user(resolved_user):
+        raise PolicyDeniedError("Only an authenticated human user in the UI may accept or reject proposals.")
     if not frappe.db.exists("Mail Proposal", proposal_id):
         raise NotFoundError(f"Proposal '{proposal_id}' not found.")
 
@@ -218,27 +221,51 @@ def decide_proposal(
     if decision == "accept":
         args = json.loads(str(doc.args_json or "{}"))
         op_kind = str(doc.op_kind)
-        if op_kind in ("archive", "snooze"):
+        if op_kind in ("archive", "snooze", "trash"):
             from mailclient.mail._core.triage import apply_triage
+            from mailclient.mail._core.triage_policy import TriageActionKind
 
-            action_name = str(args.get("action") or op_kind)
+            raw_action = str(args.get("action") or op_kind)
+            allowed_actions: dict[str, TriageActionKind] = {
+                "archive": "archive",
+                "move_to_inbox": "move_to_inbox",
+                "snooze": "snooze",
+                "trash": "trash",
+                "set_reply_reminder": "set_reply_reminder",
+                "clear_reply_reminder": "clear_reply_reminder",
+                "set_split": "set_split",
+            }
+            action_name = allowed_actions.get(raw_action, "archive")
             applied_result = apply_triage(
                 thread_id=thread_id,
-                action="snooze" if action_name == "snooze" else "archive",
+                action=action_name,
                 snooze_until=args.get("snooze_until"),
+                reply_reminder_at=args.get("reply_reminder_at"),
+                split_category=args.get("split_category"),
                 user=resolved_user,
                 via="human_ui",
             )
         elif op_kind == "link_doctype":
-            from mailclient.mail._core.links import link_doctype_to_thread
+            if args.get("unlink"):
+                from mailclient.mail._core.links import unlink_doctype_from_thread
 
-            applied_result = link_doctype_to_thread(
-                thread_id=thread_id,
-                link_doctype=str(args["link_doctype"]),
-                link_name=str(args["link_name"]),
-                user=resolved_user,
-                via="human_ui",
-            )
+                applied_result = unlink_doctype_from_thread(
+                    thread_id=thread_id,
+                    link_doctype=str(args["link_doctype"]),
+                    link_name=str(args["link_name"]),
+                    user=resolved_user,
+                    via="human_ui",
+                )
+            else:
+                from mailclient.mail._core.links import link_doctype_to_thread
+
+                applied_result = link_doctype_to_thread(
+                    thread_id=thread_id,
+                    link_doctype=str(args["link_doctype"]),
+                    link_name=str(args["link_name"]),
+                    user=resolved_user,
+                    via="human_ui",
+                )
         elif op_kind == "assign_todo":
             from mailclient.mail._core.todos import create_thread_todo
 
@@ -248,6 +275,16 @@ def decide_proposal(
                 description=str(args["description"]),
                 priority=args.get("priority", "Medium"),
                 due_date=args.get("due_date"),
+                user=resolved_user,
+                via="human_ui",
+            )
+        elif op_kind == "comment":
+            from mailclient.mail._core.comments import add_internal_comment
+
+            applied_result = add_internal_comment(
+                thread_id=thread_id,
+                content=str(args.get("comment_content") or ""),
+                mentions=list(args.get("mentions") or []),
                 user=resolved_user,
                 via="human_ui",
             )

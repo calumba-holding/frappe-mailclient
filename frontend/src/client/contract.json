@@ -458,8 +458,10 @@
             "enum": [
               "archive",
               "snooze",
+              "trash",
               "link_doctype",
               "assign_todo",
+              "comment",
               "draft_patch",
               "draft_reply",
               "workflow_action"

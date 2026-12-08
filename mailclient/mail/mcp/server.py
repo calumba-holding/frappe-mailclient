@@ -119,6 +119,7 @@ def _dispatch_tool(tool_name: str, args: dict[str, Any]) -> Any:
         return mail.release_sealed_draft(
             draft_id=str(args["draft_id"]),
             force_immediate=bool(args.get("force_immediate", False)),
+            via="mcp",
         )
     if op == "list_proposals":
         return mail.list_proposals(
@@ -141,6 +142,7 @@ def _dispatch_tool(tool_name: str, args: dict[str, Any]) -> Any:
             proposal_id=str(args["proposal_id"]),
             decision=args["decision"],
             note=str(args.get("note", "")),
+            via="mcp",
         )
     if op == "link_doctype":
         return mail.link_doctype_to_thread(
