@@ -90,8 +90,9 @@ def get_conversation(thread_id: str, include_linked_context: Any = True) -> dict
 
 
 @frappe.whitelist()
-def get_deltas(since_seq: int = 0) -> dict[str, Any]:
-    return _run_facade(lambda: mail.get_deltas_since(since_seq=int(since_seq)))
+def get_deltas(since_seq: int = 0, seen_op_ids: Any = None) -> dict[str, Any]:
+    parsed_seen = [str(item) for item in _parse_json_arg(seen_op_ids, [])] if seen_op_ids else None
+    return _run_facade(lambda: mail.get_deltas_since(since_seq=int(since_seq), seen_op_ids=parsed_seen))
 
 
 @frappe.whitelist()

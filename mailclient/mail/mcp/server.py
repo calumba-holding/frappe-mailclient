@@ -46,7 +46,9 @@ def _dispatch_tool(tool_name: str, args: dict[str, Any]) -> Any:
             include_linked_context=bool(args.get("include_linked_context", True)),
         )
     if op == "get_deltas":
-        return mail.get_deltas_since(since_seq=int(args["since_seq"]))
+        raw_seen = args.get("seen_op_ids")
+        seen_ids = [str(item) for item in raw_seen] if isinstance(raw_seen, list) else None
+        return mail.get_deltas_since(since_seq=int(args["since_seq"]), seen_op_ids=seen_ids)
     if op == "triage":
         return mail.apply_triage(
             thread_id=str(args["thread_id"]),

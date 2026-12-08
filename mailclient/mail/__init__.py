@@ -32,6 +32,7 @@ if TYPE_CHECKING:
         cancel_queued_send,
         create_or_update_draft,
         patch_draft_block,
+        process_due_sealed_drafts,
         release_sealed_draft,
         seal_and_queue_draft,
     )
@@ -77,6 +78,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "add_internal_comment": ("mailclient.mail._core.comments", "add_internal_comment"),
     "create_or_update_draft": ("mailclient.mail._core.compose", "create_or_update_draft"),
     "patch_draft_block": ("mailclient.mail._core.compose", "patch_draft_block"),
+    "process_due_sealed_drafts": ("mailclient.mail._core.compose", "process_due_sealed_drafts"),
     "seal_and_queue_draft": ("mailclient.mail._core.compose", "seal_and_queue_draft"),
     "cancel_queued_send": ("mailclient.mail._core.compose", "cancel_queued_send"),
     "release_sealed_draft": ("mailclient.mail._core.compose", "release_sealed_draft"),
@@ -157,6 +159,7 @@ __all__ = [
     "list_todos",
     "list_user_accounts",
     "patch_draft_block",
+    "process_due_sealed_drafts",
     "process_due_timers",
     "record_event",
     "release_claim",

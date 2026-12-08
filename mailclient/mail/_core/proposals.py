@@ -222,40 +222,50 @@ def decide_proposal(
         args = json.loads(str(doc.args_json or "{}"))
         op_kind = str(doc.op_kind)
         if op_kind in ("archive", "snooze", "trash"):
-            from mailclient.mail._core.triage import apply_triage
-            from mailclient.mail._core.triage_policy import TriageActionKind
+            if op_kind == "archive" and args.get("undo_target_op_id"):
+                from mailclient.mail._core.triage import undo_triage
 
-            allowed_by_kind: dict[str, dict[str, TriageActionKind]] = {
-                "archive": {
-                    "archive": "archive",
-                    "move_to_inbox": "move_to_inbox",
-                    "set_split": "set_split",
-                },
-                "snooze": {
-                    "snooze": "snooze",
-                    "set_reply_reminder": "set_reply_reminder",
-                    "clear_reply_reminder": "clear_reply_reminder",
-                },
-                "trash": {
-                    "trash": "trash",
-                },
-            }
-            kind_map = allowed_by_kind[op_kind]
-            raw_action = str(args.get("action") or op_kind)
-            if raw_action not in kind_map:
-                raise ValidationError(
-                    f"Proposal action '{raw_action}' is not allowed for proposal kind '{op_kind}'."
+                applied_result = undo_triage(
+                    thread_id=thread_id,
+                    target_op_id=str(args["undo_target_op_id"]),
+                    user=resolved_user,
+                    via="human_ui",
                 )
-            action_name = kind_map[raw_action]
-            applied_result = apply_triage(
-                thread_id=thread_id,
-                action=action_name,
-                snooze_until=args.get("snooze_until"),
-                reply_reminder_at=args.get("reply_reminder_at"),
-                split_category=args.get("split_category"),
-                user=resolved_user,
-                via="human_ui",
-            )
+            else:
+                from mailclient.mail._core.triage import apply_triage
+                from mailclient.mail._core.triage_policy import TriageActionKind
+
+                allowed_by_kind: dict[str, dict[str, TriageActionKind]] = {
+                    "archive": {
+                        "archive": "archive",
+                        "move_to_inbox": "move_to_inbox",
+                        "set_split": "set_split",
+                    },
+                    "snooze": {
+                        "snooze": "snooze",
+                        "set_reply_reminder": "set_reply_reminder",
+                        "clear_reply_reminder": "clear_reply_reminder",
+                    },
+                    "trash": {
+                        "trash": "trash",
+                    },
+                }
+                kind_map = allowed_by_kind[op_kind]
+                raw_action = str(args.get("action") or op_kind)
+                if raw_action not in kind_map:
+                    raise ValidationError(
+                        f"Proposal action '{raw_action}' is not allowed for proposal kind '{op_kind}'."
+                    )
+                action_name = kind_map[raw_action]
+                applied_result = apply_triage(
+                    thread_id=thread_id,
+                    action=action_name,
+                    snooze_until=args.get("snooze_until"),
+                    reply_reminder_at=args.get("reply_reminder_at"),
+                    split_category=args.get("split_category"),
+                    user=resolved_user,
+                    via="human_ui",
+                )
         elif op_kind == "link_doctype":
             if args.get("unlink"):
                 from mailclient.mail._core.links import unlink_doctype_from_thread
@@ -335,7 +345,10 @@ def decide_proposal(
             applied_result = create_or_update_draft(
                 email_account=email_account,
                 thread_id=thread_id,
+                draft_id=str(doc.target_draft) if doc.target_draft else None,
                 recipients=list(args.get("recipients") or []),
+                cc=list(args.get("cc") or []),
+                bcc=list(args.get("bcc") or []),
                 subject=str(args.get("subject") or thread_doc.subject or ""),
                 body_html=str(args.get("body_html") or ""),
                 rationale=str(doc.rationale or ""),

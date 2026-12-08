@@ -131,8 +131,17 @@ def sync_communication_to_thread(comm: Any, *, is_new: bool = True) -> dict[str,
     if frappe.db.exists("Mail Thread State", thread_id):
         existing_acct = str(frappe.db.get_value("Mail Thread State", thread_id, "email_account") or "")
         if existing_acct and existing_acct != email_account:
-            digest = hashlib.sha256(f"{email_account}\0{raw_thread_id}".encode()).hexdigest()[:24]
-            thread_id = f"{email_account[:60]}::{digest}"
+            legacy_scoped = f"{email_account}::{raw_thread_id}"[:140]
+            legacy_acct = (
+                str(frappe.db.get_value("Mail Thread State", legacy_scoped, "email_account") or "")
+                if frappe.db.exists("Mail Thread State", legacy_scoped)
+                else ""
+            )
+            if legacy_acct == email_account:
+                thread_id = legacy_scoped
+            else:
+                digest = hashlib.sha256(f"{email_account}\0{raw_thread_id}".encode()).hexdigest()[:24]
+                thread_id = f"{email_account[:60]}::{digest}"
 
     subject = str(getattr(comm, "subject", "") or "(No subject)")
     sender = str(getattr(comm, "sender", "") or "")

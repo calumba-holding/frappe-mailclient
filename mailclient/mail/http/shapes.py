@@ -65,7 +65,10 @@ CONTRACT_SCHEMA: dict[str, Any] = {
             "input_schema": {
                 "type": "object",
                 "required": ["since_seq"],
-                "properties": {"since_seq": {"type": "integer", "minimum": 0}},
+                "properties": {
+                    "since_seq": {"type": "integer", "minimum": 0},
+                    "seen_op_ids": {"type": "array", "items": {"type": "string"}},
+                },
                 "additionalProperties": False,
             },
         },

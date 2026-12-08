@@ -97,6 +97,12 @@
           "since_seq": {
             "type": "integer",
             "minimum": 0
+          },
+          "seen_op_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "additionalProperties": false

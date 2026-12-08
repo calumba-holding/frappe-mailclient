@@ -160,6 +160,8 @@ def create_or_update_draft(
         doc_account = str(doc.email_account)
         if str(doc.draft_state) in ("sent", "sending"):
             raise ValidationError("Cannot edit a draft that is already sending or sent.")
+        if agent_actor and str(doc.draft_state) == "queued_undo":
+            raise HumanSealRequiredError("Agents cannot modify or cancel a human-sealed queued draft.")
         if agent_actor:
             policy_mode = check_op_policy(
                 user=resolved_user,
@@ -698,3 +700,26 @@ def release_sealed_draft(
         "email_queue": email_queue_name,
         "draft": _serialize_draft(doc),
     }
+
+
+def process_due_sealed_drafts() -> int:
+    """Release all queued_undo drafts whose Undo Send window has elapsed, isolating each draft transaction."""
+    now_str = _format_dt(_now_utc())
+    due_drafts = frappe.get_all(
+        "Mail Draft",
+        filters={"draft_state": "queued_undo", "send_after": ["<=", now_str]},
+        pluck="name",
+        ignore_permissions=True,
+    )
+    released = 0
+    for draft_id in due_drafts:
+        try:
+            outcome = release_sealed_draft(draft_id=str(draft_id), via="system")
+            frappe.db.commit()
+            if outcome.get("status") == "sent":
+                released += 1
+        except Exception:
+            frappe.db.rollback()
+            frappe.log_error(title="Mailclient sealed draft release failed")
+            frappe.db.commit()
+    return released
