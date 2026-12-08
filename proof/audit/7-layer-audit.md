@@ -1,6 +1,6 @@
 # Seven-layer architecture and verification audit (report-only)
 
-Audited against repository `main` after Council Round 1 hardening with live Frappe v16.56.0 + MariaDB 11.8 Docker stack.
+Audited against repository `main` after Council Rounds 1..3 hardening with live Frappe v16.56.0 + MariaDB 11.8 Docker stack.
 
 ## Layer 1. Shape
 - **What we have**:
@@ -49,7 +49,7 @@ Audited against repository `main` after Council Round 1 hardening with live Frap
 ## Layer 5. Runtime
 - **What we have**:
   - Boundary validation and untrusted external content quarantine (`content_trust: "untrusted_external"`, hidden CSS stripping, `nh3` + `DOMPurify`).
-  - Built-in client frame-timing telemetry (`window.mailclientPerf`) gated in CI/E2E at `p95 < 50 ms` (measured `p50 = 6.1 ms`, `p95 = 14.0 ms` in `proof/perf/latency-budget.json`).
+  - Built-in client frame-timing telemetry (`window.mailclientPerf`) gated in CI/E2E at `p95 < 50 ms` (measured `p50 = 7.2 ms`, `p95 = 15.0 ms` in `proof/perf/latency-budget.json`).
   - Per-user isolated IndexedDB local-first cache + causal pending-op serialization for optimistic undo + transactional `Mail Event Log` delta stream.
 - **What is missing**:
   - Runtime feature flags (`Mail Client Settings` singleton) for gradual rollout of allowlisted agent auto-actions.
