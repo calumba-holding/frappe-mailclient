@@ -41,6 +41,7 @@ def run_tlc(jar: Path, spec_path: Path, cfg_path: Path) -> dict[str, Any]:
             "tlc2.TLC",
             "-deadlock",
             "-cleanup",
+            "-noGenerateSpecTE",
             "-metadir",
             meta_dir,
             "-config",

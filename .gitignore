@@ -14,6 +14,7 @@ build/
 .vitest/
 states/
 *.tla.old
+*_TTrace_*
 
 # Built frontend assets (rebuilt deterministically via pnpm build)
 mailclient/public/frontend/
