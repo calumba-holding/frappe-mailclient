@@ -49,7 +49,7 @@ Audited against repository `main` after Council Round 1 hardening with live Frap
 ## Layer 5. Runtime
 - **What we have**:
   - Boundary validation and untrusted external content quarantine (`content_trust: "untrusted_external"`, hidden CSS stripping, `nh3` + `DOMPurify`).
-  - Built-in client frame-timing telemetry (`window.mailclientPerf`) gated in CI/E2E at `p95 < 50 ms` (measured `p50 = 7.9 ms`, `p95 = 11.8 ms`).
+  - Built-in client frame-timing telemetry (`window.mailclientPerf`) gated in CI/E2E at `p95 < 50 ms` (measured `p50 = 6.1 ms`, `p95 = 14.0 ms` in `proof/perf/latency-budget.json`).
   - Per-user isolated IndexedDB local-first cache + causal pending-op serialization for optimistic undo + transactional `Mail Event Log` delta stream.
 - **What is missing**:
   - Runtime feature flags (`Mail Client Settings` singleton) for gradual rollout of allowlisted agent auto-actions.
@@ -69,7 +69,7 @@ Audited against repository `main` after Council Round 1 hardening with live Frap
 
 ## Layer 7. Agent judgment
 - **What we have**:
-  - Empirically pruned root `AGENTS.md` (941 bytes), concise ADRs (`ADR-0001..0005`), blinded 3-condition ablation eval (`proof/audit/prose-ablation-eval.md`), and append-only decision trail (`proof/decisions.tsv`).
+  - Empirically pruned root `AGENTS.md` (941 bytes), concise ADRs (`ADR-0001..0005`), blinded 3-condition ablation eval (`proof/audit/prose-ablation-eval.md` + 9 extracted replicate logs in `proof/audit/prose-ablation-transcripts.json`), and append-only decision trail (`proof/decisions.tsv`).
 - **What is missing**:
   - Nothing urgent; every recurring failure mode (including C3's regex literal in `policy/`) was converted to a lint rule in `scripts/guard.py`.
 - **What is worth adding here**:
