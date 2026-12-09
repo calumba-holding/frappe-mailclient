@@ -1,0 +1,13 @@
+{
+  "name": "frappe-mailclient-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev:frontend": "pnpm --dir ../../frontend exec vite --mode desktop",
+    "build:frontend": "pnpm --dir ../../frontend exec vite build --mode desktop",
+    "dev": "cargo tauri dev",
+    "build": "cargo tauri build",
+    "check": "cargo check --manifest-path src-tauri/Cargo.toml",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml"
+  }
+}

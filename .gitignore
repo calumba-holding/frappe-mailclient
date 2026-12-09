@@ -22,6 +22,11 @@ mailclient/public/node_modules
 mailclient/www/mailclient.html
 frontend/package-lock.json
 
+# Desktop client build artifacts
+clients/desktop/dist/
+clients/desktop/src-tauri/target/
+clients/desktop/src-tauri/gen/
+
 # Test outputs (curated proof artifacts live under proof/)
 test-results/
 playwright-report/
