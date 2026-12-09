@@ -1,23 +1,23 @@
 {
-  "generated_at": "2026-12-09T07:46:41.116748+00:00",
-  "base_commit": "c6c8ed0161144d456fade37d6a922a1f759a17e3",
+  "generated_at": "2026-12-09T07:57:36.522275+00:00",
+  "base_commit": "1c79f8946e96940749a4364971c36ddb75004ed3",
   "regenerate_command": "make prove",
-  "artifact_count": 39,
+  "artifact_count": 40,
   "artifacts": [
     {
       "path": "proof/ai/leak-matrix.json",
       "bytes": 1057,
-      "sha256": "37bfaf65408c479419ba64f68dbbccaf2b181963674e982929ab982a8ae7dcc4"
+      "sha256": "057ea569df174bae8be26411b1024a9931813634a655dc470c76010111029a9e"
     },
     {
       "path": "proof/ai/mcp-roundtrip.jsonl",
       "bytes": 6639,
-      "sha256": "3b9053561101c5d3f9d90f1b25d44b8c141c65290b539e2fa6a38c5e82bdbb7f"
+      "sha256": "30562bdc191ce8a5b144f854e581895a1136e0a58733628d0d12ff443d7a91c0"
     },
     {
       "path": "proof/ai/webmcp-roundtrip.jsonl",
       "bytes": 794,
-      "sha256": "b063cc044559d1c08df1df2c7c29bfa4bf4c461215c024837460b6e34fd2e11a"
+      "sha256": "29c7d28b825bc613496f696102317596eab76e7f466c86a7395c59ab471659a7"
     },
     {
       "path": "proof/audit/7-layer-audit.md",
@@ -61,53 +61,53 @@
     },
     {
       "path": "proof/e2e/gp01-alice-accounts.png",
-      "bytes": 150917,
-      "sha256": "264ba7049d7e0a654c6611617945245bc39dcf1641196e24ada3c440e6d68f87"
+      "bytes": 150595,
+      "sha256": "29ea1b4eb99aacd4db720d167ef31f34bbe48492aaea9fd4eb09283c657fea72"
     },
     {
       "path": "proof/e2e/gp01-bob-isolated.png",
-      "bytes": 136930,
-      "sha256": "e3af357c6c679287a5cc5cfc0fd04999f3bef49ade934de5120f3d4a610604e9"
+      "bytes": 136717,
+      "sha256": "18ff1b0d3f4fbe4f057c8b553d0ff78c58c625fdb6d5d037bad55483d6f509f9"
     },
     {
       "path": "proof/e2e/gp03-sealed-undo-bar.png",
-      "bytes": 203266,
-      "sha256": "fe5ff740cd60ef0e6d82851112a66d9f59a8144afec6b58e95c8fef5420ac562"
+      "bytes": 201004,
+      "sha256": "b62d01006edebc40c5b2da1bccfff749c0822cba1f1e248a2b1c773f15c752b5"
     },
     {
       "path": "proof/e2e/gp03-sent-confirmed.png",
-      "bytes": 204086,
-      "sha256": "77f7bf5b523cf6339e95df79e4fc62e0ce15c1e71935523bb4f32588f58fbcae"
+      "bytes": 203993,
+      "sha256": "32cb872fe3a6cbaf209b24160c14c4c6e7dc994a24dabd3f68ae2d7221bfa28f"
     },
     {
       "path": "proof/e2e/gp04-multiplayer-collision.png",
-      "bytes": 169825,
-      "sha256": "65a9f4ac12370fd88d0d860e01c8098e041a81e11573c9eea983e924423c1136"
+      "bytes": 169468,
+      "sha256": "1cdbdd74bbd652a8ee1622888c087702483332f72419195858e2d76d3761f00d"
     },
     {
       "path": "proof/e2e/gp05-desk-activity-log.png",
-      "bytes": 126951,
-      "sha256": "1eb21defd17640c80adbce48ba7f6100447e8eb5d30c70075bf0169d510fd92a"
+      "bytes": 126930,
+      "sha256": "7ba990663fd6ea4d76be55c25cb8752902c8a375dc569e6b485d944777586743"
     },
     {
       "path": "proof/e2e/gp06-desk-todo.png",
-      "bytes": 105657,
-      "sha256": "48ff08d00c1ac98c0b27d1621c858cbb787e9ed7485eb06563523a3366c6f022"
+      "bytes": 104089,
+      "sha256": "8cf41b12b2e7b27734d47f61c42609c62922bfeb855f295946c9d6a77b9b0850"
     },
     {
       "path": "proof/e2e/gp07-proposal-lane-and-webmcp.png",
-      "bytes": 194445,
-      "sha256": "f94bc5992b2208c4d34bf35f07875e814d85dc8e8f3efc54ec5356d492c02743"
+      "bytes": 195241,
+      "sha256": "0aaf27e926df230f96133b2e4f81f8e09ac68da773b7264a3f933db37fd9584b"
     },
     {
       "path": "proof/e2e/playwright-results.json",
-      "bytes": 16319,
-      "sha256": "1c36fdfd8a6a20587966c7932f407136fd8c4aa2d65edf9af14b50700961d233"
+      "bytes": 16318,
+      "sha256": "c00e4971cc25f9a185fd4310ea6f6710064cd61e96a7e91b89a7e1ef02c2b90a"
     },
     {
       "path": "proof/perf/latency-budget.json",
-      "bytes": 140,
-      "sha256": "0000e0c492aa966c2b2bb43e81998414840dcded798b3355a6a0e6534578a74d"
+      "bytes": 146,
+      "sha256": "ef40c6bef0d7750aef84838b8da467314ff5f6b6f5bfe3514154af6d1e38bdb8"
     },
     {
       "path": "proof/security/fuzz-and-injection.json",
@@ -122,7 +122,7 @@
     {
       "path": "proof/tla/tla-results.json",
       "bytes": 7195,
-      "sha256": "6148d8c8e6537eedc555a991f999d0890b9781a6a556cd7c7b708d5f09081ac3"
+      "sha256": "ba9f423beb10b2ff0b1a0c9c6a30d370eeab88a86164bed19828ec30d9d9d5b6"
     },
     {
       "path": "proof/ui-audit/01-inbox-v2.png",
@@ -171,33 +171,38 @@
     },
     {
       "path": "proof/ui-audit/07-bottom-layout.png",
-      "bytes": 146232,
-      "sha256": "12d45c575e367ac5135bcbbc3933e541df343bef58e4e858b2c1818e02166520"
+      "bytes": 150354,
+      "sha256": "3a578c063375c4c3b4df50b374157d929c169044b4a911a194980e50e8d6371b"
     },
     {
       "path": "proof/ui-audit/08-settings-feature-flags.png",
-      "bytes": 204157,
-      "sha256": "cf00f834dcb94cb4e7ea796e4fc676434d31aeb50f87d3856f451b2ecbb1fdc0"
+      "bytes": 203707,
+      "sha256": "0de75e006416be32ce74537a6df87017d1010af0a61770efe99c373bdcf5c5dd"
     },
     {
       "path": "proof/ui-audit/09-reader-modal.png",
-      "bytes": 156628,
-      "sha256": "a0281c9c8bd39c269bdecfe7dbceeac9270410954d4ea5ad154664382d257379"
+      "bytes": 154728,
+      "sha256": "95f42003ffd3fddec9aef30be476c1ad0c96a77ff574ad31a7ea9ace833d3e9d"
     },
     {
       "path": "proof/ui-audit/10-multiselect-shift-arrows.png",
-      "bytes": 147840,
-      "sha256": "660dc62c164542520a738372763244316910194be5002f2a9d1982808518ae86"
+      "bytes": 148840,
+      "sha256": "ef9ff1cf88bd7f5b5faa2661134bd3dbd3d2914084245e1ddf6f99b541e1251d"
     },
     {
       "path": "proof/ui-audit/11-settings-disable-account.png",
-      "bytes": 194361,
-      "sha256": "7031244c27696abd74421bed95458e42fb5aaa3f9073add94638484804602da9"
+      "bytes": 193984,
+      "sha256": "9cedd24eb3acd56556498478ca3a744924c6467b19ae6fda213d7e71aed81ae6"
     },
     {
       "path": "proof/ui-audit/12-app-switcher-menu.png",
-      "bytes": 151097,
-      "sha256": "8be1c29da5cb017d215514c825a0e0c5c05532425d734c69991c04d79d635e99"
+      "bytes": 150748,
+      "sha256": "f71221be426b4f4a92acf8836eb38e318dc2bcc049178df76343400f040128b4"
+    },
+    {
+      "path": "proof/ui-audit/13-sidebar-collapsed.png",
+      "bytes": 129916,
+      "sha256": "f0be9cc7fe54a0f32cebe13a7274c619226aa1102c678983780ee0989bdd40e6"
     }
   ]
 }
