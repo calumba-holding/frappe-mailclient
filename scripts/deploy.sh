@@ -189,8 +189,7 @@ log "previous HEAD $PREV"
 # --- backup (database only) -------------------------------------------------
 bench_site backup --backup-path "$BACKUP_DIR"
 if ((!DRY_RUN)); then
-	# shellcheck disable=SC2012
-	BACKUP_FILE=$(ls -t "$BACKUP_DIR"/*-"${SITE//./_}"-database.sql.gz | head -n1)
+	BACKUP_FILE=$(python3 -c 'import glob, os, sys; files = glob.glob(sys.argv[1]); print(max(files, key=os.path.getmtime) if files else "")' "$BACKUP_DIR/*-${SITE//./_}-database.sql.gz")
 fi
 log "database backup: ${BACKUP_FILE:-<dry-run>}"
 
