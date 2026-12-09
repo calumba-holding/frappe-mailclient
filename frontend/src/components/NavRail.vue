@@ -44,7 +44,7 @@ function closeMenu(): void {
 
 function openSettingsFromMenu(): void {
   closeMenu();
-  store.showSettingsDialog = true;
+  store.openSettings("general");
 }
 
 function openShortcutsFromMenu(): void {
@@ -368,7 +368,7 @@ function unreadCountForAccount(accountName: string | null): number {
             type="button"
             class="text-[11px] text-[#7a7a74] hover:text-[#141413] hover:underline"
             data-testid="nav-disabled-accounts-hint"
-            @click="store.showSettingsDialog = true"
+            @click="store.openSettings('accounts')"
           >
             {{ store.disabledAccounts.length }} disabled
           </button>

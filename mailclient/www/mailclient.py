@@ -8,6 +8,8 @@ from typing import Any
 import frappe
 from frappe.apps import get_apps
 
+from mailclient import mail
+
 no_cache = 1
 
 DEFAULT_FRAPPE_LOGO = "/assets/frappe/images/frappe-framework-logo.svg"
@@ -80,6 +82,7 @@ def get_context(context: Any) -> Any:
         "brand_name": brand_name,
         "brand_logo": brand_logo,
         "apps": _load_installed_apps(),
+        "user_settings": mail.get_user_settings(user),
         "csrf_token": csrf_token,
         "sitename": getattr(frappe.local, "site", ""),
     }

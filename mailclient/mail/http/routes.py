@@ -68,6 +68,17 @@ def set_account_enabled(email_account: str, enabled: Any = True) -> dict[str, An
 
 
 @frappe.whitelist()
+def save_user_settings(settings: Any = None) -> dict[str, Any]:
+    parsed = _parse_json_arg(settings, {})
+    return _run_facade(
+        lambda: mail.save_user_settings(
+            settings=parsed if isinstance(parsed, dict) else {},
+            via=_via_header(),
+        )
+    )
+
+
+@frappe.whitelist()
 def list_conversations(
     email_account: str | None = None,
     folder: str = "inbox",

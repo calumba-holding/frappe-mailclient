@@ -52,6 +52,10 @@ if TYPE_CHECKING:
         search_linkable_records,
         unlink_doctype_from_thread,
     )
+    from mailclient.mail._core.preferences import (
+        get_user_settings,
+        save_user_settings,
+    )
     from mailclient.mail._core.proposals import (
         create_proposal,
         decide_proposal,
@@ -102,6 +106,8 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "search_linkable_records": ("mailclient.mail._core.links", "search_linkable_records"),
     "list_doctype_verbs": ("mailclient.mail._core.links", "list_doctype_verbs"),
     "execute_doctype_verb": ("mailclient.mail._core.links", "execute_doctype_verb"),
+    "get_user_settings": ("mailclient.mail._core.preferences", "get_user_settings"),
+    "save_user_settings": ("mailclient.mail._core.preferences", "save_user_settings"),
     "create_proposal": ("mailclient.mail._core.proposals", "create_proposal"),
     "list_proposals": ("mailclient.mail._core.proposals", "list_proposals"),
     "decide_proposal": ("mailclient.mail._core.proposals", "decide_proposal"),
@@ -161,6 +167,7 @@ __all__ = [
     "get_allowed_account_names",
     "get_conversation_detail",
     "get_deltas_since",
+    "get_user_settings",
     "hand_back_handoff",
     "is_agent_user",
     "link_doctype_to_thread",
@@ -175,6 +182,7 @@ __all__ = [
     "record_event",
     "release_claim",
     "release_sealed_draft",
+    "save_user_settings",
     "seal_and_queue_draft",
     "search_linkable_records",
     "set_account_enabled_for_mailclient",

@@ -41,14 +41,47 @@ test("GP-02: keyboard triage, natural-language snooze, undo, and <50ms warm late
   const expandedNav = await page.getByTestId("nav-rail").boundingBox();
   expect(expandedNav?.width ?? 0).toBeGreaterThan(180);
 
-  // Open App Settings & Feature Flags -> switch reading pane to Modal mode
+  // Open App Settings & Feature Flags -> verify spacious desktop width & switch reading pane to Modal mode
   await page.getByTestId("app-switcher-trigger").click();
   await page.getByTestId("app-switcher-settings").click();
   await expect(page.getByTestId("settings-dialog")).toBeVisible();
+  const settingsCard = page.getByTestId("settings-dialog").locator("> div");
+  const settingsBox = await settingsCard.boundingBox();
+  expect(settingsBox?.width ?? 0).toBeGreaterThanOrEqual(760);
   await page.screenshot({ path: "proof/ui-audit/08-settings-feature-flags.png" });
+
+  // Create a Custom Split Inbox in Settings -> Split Inboxes tab
+  await page.getByTestId("settings-tab-splits").click();
+  await expect(page.getByTestId("settings-splits-section")).toBeVisible();
+  await page.getByTestId("new-custom-split-button").click();
+  await page.getByTestId("custom-split-name").fill("Nordwerk VIP");
+  await page.getByTestId("custom-split-senders").fill("@nordwerk.example");
+  await expect(page.getByTestId("custom-split-preview-count")).toContainText("Matches 1 in Inbox");
+  await page.getByTestId("custom-split-save").click();
+  await page.screenshot({ path: "proof/ui-audit/14-settings-custom-splits.png" });
+
+  await page.getByTestId("settings-tab-general").click();
   await page.getByTestId("setting-layout-modal").click();
   await page.getByTestId("settings-close").click();
   await expect(page.getByTestId("layout-modal")).toBeVisible();
+
+  // Verify the newly created Custom Split Inbox tab filters Inbox threads
+  const customSplitTab = page.locator('[data-testid^="split-custom-"]').first();
+  await expect(customSplitTab).toContainText("Nordwerk VIP");
+  await customSplitTab.click();
+  await expect(page.getByTestId("thread-row-msg-so1042-root@nordwerk.example")).toBeVisible();
+  await expect(page.getByTestId("thread-row-msg-updates-ci@noreply.github.example")).toHaveCount(0);
+  await page.getByTestId("split-all").click();
+
+  // Verify Split Inbox feature flag hides and restores the split bar
+  await page.keyboard.press(",");
+  await page.getByTestId("setting-flag-enableSplitInbox").click();
+  await page.getByTestId("settings-close").click();
+  await expect(page.getByTestId("split-inbox-bar")).toHaveCount(0);
+  await page.keyboard.press(",");
+  await page.getByTestId("setting-flag-enableSplitInbox").click();
+  await page.getByTestId("settings-close").click();
+  await expect(page.getByTestId("split-inbox-bar")).toBeVisible();
 
   // Clicking a conversation in Modal mode opens the centered reader modal; Esc closes it
   await page.getByTestId("thread-row-msg-so1042-root@nordwerk.example").click();

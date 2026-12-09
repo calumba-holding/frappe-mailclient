@@ -159,6 +159,19 @@ export interface ConversationDetail {
 }
 
 export type ReaderLayoutMode = "bottom" | "modal" | "right";
+export type SettingsTab = "general" | "accounts" | "splits";
+
+export interface CustomSplitInbox {
+  readonly id: string;
+  readonly name: string;
+  readonly enabled: boolean;
+  readonly senders: readonly string[];
+  readonly keywords: readonly string[];
+  readonly accounts: readonly string[];
+  readonly unreadOnly: boolean;
+}
+
+export type ActiveSplitSelection = SplitCategory | "all" | `custom:${string}`;
 
 export interface AppSettings {
   readonly readerLayout: ReaderLayoutMode;
@@ -167,6 +180,8 @@ export interface AppSettings {
   readonly showKeyboardHints: boolean;
   readonly splitListPercent: number;
   readonly sidebarCollapsed: boolean;
+  readonly enableSplitInbox: boolean;
+  readonly customSplits: readonly CustomSplitInbox[];
 }
 
 export interface FrappeAppEntry {
@@ -183,6 +198,7 @@ export interface BootPayload {
   readonly brand_name: string;
   readonly brand_logo: string;
   readonly apps: readonly FrappeAppEntry[];
+  readonly user_settings: Record<string, unknown>;
   readonly csrf_token: string;
   readonly sitename: string;
 }

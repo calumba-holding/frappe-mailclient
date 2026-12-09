@@ -37,6 +37,12 @@ def _dispatch_tool(tool_name: str, args: dict[str, Any]) -> Any:
             enabled=bool(args.get("enabled", True)),
             via="mcp",
         )
+    if op == "save_user_settings":
+        raw_settings = args.get("settings")
+        return mail.save_user_settings(
+            settings=dict(raw_settings) if isinstance(raw_settings, dict) else {},
+            via="mcp",
+        )
     if op == "list_conversations":
         return mail.list_conversations(
             email_account=args.get("email_account"),

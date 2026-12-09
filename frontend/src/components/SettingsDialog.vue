@@ -1,7 +1,20 @@
 <script setup lang="ts">
-import { Columns2, PanelBottom, RotateCcw, SquareStack, X } from "lucide-vue-next";
-import { useMailStore } from "@/stores/mail";
-import type { ReaderLayoutMode } from "@/client/types";
+import { computed, ref } from "vue";
+import {
+  Columns2,
+  Layers,
+  Mail,
+  PanelBottom,
+  Pencil,
+  Plus,
+  RotateCcw,
+  SlidersHorizontal,
+  SquareStack,
+  Trash2,
+  X,
+} from "lucide-vue-next";
+import { matchesCustomSplit, useMailStore } from "@/stores/mail";
+import type { CustomSplitInbox, ReaderLayoutMode, SettingsTab } from "@/client/types";
 
 const store = useMailStore();
 
@@ -30,12 +43,17 @@ const layoutOptions: readonly LayoutOption[] = [
 ];
 
 interface FlagOption {
-  readonly key: "compactListRows" | "showContextLens" | "showKeyboardHints";
+  readonly key: "enableSplitInbox" | "compactListRows" | "showContextLens" | "showKeyboardHints";
   readonly title: string;
   readonly description: string;
 }
 
 const flagOptions: readonly FlagOption[] = [
+  {
+    key: "enableSplitInbox",
+    title: "Split Inbox tabs",
+    description: "Show Primary, Updates, Forums, Promotions, and custom split tabs above the inbox.",
+  },
   {
     key: "compactListRows",
     title: "Compact single-line rows",
@@ -53,29 +71,156 @@ const flagOptions: readonly FlagOption[] = [
   },
 ];
 
+const builtInSplits: readonly { readonly id: string; readonly title: string; readonly description: string }[] = [
+  { id: "primary", title: "Primary", description: "Direct human and customer conversations." },
+  { id: "updates", title: "Updates", description: "Automated notifications, invoices, CI, and alerts." },
+  { id: "forums", title: "Forums", description: "Mailing lists and group threads." },
+  { id: "promotions", title: "Promotions", description: "Newsletters and marketing campaigns." },
+];
+
+const showSplitForm = ref<boolean>(false);
+const editingSplitId = ref<string | null>(null);
+const formName = ref<string>("");
+const formSenders = ref<string>("");
+const formKeywords = ref<string>("");
+const formAccounts = ref<string[]>([]);
+const formUnreadOnly = ref<boolean>(false);
+const formError = ref<string>("");
+
+function parseCsv(raw: string): string[] {
+  return raw
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function openNewSplitForm(): void {
+  editingSplitId.value = null;
+  formName.value = "";
+  formSenders.value = "";
+  formKeywords.value = "";
+  formAccounts.value = [];
+  formUnreadOnly.value = false;
+  formError.value = "";
+  showSplitForm.value = true;
+}
+
+function openEditSplitForm(split: CustomSplitInbox): void {
+  editingSplitId.value = split.id;
+  formName.value = split.name;
+  formSenders.value = split.senders.join(", ");
+  formKeywords.value = split.keywords.join(", ");
+  formAccounts.value = [...split.accounts];
+  formUnreadOnly.value = split.unreadOnly;
+  formError.value = "";
+  showSplitForm.value = true;
+}
+
+function cancelSplitForm(): void {
+  showSplitForm.value = false;
+  editingSplitId.value = null;
+  formError.value = "";
+}
+
+function toggleFormAccount(accountName: string): void {
+  if (formAccounts.value.includes(accountName)) {
+    formAccounts.value = formAccounts.value.filter((name) => name !== accountName);
+  } else {
+    formAccounts.value = [...formAccounts.value, accountName];
+  }
+}
+
+const draftRulePreviewCount = computed<number>(() => {
+  const senders = parseCsv(formSenders.value);
+  const keywords = parseCsv(formKeywords.value);
+  const candidate: CustomSplitInbox = {
+    id: "preview",
+    name: formName.value || "Preview",
+    enabled: true,
+    senders,
+    keywords,
+    accounts: formAccounts.value,
+    unreadOnly: formUnreadOnly.value,
+  };
+  return store.conversations.filter(
+    (row) =>
+      row.folder_state === "inbox" &&
+      store.isAccountEnabled(row.email_account) &&
+      matchesCustomSplit(row, candidate),
+  ).length;
+});
+
+function saveSplitForm(): void {
+  const name = formName.value.trim();
+  if (!name) {
+    formError.value = "Enter a name for this Split Inbox.";
+    return;
+  }
+  const senders = parseCsv(formSenders.value);
+  const keywords = parseCsv(formKeywords.value);
+  if (senders.length === 0 && keywords.length === 0 && formAccounts.value.length === 0 && !formUnreadOnly.value) {
+    formError.value = "Add at least one rule (sender, keyword, account, or unread filter).";
+    return;
+  }
+  if (editingSplitId.value) {
+    store.updateCustomSplit(editingSplitId.value, {
+      name,
+      senders,
+      keywords,
+      accounts: formAccounts.value,
+      unreadOnly: formUnreadOnly.value,
+    });
+  } else {
+    store.addCustomSplit({
+      name,
+      enabled: true,
+      senders,
+      keywords,
+      accounts: formAccounts.value,
+      unreadOnly: formUnreadOnly.value,
+    });
+  }
+  cancelSplitForm();
+}
+
+function describeSplitRules(split: CustomSplitInbox): string {
+  const parts: string[] = [];
+  if (split.senders.length > 0) parts.push(`From: ${split.senders.join(", ")}`);
+  if (split.keywords.length > 0) parts.push(`Keywords: ${split.keywords.join(", ")}`);
+  if (split.accounts.length > 0) parts.push(`Accounts: ${split.accounts.join(", ")}`);
+  if (split.unreadOnly) parts.push("Unread only");
+  return parts.join(" · ") || "Matches all inbox mail";
+}
+
 function toggleFlag(key: FlagOption["key"]): void {
   store.updateSettings({ [key]: !store.settings[key] });
+}
+
+function setTab(tab: SettingsTab): void {
+  store.settingsTab = tab;
 }
 </script>
 
 <template>
   <div
     v-if="store.showSettingsDialog"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 md:p-6"
     data-testid="settings-dialog"
     @click.self="store.showSettingsDialog = false"
   >
-    <div class="flex max-h-[86vh] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-[#e5e5e0] bg-white shadow-xl">
-      <div class="flex shrink-0 items-center justify-between border-b border-[#e5e5e0] px-5 py-3.5">
+    <div
+      class="flex h-[82vh] max-h-[740px] w-full max-w-[920px] flex-col overflow-hidden rounded-xl border border-[#e5e5e0] bg-white shadow-2xl"
+    >
+      <div class="flex shrink-0 items-center justify-between border-b border-[#e5e5e0] px-6 py-4">
         <div>
-          <h2 class="text-[14.5px] font-semibold text-[#141413]">App Settings &amp; Feature Flags</h2>
+          <h2 class="text-[15.5px] font-semibold text-[#141413]">App Settings &amp; Feature Flags</h2>
           <p class="text-[12px] text-[#5c5c57]">
             Saved for {{ store.currentUser }} · Shortcut <kbd class="mc-key">,</kbd>
           </p>
         </div>
         <button
           type="button"
-          class="rounded p-1 text-[#5c5c57] hover:bg-[#f0f0ec]"
+          class="rounded-md p-1.5 text-[#5c5c57] hover:bg-[#f0f0ec]"
           aria-label="Close settings"
           data-testid="settings-close"
           @click="store.showSettingsDialog = false"
@@ -84,160 +229,483 @@ function toggleFlag(key: FlagOption["key"]): void {
         </button>
       </div>
 
-      <div class="flex-1 space-y-5 overflow-y-auto px-5 py-4">
-        <section>
-          <div class="flex items-center justify-between">
-            <h3 class="text-[12.5px] font-semibold text-[#141413]">Reading pane placement</h3>
-            <span class="text-[11px] text-[#7a7a74]">Shortcut: <kbd class="mc-key">v</kbd></span>
-          </div>
-          <div class="mt-2.5 grid grid-cols-3 gap-2">
+      <div class="flex min-h-0 flex-1 overflow-hidden">
+        <nav
+          class="w-[216px] shrink-0 border-r border-[#e5e5e0] bg-[#fafaf8] p-3"
+          aria-label="Settings categories"
+        >
+          <div class="space-y-1">
             <button
-              v-for="opt in layoutOptions"
-              :key="opt.id"
               type="button"
-              class="flex flex-col items-start rounded-md border p-3 text-left transition-colors"
+              class="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[13px]"
               :class="
-                store.settings.readerLayout === opt.id
-                  ? 'border-[#1d4ed8] bg-[#eff6ff]'
-                  : 'border-[#e5e5e0] bg-white hover:border-[#cfcfc8] hover:bg-[#fafaf8]'
+                store.settingsTab === 'general'
+                  ? 'bg-white font-medium text-[#141413] shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
+                  : 'text-[#444440] hover:bg-[#efefea]'
               "
-              :data-testid="`setting-layout-${opt.id}`"
-              @click="store.updateSettings({ readerLayout: opt.id })"
+              data-testid="settings-tab-general"
+              @click="setTab('general')"
             >
-              <PanelBottom
-                v-if="opt.id === 'bottom'"
-                class="h-4 w-4"
-                :class="store.settings.readerLayout === opt.id ? 'text-[#1d4ed8]' : 'text-[#5c5c57]'"
-              />
-              <SquareStack
-                v-else-if="opt.id === 'modal'"
-                class="h-4 w-4"
-                :class="store.settings.readerLayout === opt.id ? 'text-[#1d4ed8]' : 'text-[#5c5c57]'"
-              />
-              <Columns2
-                v-else
-                class="h-4 w-4"
-                :class="store.settings.readerLayout === opt.id ? 'text-[#1d4ed8]' : 'text-[#5c5c57]'"
-              />
-              <span class="mt-2 text-[12.5px] font-medium text-[#141413]">{{ opt.title }}</span>
-              <span class="mt-0.5 text-[11px] leading-snug text-[#5c5c57]">{{ opt.description }}</span>
+              <span class="flex items-center gap-2.5">
+                <SlidersHorizontal class="h-4 w-4 text-[#5c5c57]" />
+                <span>General</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              class="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[13px]"
+              :class="
+                store.settingsTab === 'accounts'
+                  ? 'bg-white font-medium text-[#141413] shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
+                  : 'text-[#444440] hover:bg-[#efefea]'
+              "
+              data-testid="settings-tab-accounts"
+              @click="setTab('accounts')"
+            >
+              <span class="flex items-center gap-2.5">
+                <Mail class="h-4 w-4 text-[#5c5c57]" />
+                <span>Email Accounts</span>
+              </span>
+              <span class="text-[11px] tabular-nums text-[#7a7a74]">
+                {{ store.enabledAccounts.length }}/{{ store.accounts.length }}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              class="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[13px]"
+              :class="
+                store.settingsTab === 'splits'
+                  ? 'bg-white font-medium text-[#141413] shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
+                  : 'text-[#444440] hover:bg-[#efefea]'
+              "
+              data-testid="settings-tab-splits"
+              @click="setTab('splits')"
+            >
+              <span class="flex items-center gap-2.5">
+                <Layers class="h-4 w-4 text-[#5c5c57]" />
+                <span>Split Inboxes</span>
+              </span>
+              <span
+                v-if="store.settings.customSplits.length > 0"
+                class="rounded bg-[#e5e5e0] px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums text-[#141413]"
+              >
+                {{ store.settings.customSplits.length }}
+              </span>
             </button>
           </div>
-        </section>
+        </nav>
 
-        <section class="border-t border-[#efefe9] pt-4" data-testid="settings-accounts-section">
-          <div class="flex items-center justify-between gap-2">
-            <h3 class="text-[12.5px] font-semibold text-[#141413]">Email accounts</h3>
-            <div class="flex items-center gap-2 text-[11px] text-[#7a7a74]">
-              <span class="tabular-nums">
-                {{ store.enabledAccounts.length }} of {{ store.accounts.length }} active
-              </span>
-              <button
-                v-if="store.disabledAccounts.length > 0"
-                type="button"
-                class="font-medium text-[#1d4ed8] hover:underline"
-                data-testid="settings-enable-all-accounts"
-                @click="store.enableAllAccounts()"
-              >
-                Enable all
-              </button>
-            </div>
+        <div class="flex-1 overflow-y-auto px-7 py-6">
+          <div v-if="store.settingsTab === 'general'" class="space-y-6">
+            <section>
+              <div class="flex items-center justify-between">
+                <div>
+                  <h3 class="text-[13.5px] font-semibold text-[#141413]">Reading pane placement</h3>
+                  <p class="text-[12px] text-[#5c5c57]">Choose where opened conversations are displayed.</p>
+                </div>
+                <span class="text-[11.5px] text-[#7a7a74]">Shortcut <kbd class="mc-key">v</kbd></span>
+              </div>
+              <div class="mt-3 grid grid-cols-3 gap-3">
+                <button
+                  v-for="opt in layoutOptions"
+                  :key="opt.id"
+                  type="button"
+                  class="flex flex-col items-start rounded-lg border p-4 text-left"
+                  :class="
+                    store.settings.readerLayout === opt.id
+                      ? 'border-[#1d4ed8] bg-[#eff6ff]'
+                      : 'border-[#e5e5e0] bg-white hover:border-[#cfcfc8] hover:bg-[#fafaf8]'
+                  "
+                  :data-testid="`setting-layout-${opt.id}`"
+                  @click="store.updateSettings({ readerLayout: opt.id })"
+                >
+                  <PanelBottom
+                    v-if="opt.id === 'bottom'"
+                    class="h-4 w-4"
+                    :class="store.settings.readerLayout === opt.id ? 'text-[#1d4ed8]' : 'text-[#5c5c57]'"
+                  />
+                  <SquareStack
+                    v-else-if="opt.id === 'modal'"
+                    class="h-4 w-4"
+                    :class="store.settings.readerLayout === opt.id ? 'text-[#1d4ed8]' : 'text-[#5c5c57]'"
+                  />
+                  <Columns2
+                    v-else
+                    class="h-4 w-4"
+                    :class="store.settings.readerLayout === opt.id ? 'text-[#1d4ed8]' : 'text-[#5c5c57]'"
+                  />
+                  <span class="mt-2.5 text-[13px] font-medium text-[#141413]">{{ opt.title }}</span>
+                  <span class="mt-1 text-[11.5px] leading-relaxed text-[#5c5c57]">{{ opt.description }}</span>
+                </button>
+              </div>
+            </section>
+
+            <section class="border-t border-[#efefe9] pt-5">
+              <h3 class="text-[13.5px] font-semibold text-[#141413]">Feature flags</h3>
+              <div class="mt-3 divide-y divide-[#efefe9]">
+                <div
+                  v-for="flag in flagOptions"
+                  :key="flag.key"
+                  class="flex items-center justify-between gap-6 py-3 first:pt-0 last:pb-0"
+                >
+                  <div>
+                    <div class="text-[13px] font-medium text-[#141413]">{{ flag.title }}</div>
+                    <div class="mt-0.5 text-[12px] text-[#5c5c57]">{{ flag.description }}</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    :aria-checked="store.settings[flag.key]"
+                    class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full"
+                    :class="store.settings[flag.key] ? 'bg-[#1d4ed8]' : 'bg-[#d6d6d0]'"
+                    :data-testid="`setting-flag-${flag.key}`"
+                    @click="toggleFlag(flag.key)"
+                  >
+                    <span
+                      class="inline-block h-3.5 w-3.5 rounded-full bg-white shadow"
+                      :class="store.settings[flag.key] ? 'translate-x-4.5' : 'translate-x-1'"
+                    />
+                  </button>
+                </div>
+              </div>
+            </section>
           </div>
-          <p class="mt-0.5 text-[11.5px] text-[#5c5c57]">
-            Disable accounts for Frappe Mail only. Global Frappe Email Account settings stay unchanged.
-          </p>
+
+          <section
+            v-else-if="store.settingsTab === 'accounts'"
+            data-testid="settings-accounts-section"
+          >
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <h3 class="text-[14px] font-semibold text-[#141413]">Email accounts</h3>
+                <p class="mt-0.5 text-[12px] text-[#5c5c57]">
+                  Disable accounts for Frappe Mail only. Global Frappe Email Account settings stay unchanged.
+                </p>
+              </div>
+              <div class="flex shrink-0 items-center gap-3 text-[12px] text-[#5c5c57]">
+                <span class="tabular-nums">
+                  {{ store.enabledAccounts.length }} of {{ store.accounts.length }} active
+                </span>
+                <button
+                  v-if="store.disabledAccounts.length > 0"
+                  type="button"
+                  class="font-medium text-[#1d4ed8] hover:underline"
+                  data-testid="settings-enable-all-accounts"
+                  @click="store.enableAllAccounts()"
+                >
+                  Enable all
+                </button>
+              </div>
+            </div>
+
+            <div
+              v-if="store.accounts.length === 0"
+              class="mt-4 rounded-lg border border-[#efefe9] bg-[#fafaf8] px-4 py-3 text-[12.5px] text-[#5c5c57]"
+            >
+              No Frappe Email Accounts are assigned to {{ store.currentUser }}.
+            </div>
+
+            <div v-else class="mt-4 divide-y divide-[#efefe9] rounded-lg border border-[#e5e5e0] bg-white">
+              <div
+                v-for="acct in store.accounts"
+                :key="acct.name"
+                class="flex items-center justify-between gap-4 px-4 py-3"
+                :data-testid="`setting-account-row-${acct.name}`"
+              >
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span
+                      class="truncate text-[13px] font-medium"
+                      :class="acct.enabled_in_mailclient ? 'text-[#141413]' : 'text-[#7a7a74] line-through'"
+                    >
+                      {{ acct.label }}
+                    </span>
+                    <span v-if="acct.default_incoming" class="text-[11.5px] text-[#7a7a74]">
+                      · Default
+                    </span>
+                    <span
+                      v-else-if="!acct.enable_incoming && !acct.enable_outgoing"
+                      class="text-[11.5px] text-[#7a7a74]"
+                    >
+                      · Inactive in Frappe
+                    </span>
+                  </div>
+                  <div class="mt-0.5 truncate text-[12px] text-[#5c5c57]">{{ acct.email_id }}</div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  :aria-checked="acct.enabled_in_mailclient"
+                  :aria-label="`Toggle ${acct.label} in Frappe Mail`"
+                  class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full"
+                  :class="acct.enabled_in_mailclient ? 'bg-[#1d4ed8]' : 'bg-[#d6d6d0]'"
+                  :data-testid="`setting-account-${acct.name}`"
+                  @click="store.toggleAccountEnabled(acct.name)"
+                >
+                  <span
+                    class="inline-block h-3.5 w-3.5 rounded-full bg-white shadow"
+                    :class="acct.enabled_in_mailclient ? 'translate-x-4.5' : 'translate-x-1'"
+                  />
+                </button>
+              </div>
+            </div>
+          </section>
 
           <div
-            v-if="store.accounts.length === 0"
-            class="mt-2.5 rounded-md border border-[#efefe9] bg-[#fafaf8] px-3 py-2 text-[12px] text-[#5c5c57]"
+            v-else
+            class="space-y-6"
+            data-testid="settings-splits-section"
           >
-            No Frappe Email Accounts are assigned to {{ store.currentUser }}.
-          </div>
-
-          <div v-else class="mt-2.5 divide-y divide-[#efefe9]">
-            <div
-              v-for="acct in store.accounts"
-              :key="acct.name"
-              class="flex items-center justify-between gap-4 py-2.5 first:pt-0 last:pb-0"
-              :data-testid="`setting-account-row-${acct.name}`"
-            >
-              <div class="min-w-0">
-                <div class="flex items-center gap-1.5">
-                  <span
-                    class="truncate text-[12.5px] font-medium"
-                    :class="acct.enabled_in_mailclient ? 'text-[#141413]' : 'text-[#7a7a74] line-through'"
-                  >
-                    {{ acct.label }}
-                  </span>
-                  <span
-                    v-if="acct.default_incoming"
-                    class="text-[11px] text-[#7a7a74]"
-                  >
-                    · Default
-                  </span>
-                  <span
-                    v-else-if="!acct.enable_incoming && !acct.enable_outgoing"
-                    class="text-[11px] text-[#7a7a74]"
-                  >
-                    · Inactive in Frappe
-                  </span>
-                </div>
-                <div class="truncate text-[11.5px] text-[#5c5c57]">{{ acct.email_id }}</div>
+            <div class="flex items-center justify-between gap-4 rounded-lg border border-[#e5e5e0] bg-[#fafaf8] px-4 py-3.5">
+              <div>
+                <h3 class="text-[13.5px] font-semibold text-[#141413]">Enable Split Inbox</h3>
+                <p class="mt-0.5 text-[12px] text-[#5c5c57]">
+                  Filter your Inbox into focused tabs above the message list. Turn off for one unified Inbox.
+                </p>
               </div>
               <button
                 type="button"
                 role="switch"
-                :aria-checked="acct.enabled_in_mailclient"
-                :aria-label="`Toggle ${acct.label} in Frappe Mail`"
+                :aria-checked="store.settings.enableSplitInbox"
                 class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full"
-                :class="acct.enabled_in_mailclient ? 'bg-[#1d4ed8]' : 'bg-[#d6d6d0]'"
-                :data-testid="`setting-account-${acct.name}`"
-                @click="store.toggleAccountEnabled(acct.name)"
+                :class="store.settings.enableSplitInbox ? 'bg-[#1d4ed8]' : 'bg-[#d6d6d0]'"
+                data-testid="setting-flag-enableSplitInbox-tab"
+                @click="toggleFlag('enableSplitInbox')"
               >
                 <span
                   class="inline-block h-3.5 w-3.5 rounded-full bg-white shadow"
-                  :class="acct.enabled_in_mailclient ? 'translate-x-4.5' : 'translate-x-1'"
+                  :class="store.settings.enableSplitInbox ? 'translate-x-4.5' : 'translate-x-1'"
                 />
               </button>
             </div>
-          </div>
-        </section>
 
-        <section class="border-t border-[#efefe9] pt-4">
-          <h3 class="text-[12.5px] font-semibold text-[#141413]">Feature flags</h3>
-          <div class="mt-2.5 divide-y divide-[#efefe9]">
-            <div
-              v-for="flag in flagOptions"
-              :key="flag.key"
-              class="flex items-center justify-between gap-4 py-2.5 first:pt-0 last:pb-0"
-            >
-              <div>
-                <div class="text-[12.5px] font-medium text-[#141413]">{{ flag.title }}</div>
-                <div class="text-[11.5px] text-[#5c5c57]">{{ flag.description }}</div>
+            <section>
+              <div class="flex items-center justify-between gap-3">
+                <div>
+                  <h3 class="text-[13.5px] font-semibold text-[#141413]">Custom Split Inboxes</h3>
+                  <p class="mt-0.5 text-[12px] text-[#5c5c57]">
+                    Create custom Inbox tabs filtered by sender/domain, subject keywords, email account, or unread state.
+                  </p>
+                </div>
+                <button
+                  v-if="!showSplitForm"
+                  type="button"
+                  class="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[#141413] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2a2a28]"
+                  data-testid="new-custom-split-button"
+                  @click="openNewSplitForm"
+                >
+                  <Plus class="h-3.5 w-3.5" />
+                  <span>New split</span>
+                </button>
               </div>
-              <button
-                type="button"
-                role="switch"
-                :aria-checked="store.settings[flag.key]"
-                class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors"
-                :class="store.settings[flag.key] ? 'bg-[#1d4ed8]' : 'bg-[#d6d6d0]'"
-                :data-testid="`setting-flag-${flag.key}`"
-                @click="toggleFlag(flag.key)"
+
+              <div
+                v-if="showSplitForm"
+                class="mt-3 rounded-lg border border-[#d6d6d0] bg-[#fafaf8] p-4"
+                data-testid="custom-split-form"
               >
-                <span
-                  class="inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform"
-                  :class="store.settings[flag.key] ? 'translate-x-4.5' : 'translate-x-1'"
-                />
-              </button>
-            </div>
+                <div class="flex items-center justify-between">
+                  <h4 class="text-[13px] font-semibold text-[#141413]">
+                    {{ editingSplitId ? "Edit custom split" : "Create custom split" }}
+                  </h4>
+                  <span class="text-[11.5px] text-[#5c5c57] tabular-nums" data-testid="custom-split-preview-count">
+                    Matches {{ draftRulePreviewCount }} in Inbox
+                  </span>
+                </div>
+
+                <div class="mt-3 grid grid-cols-2 gap-3">
+                  <div class="col-span-2">
+                    <label class="block text-[11.5px] font-medium text-[#444440]" for="cs-name">
+                      Split name
+                    </label>
+                    <input
+                      id="cs-name"
+                      v-model="formName"
+                      type="text"
+                      placeholder="e.g. VIP Customers, Invoices, GitHub"
+                      class="mt-1 w-full rounded-md border border-[#d6d6d0] bg-white px-3 py-1.5 text-[12.5px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+                      data-testid="custom-split-name"
+                    />
+                  </div>
+
+                  <div>
+                    <label class="block text-[11.5px] font-medium text-[#444440]" for="cs-senders">
+                      Senders or domains (comma-separated)
+                    </label>
+                    <input
+                      id="cs-senders"
+                      v-model="formSenders"
+                      type="text"
+                      placeholder="e.g. @nordwerk.example, billing@"
+                      class="mt-1 w-full rounded-md border border-[#d6d6d0] bg-white px-3 py-1.5 text-[12.5px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+                      data-testid="custom-split-senders"
+                    />
+                  </div>
+
+                  <div>
+                    <label class="block text-[11.5px] font-medium text-[#444440]" for="cs-keywords">
+                      Subject or snippet keywords (comma-separated)
+                    </label>
+                    <input
+                      id="cs-keywords"
+                      v-model="formKeywords"
+                      type="text"
+                      placeholder="e.g. invoice, SO-1042, urgent"
+                      class="mt-1 w-full rounded-md border border-[#d6d6d0] bg-white px-3 py-1.5 text-[12.5px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+                      data-testid="custom-split-keywords"
+                    />
+                  </div>
+                </div>
+
+                <div v-if="store.enabledAccounts.length > 0" class="mt-3">
+                  <span class="block text-[11.5px] font-medium text-[#444440]">
+                    Limit to Email Accounts (optional)
+                  </span>
+                  <div class="mt-1.5 flex flex-wrap gap-1.5">
+                    <button
+                      v-for="acct in store.enabledAccounts"
+                      :key="acct.name"
+                      type="button"
+                      class="rounded-md border px-2.5 py-1 text-[11.5px]"
+                      :class="
+                        formAccounts.includes(acct.name)
+                          ? 'border-[#1d4ed8] bg-[#eff6ff] font-medium text-[#1d4ed8]'
+                          : 'border-[#d6d6d0] bg-white text-[#444440] hover:bg-[#f4f4f0]'
+                      "
+                      @click="toggleFormAccount(acct.name)"
+                    >
+                      {{ acct.label }}
+                    </button>
+                  </div>
+                </div>
+
+                <label class="mt-3 inline-flex cursor-pointer items-center gap-2 text-[12px] text-[#444440]">
+                  <input
+                    v-model="formUnreadOnly"
+                    type="checkbox"
+                    class="h-3.5 w-3.5 rounded border-[#d6d6d0] accent-[#1d4ed8]"
+                    data-testid="custom-split-unread-only"
+                  />
+                  <span>Only include unread threads</span>
+                </label>
+
+                <p v-if="formError" class="mt-2 text-[12px] text-[#b91c1c]">
+                  {{ formError }}
+                </p>
+
+                <div class="mt-4 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    class="rounded-md border border-[#d6d6d0] bg-white px-3 py-1.5 text-[12px] text-[#444440] hover:bg-[#f0f0ec]"
+                    @click="cancelSplitForm"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded-md bg-[#1d4ed8] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[#1e40af]"
+                    data-testid="custom-split-save"
+                    @click="saveSplitForm"
+                  >
+                    {{ editingSplitId ? "Update split" : "Save split" }}
+                  </button>
+                </div>
+              </div>
+
+              <div
+                v-if="store.settings.customSplits.length === 0 && !showSplitForm"
+                class="mt-3 rounded-lg border border-dashed border-[#d6d6d0] bg-[#fafaf8] px-4 py-5 text-center text-[12.5px] text-[#5c5c57]"
+              >
+                No custom split inboxes yet. Click <strong>New split</strong> to group VIP senders, invoices, or specific accounts into their own tab.
+              </div>
+
+              <div
+                v-else-if="store.settings.customSplits.length > 0"
+                class="mt-3 divide-y divide-[#efefe9] rounded-lg border border-[#e5e5e0] bg-white"
+              >
+                <div
+                  v-for="split in store.settings.customSplits"
+                  :key="split.id"
+                  class="flex items-center justify-between gap-4 px-4 py-3"
+                  :data-testid="`custom-split-row-${split.id}`"
+                >
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span
+                        class="truncate text-[13px] font-medium"
+                        :class="split.enabled ? 'text-[#141413]' : 'text-[#7a7a74] line-through'"
+                      >
+                        {{ split.name }}
+                      </span>
+                      <span class="rounded bg-[#f0f0ec] px-1.5 py-0.5 text-[11px] tabular-nums text-[#5c5c57]">
+                        {{ store.countForCustomSplit(split) }}
+                      </span>
+                    </div>
+                    <div class="mt-0.5 truncate text-[12px] text-[#5c5c57]">
+                      {{ describeSplitRules(split) }}
+                    </div>
+                  </div>
+                  <div class="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      class="rounded p-1.5 text-[#5c5c57] hover:bg-[#f0f0ec] hover:text-[#141413]"
+                      title="Edit split"
+                      @click="openEditSplitForm(split)"
+                    >
+                      <Pencil class="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded p-1.5 text-[#5c5c57] hover:bg-[#fee2e2] hover:text-[#b91c1c]"
+                      title="Delete split"
+                      :data-testid="`delete-custom-split-${split.id}`"
+                      @click="store.deleteCustomSplit(split.id)"
+                    >
+                      <Trash2 class="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      role="switch"
+                      :aria-checked="split.enabled"
+                      :aria-label="`Toggle ${split.name}`"
+                      class="relative ml-1 inline-flex h-5 w-9 shrink-0 items-center rounded-full"
+                      :class="split.enabled ? 'bg-[#1d4ed8]' : 'bg-[#d6d6d0]'"
+                      :data-testid="`toggle-custom-split-${split.id}`"
+                      @click="store.updateCustomSplit(split.id, { enabled: !split.enabled })"
+                    >
+                      <span
+                        class="inline-block h-3.5 w-3.5 rounded-full bg-white shadow"
+                        :class="split.enabled ? 'translate-x-4.5' : 'translate-x-1'"
+                      />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="border-t border-[#efefe9] pt-5">
+              <h3 class="text-[13px] font-semibold text-[#141413]">Built-in splits</h3>
+              <div class="mt-2.5 grid grid-cols-2 gap-2.5">
+                <div
+                  v-for="item in builtInSplits"
+                  :key="item.id"
+                  class="rounded-lg border border-[#efefe9] bg-[#fafaf8] px-3.5 py-2.5"
+                >
+                  <div class="text-[12.5px] font-medium text-[#141413]">{{ item.title }}</div>
+                  <div class="mt-0.5 text-[11.5px] text-[#5c5c57]">{{ item.description }}</div>
+                </div>
+              </div>
+            </section>
           </div>
-        </section>
+        </div>
       </div>
 
-      <div class="flex shrink-0 items-center justify-between border-t border-[#e5e5e0] bg-[#fafaf8] px-5 py-3">
+      <div class="flex shrink-0 items-center justify-between border-t border-[#e5e5e0] bg-[#fafaf8] px-6 py-3">
         <button
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-md border border-[#d6d6d0] bg-white px-2.5 py-1 text-[12px] text-[#444440] hover:bg-[#f0f0ec]"
+          class="inline-flex items-center gap-1.5 rounded-md border border-[#d6d6d0] bg-white px-3 py-1.5 text-[12px] text-[#444440] hover:bg-[#f0f0ec]"
           data-testid="settings-reset"
           @click="store.resetSettings()"
         >
@@ -246,7 +714,7 @@ function toggleFlag(key: FlagOption["key"]): void {
         </button>
         <button
           type="button"
-          class="rounded-md bg-[#141413] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[#2a2a28]"
+          class="rounded-md bg-[#141413] px-4 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#2a2a28]"
           @click="store.showSettingsDialog = false"
         >
           Done

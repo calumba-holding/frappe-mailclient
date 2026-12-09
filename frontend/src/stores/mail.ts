@@ -3,17 +3,20 @@ import { get as idbGet, set as idbSet } from "idb-keyval";
 import { ref, computed } from "vue";
 import { callMailApi, getBootPayload, logoutFrappe, MailApiError } from "@/client/api";
 import type {
+  ActiveSplitSelection,
   ActorVia,
   AppSettings,
   ContextEntity,
   ConversationDetail,
   ConversationRow,
+  CustomSplitInbox,
   DocTypeVerb,
   DraftItem,
   EmailAccountSummary,
   FrappeAppEntry,
   ProposalItem,
   ReaderLayoutMode,
+  SettingsTab,
   TodoItem,
   ViewFolder,
 } from "@/client/types";
@@ -97,43 +100,124 @@ const DEFAULT_SETTINGS: AppSettings = {
   showKeyboardHints: true,
   splitListPercent: 38,
   sidebarCollapsed: false,
+  enableSplitInbox: true,
+  customSplits: [],
 };
 
 function settingsStorageKey(user: string): string {
   return `mailclient:settings:${user || "anonymous"}`;
 }
 
-function loadUserSettings(user: string): AppSettings {
+function sanitizeStringList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function sanitizeCustomSplits(raw: unknown): CustomSplitInbox[] {
+  if (!Array.isArray(raw)) return [];
+  const seenIds = new Set<string>();
+  const out: CustomSplitInbox[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const obj = entry as Record<string, unknown>;
+    const id = typeof obj.id === "string" ? obj.id.trim() : "";
+    const name = typeof obj.name === "string" ? obj.name.trim() : "";
+    if (!id || !name || seenIds.has(id)) continue;
+    seenIds.add(id);
+    out.push({
+      id,
+      name: name.slice(0, 40),
+      enabled: typeof obj.enabled === "boolean" ? obj.enabled : true,
+      senders: sanitizeStringList(obj.senders),
+      keywords: sanitizeStringList(obj.keywords),
+      accounts: sanitizeStringList(obj.accounts),
+      unreadOnly: typeof obj.unreadOnly === "boolean" ? obj.unreadOnly : false,
+    });
+  }
+  return out;
+}
+
+function parseSettingsObject(parsed: Record<string, unknown>): AppSettings {
+  const rawLayout = parsed.readerLayout;
+  const readerLayout: ReaderLayoutMode =
+    rawLayout === "bottom" || rawLayout === "modal" || rawLayout === "right"
+      ? rawLayout
+      : DEFAULT_SETTINGS.readerLayout;
+  const rawSplit =
+    typeof parsed.splitListPercent === "number" ? parsed.splitListPercent : DEFAULT_SETTINGS.splitListPercent;
+  return {
+    readerLayout,
+    compactListRows:
+      typeof parsed.compactListRows === "boolean" ? parsed.compactListRows : DEFAULT_SETTINGS.compactListRows,
+    showContextLens:
+      typeof parsed.showContextLens === "boolean" ? parsed.showContextLens : DEFAULT_SETTINGS.showContextLens,
+    showKeyboardHints:
+      typeof parsed.showKeyboardHints === "boolean"
+        ? parsed.showKeyboardHints
+        : DEFAULT_SETTINGS.showKeyboardHints,
+    splitListPercent: Math.min(72, Math.max(22, Math.round(rawSplit))),
+    sidebarCollapsed:
+      typeof parsed.sidebarCollapsed === "boolean"
+        ? parsed.sidebarCollapsed
+        : DEFAULT_SETTINGS.sidebarCollapsed,
+    enableSplitInbox:
+      typeof parsed.enableSplitInbox === "boolean"
+        ? parsed.enableSplitInbox
+        : DEFAULT_SETTINGS.enableSplitInbox,
+    customSplits: sanitizeCustomSplits(parsed.customSplits),
+  };
+}
+
+function loadUserSettings(user: string, serverSettings: Record<string, unknown>): AppSettings {
+  let localObj: Record<string, unknown> = {};
   try {
     const raw = window.localStorage.getItem(settingsStorageKey(user));
-    if (!raw) return DEFAULT_SETTINGS;
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const rawLayout = parsed.readerLayout;
-    const readerLayout: ReaderLayoutMode =
-      rawLayout === "bottom" || rawLayout === "modal" || rawLayout === "right"
-        ? rawLayout
-        : DEFAULT_SETTINGS.readerLayout;
-    const rawSplit =
-      typeof parsed.splitListPercent === "number" ? parsed.splitListPercent : DEFAULT_SETTINGS.splitListPercent;
-    return {
-      readerLayout,
-      compactListRows:
-        typeof parsed.compactListRows === "boolean" ? parsed.compactListRows : DEFAULT_SETTINGS.compactListRows,
-      showContextLens:
-        typeof parsed.showContextLens === "boolean" ? parsed.showContextLens : DEFAULT_SETTINGS.showContextLens,
-      showKeyboardHints:
-        typeof parsed.showKeyboardHints === "boolean"
-          ? parsed.showKeyboardHints
-          : DEFAULT_SETTINGS.showKeyboardHints,
-      splitListPercent: Math.min(72, Math.max(22, Math.round(rawSplit))),
-      sidebarCollapsed:
-        typeof parsed.sidebarCollapsed === "boolean"
-          ? parsed.sidebarCollapsed
-          : DEFAULT_SETTINGS.sidebarCollapsed,
-    };
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        localObj = parsed as Record<string, unknown>;
+      }
+    }
   } catch {
-    return DEFAULT_SETTINGS;
+    localObj = {};
   }
+  const merged: Record<string, unknown> = {
+    ...localObj,
+    ...serverSettings,
+  };
+  return parseSettingsObject(merged);
+}
+
+export function matchesCustomSplit(row: ConversationRow, split: CustomSplitInbox): boolean {
+  if (split.unreadOnly && row.seen) return false;
+  if (split.accounts.length > 0 && !split.accounts.includes(row.email_account)) return false;
+
+  if (split.senders.length > 0) {
+    const participantHay = `${row.participants.join(" ")} ${row.email_account}`.toLowerCase();
+    const senderHit = split.senders.some((pattern) =>
+      participantHay.includes(pattern.toLowerCase()),
+    );
+    if (!senderHit) return false;
+  }
+
+  if (split.keywords.length > 0) {
+    const textHay = `${row.subject} ${row.snippet}`.toLowerCase();
+    const keywordHit = split.keywords.some((kw) => textHay.includes(kw.toLowerCase()));
+    if (!keywordHit) return false;
+  }
+
+  return true;
 }
 
 function makeOpId(): string {
@@ -151,7 +235,7 @@ export const useMailStore = defineStore("mail", () => {
   const accounts = ref<EmailAccountSummary[]>([]);
   const selectedAccount = ref<string | null>(null);
   const activeFolder = ref<ViewFolder>("inbox");
-  const activeSplit = ref<SplitCategory | "all">("all");
+  const activeSplit = ref<ActiveSplitSelection>("all");
   const searchQuery = ref<string>("");
 
   const conversations = ref<ConversationRow[]>([]);
@@ -177,14 +261,34 @@ export const useMailStore = defineStore("mail", () => {
 
   const showCommandPalette = ref<boolean>(false);
   const showSettingsDialog = ref<boolean>(false);
+  const settingsTab = ref<SettingsTab>("general");
   const showSnoozeDialog = ref<boolean>(false);
   const snoozeMode = ref<"snooze" | "reply_reminder">("snooze");
   const showLinkDialog = ref<boolean>(false);
   const showTodoDialog = ref<boolean>(false);
   const showComposer = ref<boolean>(false);
   const activeDraft = ref<DraftItem | null>(null);
-  const settings = ref<AppSettings>(loadUserSettings(boot.user));
+  const settings = ref<AppSettings>(loadUserSettings(boot.user, boot.user_settings));
   const modalReaderOpen = ref<boolean>(false);
+  let settingsSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function openSettings(tab: SettingsTab = "general"): void {
+    settingsTab.value = tab;
+    showSettingsDialog.value = true;
+  }
+
+  function scheduleServerSettingsSync(next: AppSettings): void {
+    if (currentUser.value === "Guest") return;
+    if (settingsSyncTimer !== null) {
+      clearTimeout(settingsSyncTimer);
+    }
+    settingsSyncTimer = setTimeout(() => {
+      settingsSyncTimer = null;
+      void callMailApi("save_user_settings", { settings: next }, "POST", "human_ui").catch(() => {
+        // Best-effort server sync; localStorage remains immediate source.
+      });
+    }, 180);
+  }
 
   function updateSettings(patch: Partial<AppSettings>): void {
     const next: AppSettings = {
@@ -194,19 +298,88 @@ export const useMailStore = defineStore("mail", () => {
         72,
         Math.max(22, Math.round(patch.splitListPercent ?? settings.value.splitListPercent)),
       ),
+      customSplits:
+        patch.customSplits !== undefined
+          ? sanitizeCustomSplits(patch.customSplits)
+          : settings.value.customSplits,
     };
     settings.value = next;
     if (next.readerLayout !== "modal") {
       modalReaderOpen.value = false;
+    }
+    if (!next.enableSplitInbox && activeSplit.value !== "all") {
+      activeSplit.value = "all";
+    } else if (activeSplit.value.startsWith("custom:")) {
+      const targetId = activeSplit.value.slice("custom:".length);
+      const stillEnabled = next.customSplits.some((s) => s.id === targetId && s.enabled);
+      if (!stillEnabled) {
+        activeSplit.value = "all";
+      }
     }
     try {
       window.localStorage.setItem(settingsStorageKey(currentUser.value), JSON.stringify(next));
     } catch {
       // Ignore storage quota errors in restricted browsing contexts.
     }
+    scheduleServerSettingsSync(next);
+  }
+
+  function addCustomSplit(input: Omit<CustomSplitInbox, "id">): CustomSplitInbox {
+    const id = `sp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const created: CustomSplitInbox = {
+      id,
+      name: input.name.trim().slice(0, 40),
+      enabled: input.enabled,
+      senders: sanitizeStringList(input.senders),
+      keywords: sanitizeStringList(input.keywords),
+      accounts: sanitizeStringList(input.accounts),
+      unreadOnly: input.unreadOnly,
+    };
+    updateSettings({
+      enableSplitInbox: true,
+      customSplits: [...settings.value.customSplits, created],
+    });
+    return created;
+  }
+
+  function updateCustomSplit(id: string, patch: Partial<Omit<CustomSplitInbox, "id">>): void {
+    const nextSplits = settings.value.customSplits.map((split) =>
+      split.id === id
+        ? {
+            ...split,
+            ...patch,
+            name: patch.name !== undefined ? patch.name.trim().slice(0, 40) : split.name,
+            senders: patch.senders !== undefined ? sanitizeStringList(patch.senders) : split.senders,
+            keywords:
+              patch.keywords !== undefined ? sanitizeStringList(patch.keywords) : split.keywords,
+            accounts:
+              patch.accounts !== undefined ? sanitizeStringList(patch.accounts) : split.accounts,
+          }
+        : split,
+    );
+    updateSettings({ customSplits: nextSplits });
+  }
+
+  function deleteCustomSplit(id: string): void {
+    const nextSplits = settings.value.customSplits.filter((split) => split.id !== id);
+    if (activeSplit.value === `custom:${id}`) {
+      activeSplit.value = "all";
+    }
+    updateSettings({ customSplits: nextSplits });
+  }
+
+  function countForCustomSplit(split: CustomSplitInbox): number {
+    return conversations.value.filter(
+      (row) =>
+        row.folder_state === "inbox" &&
+        !disabledAccountSet.value.has(row.email_account) &&
+        (!selectedAccount.value || row.email_account === selectedAccount.value) &&
+        matchesCustomSplit(row, split),
+    ).length;
   }
 
   function resetSettings(): void {
+    activeSplit.value = "all";
     updateSettings(DEFAULT_SETTINGS);
   }
 
@@ -327,8 +500,16 @@ export const useMailStore = defineStore("mail", () => {
       ) {
         if (row.folder_state !== activeFolder.value) return false;
       }
-      if (activeFolder.value === "inbox" && activeSplit.value !== "all") {
-        if (row.split_category !== activeSplit.value) return false;
+      if (activeFolder.value === "inbox" && settings.value.enableSplitInbox && activeSplit.value !== "all") {
+        if (activeSplit.value.startsWith("custom:")) {
+          const customId = activeSplit.value.slice("custom:".length);
+          const customSplit = settings.value.customSplits.find(
+            (s) => s.id === customId && s.enabled,
+          );
+          if (customSplit && !matchesCustomSplit(row, customSplit)) return false;
+        } else if (row.split_category !== activeSplit.value) {
+          return false;
+        }
       }
       if (query) {
         const hay = `${row.subject} ${row.snippet} ${row.participants.join(" ")}`.toLowerCase();
@@ -1233,6 +1414,8 @@ export const useMailStore = defineStore("mail", () => {
     perfSamples,
     showCommandPalette,
     showSettingsDialog,
+    settingsTab,
+    openSettings,
     showSnoozeDialog,
     snoozeMode,
     showLinkDialog,
@@ -1242,6 +1425,10 @@ export const useMailStore = defineStore("mail", () => {
     settings,
     modalReaderOpen,
     updateSettings,
+    addCustomSplit,
+    updateCustomSplit,
+    deleteCustomSplit,
+    countForCustomSplit,
     resetSettings,
     openThread,
     bootstrap,

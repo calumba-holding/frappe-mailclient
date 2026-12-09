@@ -66,7 +66,7 @@
       "tla_cfg_sha256": "4c64053aaa5bcd5d63221dcb3cfd274edb6801edf9f13235b1f91a3ecd26f426",
       "tla_broken_cfg_sha256": "8750dc260c6c86dc4bd198cf3165b2d8fb9ae272f4af272438dfe2863e9de8f0",
       "owner_files_sha256": {
-        "mailclient/mail/mcp/server.py": "53afb29504d1f8415d9bdc9e98ee2900851a62e89012c6e7ae5d2599d03ea03d",
+        "mailclient/mail/mcp/server.py": "b81247bb073042bc91d27b322acf47bbcb07abadfbb893b6a8eaff4b94f3491b",
         "mailclient/mail/_core/proposals.py": "bb0b4a755079cd0087cbab3235e3af6b668a035ef08c5d329f5a51e5683df6d0",
         "frontend/src/webmcp/bridge.ts": "5841a806f8a0409d1b2dc7447ccdc8809781df3b03c83d3ce9f8a19411cff7b0"
       }

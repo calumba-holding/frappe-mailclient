@@ -7,6 +7,7 @@ import {
   Clock,
   MailOpen,
   Pin,
+  Plus,
   Search,
   Star,
   Trash2,
@@ -28,6 +29,9 @@ const splits: readonly { readonly id: SplitCategory | "all"; readonly label: str
 ];
 
 const rows = computed(() => store.visibleConversations);
+const enabledCustomSplits = computed(() =>
+  store.settings.customSplits.filter((split) => split.enabled),
+);
 const isWideLayout = computed(() => store.settings.readerLayout !== "right");
 const isCompactRow = computed(() => isWideLayout.value && store.settings.compactListRows);
 const selectedCount = computed(() => store.selectedThreadIds.length);
@@ -189,11 +193,12 @@ defineExpose({ focusSearch });
       :class="isWideLayout ? 'flex flex-wrap items-center justify-between gap-2.5' : ''"
     >
       <div
-        v-if="store.activeFolder === 'inbox'"
-        class="flex items-center gap-1"
+        v-if="store.activeFolder === 'inbox' && store.settings.enableSplitInbox"
+        class="flex flex-wrap items-center gap-1"
         :class="isWideLayout ? '' : 'order-2 mt-2'"
         role="tablist"
         aria-label="Split inbox categories"
+        data-testid="split-inbox-bar"
       >
         <button
           v-for="split in splits"
@@ -201,7 +206,7 @@ defineExpose({ focusSearch });
           type="button"
           role="tab"
           :aria-selected="store.activeSplit === split.id"
-          class="rounded px-2 py-0.5 text-[11.5px] transition-colors"
+          class="rounded px-2 py-0.5 text-[11.5px]"
           :class="
             store.activeSplit === split.id
               ? 'bg-[#141413] font-medium text-white'
@@ -211,6 +216,41 @@ defineExpose({ focusSearch });
           @click="store.activeSplit = split.id"
         >
           {{ split.label }}
+        </button>
+
+        <button
+          v-for="customSplit in enabledCustomSplits"
+          :key="customSplit.id"
+          type="button"
+          role="tab"
+          :aria-selected="store.activeSplit === `custom:${customSplit.id}`"
+          class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11.5px]"
+          :class="
+            store.activeSplit === `custom:${customSplit.id}`
+              ? 'bg-[#1d4ed8] font-medium text-white'
+              : 'bg-[#f4f4f0] text-[#2e2e2b] hover:bg-[#e8e8e2]'
+          "
+          :data-testid="`split-custom-${customSplit.id}`"
+          @click="store.activeSplit = `custom:${customSplit.id}`"
+        >
+          <span>{{ customSplit.name }}</span>
+          <span
+            v-if="store.countForCustomSplit(customSplit) > 0"
+            class="text-[10.5px] tabular-nums opacity-80"
+          >
+            {{ store.countForCustomSplit(customSplit) }}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="rounded p-1 text-[#7a7a74] hover:bg-[#f0f0ec] hover:text-[#141413]"
+          title="Manage custom split inboxes"
+          aria-label="Manage custom split inboxes"
+          data-testid="manage-splits-button"
+          @click="store.openSettings('splits')"
+        >
+          <Plus class="h-3.5 w-3.5" />
         </button>
       </div>
 
@@ -243,7 +283,7 @@ defineExpose({ focusSearch });
           type="button"
           class="mt-3 rounded-md bg-[#141413] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2a2a28]"
           data-testid="empty-open-settings"
-          @click="store.showSettingsDialog = true"
+          @click="store.openSettings('accounts')"
         >
           Open Settings
         </button>

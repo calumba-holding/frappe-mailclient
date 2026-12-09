@@ -34,6 +34,20 @@ CONTRACT_SCHEMA: dict[str, Any] = {
             },
         },
         {
+            "name": "save_user_settings",
+            "method": "POST",
+            "tier": "reversible_local",
+            "description": "Persist per-user Frappe Mail UI settings, feature flags, and custom split inboxes.",
+            "input_schema": {
+                "type": "object",
+                "required": ["settings"],
+                "properties": {
+                    "settings": {"type": "object"},
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "list_conversations",
             "method": "GET",
             "tier": "read_only",

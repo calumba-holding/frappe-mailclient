@@ -53,6 +53,10 @@ export function getBootPayload(): BootPayload {
             typeof item.route === "string",
         )
       : FALLBACK_APPS;
+  const userSettings =
+    raw?.user_settings && typeof raw.user_settings === "object" && !Array.isArray(raw.user_settings)
+      ? raw.user_settings
+      : {};
   return {
     user,
     user_full_name: raw?.user_full_name || user,
@@ -60,6 +64,7 @@ export function getBootPayload(): BootPayload {
     brand_name: raw?.brand_name || "Mail",
     brand_logo: raw?.brand_logo || "",
     apps,
+    user_settings: userSettings,
     csrf_token: raw?.csrf_token || "",
     sitename: raw?.sitename || "",
   };

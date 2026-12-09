@@ -22,6 +22,7 @@ test("GP-01: automatic per-user Frappe Email Account discovery with zero cross-u
   // User can disable an Email Account specifically for Frappe Mail inside App Settings.
   await alicePage.getByTestId("app-switcher-trigger").click();
   await alicePage.getByTestId("app-switcher-settings").click();
+  await alicePage.getByTestId("settings-tab-accounts").click();
   await expect(alicePage.getByTestId("settings-accounts-section")).toBeVisible();
   await expect(alicePage.getByTestId("setting-account-Executive")).toHaveAttribute(
     "aria-checked",
