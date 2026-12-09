@@ -69,6 +69,8 @@ pub struct OutboxOpRecord {
     pub op_name: String,
     pub method: String,
     pub params: Value,
+    #[serde(skip)]
+    pub params_raw_json: String,
     pub via: String,
     pub status: String,
     pub created_at: i64,
@@ -1223,6 +1225,7 @@ impl OfflineDb {
                     method: row.get(2)?,
                     params: serde_json::from_str(&raw_params)
                         .unwrap_or(Value::Object(Default::default())),
+                    params_raw_json: raw_params,
                     via: row.get(4)?,
                     status: row.get(5)?,
                     created_at: row.get(6)?,
@@ -1313,20 +1316,18 @@ impl OfflineDb {
         Ok(())
     }
 
-    /// Deletes an acknowledged outbox row only if its `params_json` still matches what was sent,
+    /// Deletes an acknowledged outbox row only if its stored `params_json` is unchanged,
     /// so an in-flight ack for an older draft edit never deletes a newer coalesced draft update.
-    pub fn remove_outbox_op_if_params_match(
+    pub fn remove_outbox_op_if_raw_params_match(
         &self,
         op_id: &str,
-        expected_params: &Value,
+        expected_raw_json: &str,
     ) -> Result<bool, String> {
-        let expected_json = serde_json::to_string(expected_params)
-            .map_err(|e| format!("Failed to serialize expected params: {e}"))?;
         let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
         let deleted = conn
             .execute(
                 "DELETE FROM outbox_ops WHERE op_id = ?1 AND params_json = ?2",
-                params![op_id, expected_json],
+                params![op_id, expected_raw_json],
             )
             .map_err(|e| format!("Failed to conditionally remove outbox op: {e}"))?;
         Ok(deleted > 0)

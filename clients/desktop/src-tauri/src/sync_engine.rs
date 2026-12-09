@@ -378,9 +378,9 @@ impl SyncEngine {
                     if http_resp.ok && inner_ok {
                         let db = self.db.clone();
                         let op_id = item.op_id.clone();
-                        let sent_params = item.params.clone();
+                        let sent_raw = item.params_raw_json.clone();
                         let _ = tauri::async_runtime::spawn_blocking(move || {
-                            db.remove_outbox_op_if_params_match(&op_id, &sent_params)
+                            db.remove_outbox_op_if_raw_params_match(&op_id, &sent_raw)
                         })
                         .await;
                         synced += 1;
