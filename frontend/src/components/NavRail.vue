@@ -157,7 +157,11 @@ function unreadCountForAccount(accountName: string | null): number {
       data-tauri-drag-region
       data-testid="macos-traffic-light-spacer"
     />
-    <div ref="switcherRef" class="relative px-2 pb-1" :class="store.isNativeMac ? 'pt-0.5' : 'pt-2.5'">
+    <div
+      v-if="!store.isDesktop"
+      ref="switcherRef"
+      class="relative px-2 pt-2.5 pb-1"
+    >
       <button
         type="button"
         class="flex w-full items-center rounded-lg border py-1.5 text-left"
@@ -293,24 +297,10 @@ function unreadCountForAccount(accountName: string | null): number {
             <Settings class="h-4 w-4 text-[#5c5c57]" />
             <span>Settings</span>
           </span>
-          <kbd class="mc-key">{{ store.isNativeMac ? "⌘," : "," }}</kbd>
+          <kbd class="mc-key">,</kbd>
         </button>
 
         <div class="my-1 border-t border-[#efefe9]" />
-
-        <button
-          v-if="store.isDesktop"
-          type="button"
-          role="menuitem"
-          class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
-          data-testid="app-switcher-server"
-          @click="openSwitchServerFromMenu"
-        >
-          <span class="flex min-w-0 items-center gap-2.5">
-            <Server class="h-4 w-4 shrink-0 text-[#5c5c57]" />
-            <span class="truncate">{{ serverDisplayHost || "Switch server" }}</span>
-          </span>
-        </button>
 
         <button
           type="button"
@@ -325,7 +315,13 @@ function unreadCountForAccount(accountName: string | null): number {
       </div>
     </div>
 
-    <div class="flex items-center gap-1.5 pb-2" :class="store.settings.sidebarCollapsed && store.isNativeMac ? 'px-4' : 'px-2'">
+    <div
+      class="flex items-center gap-1.5 pb-2"
+      :class="[
+        store.settings.sidebarCollapsed && store.isNativeMac ? 'px-4' : 'px-2',
+        store.isDesktop ? 'pt-1' : '',
+      ]"
+    >
       <button
         type="button"
         class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[#141413] py-1.5 text-[12px] font-medium text-white hover:bg-[#2a2a28]"
@@ -464,7 +460,110 @@ function unreadCountForAccount(accountName: string | null): number {
       </div>
     </nav>
 
-    <div class="border-t border-[#e5e5e0] p-2 text-[11.5px] text-[#5c5c57]">
+    <div
+      v-if="store.isDesktop"
+      ref="switcherRef"
+      class="relative border-t border-[#e5e5e0] p-2 text-[11.5px] text-[#5c5c57]"
+    >
+      <div
+        v-if="menuOpen"
+        role="menu"
+        class="absolute bottom-full left-2 z-50 mb-1.5 w-[208px] rounded-xl border border-[#e5e5e0] bg-white p-1.5 shadow-lg"
+        data-testid="app-switcher-menu"
+      >
+        <a
+          :href="resolveAsset('/app')"
+          role="menuitem"
+          class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          data-testid="app-switcher-desk"
+          @click="handleAppRouteClick($event, '/app')"
+        >
+          <ExternalLink class="h-4 w-4 text-[#5c5c57]" />
+          <span>Open Frappe Desk</span>
+        </a>
+
+        <button
+          type="button"
+          role="menuitem"
+          class="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          data-testid="app-switcher-settings"
+          @click="openSettingsFromMenu"
+        >
+          <span class="flex items-center gap-2.5">
+            <Settings class="h-4 w-4 text-[#5c5c57]" />
+            <span>Settings</span>
+          </span>
+          <kbd class="mc-key">⌘,</kbd>
+        </button>
+
+        <div class="my-1 border-t border-[#efefe9]" />
+
+        <button
+          type="button"
+          role="menuitem"
+          class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          data-testid="app-switcher-server"
+          @click="openSwitchServerFromMenu"
+        >
+          <Server class="h-4 w-4 shrink-0 text-[#5c5c57]" />
+          <span class="truncate">{{ serverDisplayHost || "Switch server" }}</span>
+        </button>
+
+        <button
+          type="button"
+          role="menuitem"
+          class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          data-testid="app-switcher-logout"
+          @click="store.logout()"
+        >
+          <LogOut class="h-4 w-4 text-[#5c5c57]" />
+          <span>Log out</span>
+        </button>
+      </div>
+
+      <div
+        class="flex items-center gap-1"
+        :class="store.settings.sidebarCollapsed ? 'flex-col' : 'justify-between'"
+      >
+        <button
+          v-if="!store.settings.sidebarCollapsed"
+          type="button"
+          class="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-[#ecece7]"
+          :class="menuOpen ? 'bg-white shadow-[0_1px_2px_rgba(0,0,0,0.05)]' : ''"
+          :aria-expanded="menuOpen"
+          aria-haspopup="menu"
+          data-testid="app-switcher-trigger"
+          @click="toggleMenu"
+        >
+          <div class="min-w-0 flex-1">
+            <div class="truncate text-[12px] font-medium leading-tight text-[#141413]" data-testid="current-user">
+              {{ store.currentUserFullName }}
+            </div>
+            <div v-if="serverDisplayHost" class="truncate text-[10.5px] leading-tight text-[#7a7a74]">
+              {{ serverDisplayHost }}
+            </div>
+          </div>
+          <ChevronDown
+            class="h-3.5 w-3.5 shrink-0 text-[#5c5c57]"
+            :class="menuOpen ? 'rotate-180' : ''"
+          />
+        </button>
+
+        <button
+          type="button"
+          class="inline-flex shrink-0 items-center justify-center rounded-md p-1.5 text-[#5c5c57] hover:bg-[#ecece7] hover:text-[#141413]"
+          :title="store.settings.sidebarCollapsed ? 'Expand sidebar (⌘B)' : 'Collapse sidebar (⌘B)'"
+          :aria-label="store.settings.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'"
+          data-testid="sidebar-collapse-toggle"
+          @click="toggleSidebar"
+        >
+          <PanelLeftOpen v-if="store.settings.sidebarCollapsed" class="h-4 w-4" />
+          <PanelLeftClose v-else class="h-4 w-4" />
+        </button>
+      </div>
+    </div>
+
+    <div v-else class="border-t border-[#e5e5e0] p-2 text-[11.5px] text-[#5c5c57]">
       <button
         type="button"
         class="flex w-full items-center rounded-md py-1.5 text-[12.5px] text-[#444440] hover:bg-[#ecece7] hover:text-[#141413]"
