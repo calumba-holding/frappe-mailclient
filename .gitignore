@@ -18,7 +18,9 @@ states/
 
 # Built frontend assets (rebuilt deterministically via pnpm build)
 mailclient/public/frontend/
+mailclient/public/node_modules
 mailclient/www/mailclient.html
+frontend/package-lock.json
 
 # Test outputs (curated proof artifacts live under proof/)
 test-results/

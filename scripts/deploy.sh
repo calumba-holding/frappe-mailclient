@@ -299,7 +299,7 @@ run git -C "$APP_DIR" merge --ff-only "$TARGET"
 migrate
 if assets_changed; then
 	if frontend_deps_changed; then
-		run npm --prefix "$APP_DIR/frontend" install --no-audit --no-fund
+		run npm --prefix "$APP_DIR/frontend" install --no-audit --no-fund --no-package-lock
 	fi
 	run mkdir -p "$APP_DIR/node_modules"
 	run bench build --app "$APP"
