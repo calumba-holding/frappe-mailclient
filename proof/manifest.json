@@ -1,23 +1,23 @@
 {
-  "generated_at": "2026-12-09T13:23:02.881543+00:00",
-  "base_commit": "ca7bff4ae19b359c5c2faa970bf41748466aa1c0",
+  "generated_at": "2026-12-09T18:56:57.018426+00:00",
+  "base_commit": "6d08e7a1f56c9c4019a21519f81ab43782110123",
   "regenerate_command": "make prove",
-  "artifact_count": 42,
+  "artifact_count": 50,
   "artifacts": [
     {
       "path": "proof/ai/leak-matrix.json",
       "bytes": 1057,
-      "sha256": "7db71a9e6a0a423cef5484f1554ca3be26f22496d6d94a7e206b428c53f9c5f0"
+      "sha256": "ea1f540cbb54a0ac3beb71428d3a60569b2e27018ddbc6e851e40a0a1a6f672b"
     },
     {
       "path": "proof/ai/mcp-roundtrip.jsonl",
       "bytes": 6639,
-      "sha256": "201c32b58a8372496e318f19d9b983d545946b579bf384f0a35f5865028fb02d"
+      "sha256": "631705e6ac4e591dfef19f88d782396d0f6d9c7549b004d3ad3179983450bf79"
     },
     {
       "path": "proof/ai/webmcp-roundtrip.jsonl",
-      "bytes": 794,
-      "sha256": "b063cc044559d1c08df1df2c7c29bfa4bf4c461215c024837460b6e34fd2e11a"
+      "bytes": 793,
+      "sha256": "0331010301693964b182da919f735a35e05cb65a88ca8095c3592f6d1258acc7"
     },
     {
       "path": "proof/audit/7-layer-audit.md",
@@ -61,53 +61,63 @@
     },
     {
       "path": "proof/e2e/gp01-alice-accounts.png",
-      "bytes": 217166,
-      "sha256": "256f0a70c733561c1eda9effbe2fee1584763765803ac7ee99db4c5fe976110f"
+      "bytes": 150271,
+      "sha256": "d80c87413a88cd7b235a997e8d76ba840fe3397ac4e75853beeadf7c59abf351"
     },
     {
       "path": "proof/e2e/gp01-bob-isolated.png",
-      "bytes": 201111,
-      "sha256": "0a1e1f3959628ba432804f04f1701ed4de1dcfdd8a538bb3547567be059f4885"
+      "bytes": 136466,
+      "sha256": "cd3be084314deda17677164b5fda126fb695744577e60b4f7452482ae5e6880a"
     },
     {
       "path": "proof/e2e/gp03-sealed-undo-bar.png",
-      "bytes": 203867,
-      "sha256": "91fde9d45c4e268af73bac94cc8409540483a83e6068719cad70f7467603f72f"
+      "bytes": 203164,
+      "sha256": "6d8c166a8969e2eabd1abd9e3140d490f9049d45a447dc5a80aef74d71c0fcc4"
     },
     {
       "path": "proof/e2e/gp03-sent-confirmed.png",
-      "bytes": 205320,
-      "sha256": "eed6eadda754f00a70c18b69d40d4a0e3dcf3ff0edb200a5455a67b6e9fdb354"
+      "bytes": 203406,
+      "sha256": "9f96aa782bbb63e4f98383e68b93959c18e79905cff8ae57483e76bc0472001d"
     },
     {
       "path": "proof/e2e/gp04-multiplayer-collision.png",
-      "bytes": 169907,
-      "sha256": "5fa437e6d33a061e44eebc61024d4ee7acf478c0891b0e6a2c1fc0c4c3041069"
+      "bytes": 169224,
+      "sha256": "04a525ea59c640f553ffe02287258fd6b698a8f10cf0240eff8696b48992e5c6"
     },
     {
       "path": "proof/e2e/gp05-desk-activity-log.png",
-      "bytes": 127476,
-      "sha256": "b068f15ca863176778073430f8a977ad9328e82877f84e8be4954570e0a6345e"
+      "bytes": 125364,
+      "sha256": "95d96636a56a50495cad1ba3bd87c75a7db959f1d3dd2a5aea49b65ef1c26862"
     },
     {
       "path": "proof/e2e/gp06-desk-todo.png",
-      "bytes": 105744,
-      "sha256": "4607fa33db72ab3e95604c78915a8893c70167ee4ca2cecc6044cb0ebe0e264e"
+      "bytes": 106314,
+      "sha256": "b2cac51ab1721d3877f9486c84fc670aff88489f567518cb947215298d4c4292"
     },
     {
       "path": "proof/e2e/gp07-proposal-lane-and-webmcp.png",
-      "bytes": 200077,
-      "sha256": "a566a4907e4fd9d136d77db022384116380c37ef7f0b8b4b635ac1ef30bbcaa6"
+      "bytes": 176318,
+      "sha256": "de869b63ba663888ca4830b4ad6e4ee2d93bf456f11ae13833d06269aeb476a3"
     },
     {
       "path": "proof/e2e/playwright-results.json",
-      "bytes": 4825,
-      "sha256": "34079950985d21cde5bebf3976eb46be35e06fae35daa7f1cb38208299c519ea"
+      "bytes": 18025,
+      "sha256": "e4a79cd0473142eccdc77c44d601875370a6016fd0c396e5413d7b303c6ddb96"
+    },
+    {
+      "path": "proof/e2e/pr-email-queue-sent.png",
+      "bytes": 118791,
+      "sha256": "32c2ad09df665935867461d212f0268c625159d5b2fba7f1c03ed5f9acc912d9"
+    },
+    {
+      "path": "proof/e2e/pr-received-email-no-unsubscribe.png",
+      "bytes": 180630,
+      "sha256": "d69db2b95189e89588099dab870dc645a4b22936a25408083e481710d596a270"
     },
     {
       "path": "proof/perf/latency-budget.json",
-      "bytes": 146,
-      "sha256": "60aa53cc55ce0dade66f91833f23ec1dcc1137e7e16160e79e1f6d8989067afa"
+      "bytes": 147,
+      "sha256": "cff357b72afc7d68a953565f1c33c98f586cbafcbf04d51d7f2f8c5b35e10534"
     },
     {
       "path": "proof/security/fuzz-and-injection.json",
@@ -122,7 +132,7 @@
     {
       "path": "proof/tla/tla-results.json",
       "bytes": 7195,
-      "sha256": "5c131b0063888064ea557a86a0332ab38c19b226762d9c9951eb595d0730c477"
+      "sha256": "72deaec8110b7e11a3e611ffcc2754bf6363efd9094f30c22f73c94590b2037b"
     },
     {
       "path": "proof/ui-audit/01-inbox-v2.png",
@@ -171,48 +181,78 @@
     },
     {
       "path": "proof/ui-audit/07-bottom-layout.png",
-      "bytes": 150841,
-      "sha256": "8357cfb78cdf5ccda05d010b7c5b0165c9678a885e106fd30c08e73689207332"
+      "bytes": 150101,
+      "sha256": "1a2db80d67a4acd288334076daedae536568f373fcd5cf26a3552b150435adf5"
     },
     {
       "path": "proof/ui-audit/08-settings-feature-flags.png",
-      "bytes": 161744,
-      "sha256": "95d7b624595d95afafc304c2dfeb88c15eb7bc7fc7607cb2e83f04e51689d3bf"
+      "bytes": 161761,
+      "sha256": "b50838717c2c53caf10448cc3e6bffc1f4a7764691aec2b304b3bbd8c97555c6"
     },
     {
       "path": "proof/ui-audit/09-reader-modal.png",
-      "bytes": 162510,
-      "sha256": "2d78c68b4cf73dfff34568a9520addc4ca08a1d908d62ea26b177178b3f85937"
+      "bytes": 159338,
+      "sha256": "70fac87dad0d2b0c5692c5987fabced93f547751c9961c03c74b18ebcd3f6c3d"
     },
     {
       "path": "proof/ui-audit/10-multiselect-shift-arrows.png",
-      "bytes": 153993,
-      "sha256": "e5c6d98ac8c15f3bf4187bc1e4bd0de8a6d70cdfe65b273b4470c4785cf96496"
+      "bytes": 153673,
+      "sha256": "e5e7b5ca988f8100ab4e3e293b6b8431a3e2d3adf857e49fdf039a982a6d2d77"
     },
     {
       "path": "proof/ui-audit/11-settings-disable-account.png",
-      "bytes": 151821,
-      "sha256": "5a29e3652f419ad38e198cef45baf613e7f5ce91d598637eb69e9f7e710e6726"
+      "bytes": 118436,
+      "sha256": "749760e8da7b15655f8be5e602621194286e50daa649ac682b499623ef935098"
     },
     {
       "path": "proof/ui-audit/12-app-switcher-menu.png",
-      "bytes": 151014,
-      "sha256": "301509cc687d8a845a7cce0ab260035ac586bff2031f8a671d3abd8cf863463b"
+      "bytes": 150539,
+      "sha256": "0930966c8262bc35ddcf97f16be1fc4481050d065fc27a21f4716b1932352949"
     },
     {
       "path": "proof/ui-audit/13-sidebar-collapsed.png",
-      "bytes": 130266,
-      "sha256": "93e11e28c6d80bc8a3c877c980099b0ce7358da48fb09589676b45fcebe7e258"
+      "bytes": 129728,
+      "sha256": "660c12fae4627c3558a1c5a2d82f0f07cb77faedba6971f44c9de7628e9b17dd"
     },
     {
       "path": "proof/ui-audit/14-settings-custom-splits.png",
-      "bytes": 142582,
-      "sha256": "4f638cc1e4173b358f20478ac0ce7e342ef0c21186b37963d40ec03847792759"
+      "bytes": 141487,
+      "sha256": "37f6c61d409b0dc4239360792c116af7e42ab155eec919a8a42fcf2f9e613bc7"
     },
     {
       "path": "proof/ui-audit/15-settings-imap-sync.png",
-      "bytes": 152805,
-      "sha256": "5db555cc6f8dabbaaea243342dd4d3f55622ad0686b55ce51bd5d959753ea3ad"
+      "bytes": 152458,
+      "sha256": "5be8af0c0aca486a5578e61a96ae838b5e0734abd9301c623a38e607b761fa4a"
+    },
+    {
+      "path": "proof/ui-audit/16-mobile-inbox.png",
+      "bytes": 61992,
+      "sha256": "c181148aa9df5d2f1d9674ced8b63795d24234ab6a9213a8a5666a05828bc254"
+    },
+    {
+      "path": "proof/ui-audit/17-mobile-drawer.png",
+      "bytes": 37644,
+      "sha256": "67e83f62e22a917ea33acfcab6c8b765dc6627e76f20e9f8058ba9f349c6c39c"
+    },
+    {
+      "path": "proof/ui-audit/18-mobile-reader.png",
+      "bytes": 74495,
+      "sha256": "0aceccacd8174a2ee42da4a3da453718d5480be6d739c09377639f9552e8a9a9"
+    },
+    {
+      "path": "proof/ui-audit/19-mobile-context-sheet.png",
+      "bytes": 66936,
+      "sha256": "1652735d5e1668022e51f4dc7faa2ddabc5ee748aaf16c6db04cb48075f29532"
+    },
+    {
+      "path": "proof/ui-audit/20-mobile-settings.png",
+      "bytes": 65613,
+      "sha256": "ee4c95440b67a7cc79a28be3794a57cc5d9cdae4a37d99d64454fbadff33b140"
+    },
+    {
+      "path": "proof/ui-audit/21-mobile-composer.png",
+      "bytes": 17380,
+      "sha256": "0fa56596778f1210b65ea0647eced612484d09362ace1fcc3a7bc6a4df43764e"
     }
   ]
 }
