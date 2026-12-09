@@ -9,7 +9,7 @@ mod sync_engine;
 
 #[cfg(desktop)]
 use agent_server::{start_agent_server, AgentBridgeState, AgentRpcReply};
-use config::{load_server_config, save_agent_api_auth, save_server_url, ServerConfig};
+use config::{load_server_config, save_server_url, ServerConfig};
 use http_client::{DesktopHttpRequest, DesktopHttpResponse, FrappeHttpClient};
 use offline_db::{
     OfflineDb, OfflineSnapshotInput, OfflineSnapshotOutput, OutboxOpInput, OutboxOpRecord,
@@ -18,7 +18,10 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use sync_engine::{start_background_sync_loop, FlushOutcome, SyncEngine, SyncStatusSnapshot};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri::{
+    webview::NewWindowResponse, AppHandle, Emitter, Manager, RunEvent, State,
+    WebviewWindowBuilder, WindowEvent,
+};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -38,22 +41,40 @@ fn get_server_config(state: State<'_, AppState>) -> ServerConfig {
 }
 
 #[tauri::command]
-fn set_server_url(url: String, state: State<'_, AppState>) -> Result<ServerConfig, String> {
-    let cfg = save_server_url(&state.config_dir, &url)?;
-    state.http.set_allowed_origin(&cfg.server_url);
-    Ok(cfg)
+async fn set_server_url(url: String, state: State<'_, AppState>) -> Result<ServerConfig, String> {
+    let config_dir = state.config_dir.clone();
+    let http = state.http.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = save_server_url(&config_dir, &url)?;
+        http.set_allowed_origin(&cfg.server_url)?;
+        Ok(cfg)
+    })
+    .await
+    .map_err(|e| format!("Server config task failed: {e}"))?
 }
 
 #[tauri::command]
-fn set_active_profile(
+async fn set_active_profile(
     server_url: String,
     user: String,
     csrf_token: String,
     state: State<'_, AppState>,
-) -> u64 {
-    state
-        .sync_engine
-        .set_active_profile(server_url, user, csrf_token)
+) -> Result<u64, String> {
+    let config_dir = state.config_dir.clone();
+    let sync = state.sync_engine.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let normalized = config::normalize_server_url(&server_url)?;
+        let saved = load_server_config(&config_dir);
+        if !saved.server_url.is_empty() && !saved.server_url.eq_ignore_ascii_case(&normalized) {
+            return Err(format!(
+                "Profile server '{normalized}' does not match configured server '{}'.",
+                saved.server_url
+            ));
+        }
+        sync.set_active_profile(normalized, user, csrf_token)
+    })
+    .await
+    .map_err(|e| format!("Profile task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -62,13 +83,17 @@ fn clear_active_profile(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn set_agent_api_auth(auth_header: Option<String>) -> Result<(), String> {
-    save_agent_api_auth(auth_header.as_deref())
-}
-
-#[tauri::command]
-fn clear_session_cookies(origin: Option<String>, state: State<'_, AppState>) {
-    state.http.clear_cookies(origin.as_deref());
+async fn clear_session_cookies(
+    origin: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let http = state.http.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        http.clear_cookies(origin.as_deref());
+    })
+    .await
+    .map_err(|e| format!("Cookie clear task failed: {e}"))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -80,8 +105,42 @@ async fn frappe_http_request(
 }
 
 #[tauri::command]
-fn get_sync_status(state: State<'_, AppState>) -> SyncStatusSnapshot {
-    state.sync_engine.status_snapshot()
+async fn get_sync_status(state: State<'_, AppState>) -> Result<SyncStatusSnapshot, String> {
+    let sync = state.sync_engine.clone();
+    tauri::async_runtime::spawn_blocking(move || sync.status_snapshot())
+        .await
+        .map_err(|e| format!("Sync status task failed: {e}"))
+}
+
+#[tauri::command]
+async fn offline_retry_conflicts(
+    server_url: String,
+    user: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let db = state.offline_db.clone();
+    let count = tauri::async_runtime::spawn_blocking(move || db.retry_conflict_ops(&server_url, &user))
+        .await
+        .map_err(|e| format!("SQLite task failed: {e}"))??;
+    state.sync_engine.emit_status(&app);
+    Ok(count)
+}
+
+#[tauri::command]
+async fn offline_discard_conflicts(
+    server_url: String,
+    user: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let db = state.offline_db.clone();
+    let count =
+        tauri::async_runtime::spawn_blocking(move || db.discard_conflict_ops(&server_url, &user))
+            .await
+            .map_err(|e| format!("SQLite task failed: {e}"))??;
+    state.sync_engine.emit_status(&app);
+    Ok(count)
 }
 
 #[tauri::command]
@@ -385,6 +444,23 @@ pub fn run() {
 
             #[cfg(desktop)]
             {
+                if let Some(win_cfg) = app.config().app.windows.first().cloned() {
+                    let handle_for_links = app.handle().clone();
+                    let _ = WebviewWindowBuilder::from_config(app.handle(), &win_cfg)?
+                        .on_new_window(move |url, _features| {
+                            if url.scheme().eq_ignore_ascii_case("mailto") {
+                                dispatch_mailto(&handle_for_links, url.to_string());
+                            } else if url.scheme().eq_ignore_ascii_case("http")
+                                || url.scheme().eq_ignore_ascii_case("https")
+                            {
+                                let _ = handle_for_links
+                                    .opener()
+                                    .open_url(url.as_str(), None::<&str>);
+                            }
+                            NewWindowResponse::Deny
+                        })
+                        .build()?;
+                }
                 let app_menu = menu::build_app_menu(app.handle())?;
                 app.set_menu(app_menu)?;
                 app.on_menu_event(|handle, event| {
@@ -414,7 +490,6 @@ pub fn run() {
         set_server_url,
         set_active_profile,
         clear_active_profile,
-        set_agent_api_auth,
         clear_session_cookies,
         frappe_http_request,
         get_sync_status,
@@ -428,6 +503,8 @@ pub fn run() {
         offline_enqueue_op,
         offline_list_outbox,
         offline_remove_outbox_op,
+        offline_retry_conflicts,
+        offline_discard_conflicts,
         offline_clear_scope,
         set_webview_ready,
         agent_rpc_reply,
@@ -443,7 +520,6 @@ pub fn run() {
         set_server_url,
         set_active_profile,
         clear_active_profile,
-        set_agent_api_auth,
         clear_session_cookies,
         frappe_http_request,
         get_sync_status,
@@ -457,6 +533,8 @@ pub fn run() {
         offline_enqueue_op,
         offline_list_outbox,
         offline_remove_outbox_op,
+        offline_retry_conflicts,
+        offline_discard_conflicts,
         offline_clear_scope,
         set_unread_badge,
         send_native_notification,

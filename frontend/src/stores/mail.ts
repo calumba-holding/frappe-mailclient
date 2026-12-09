@@ -529,7 +529,8 @@ export const useMailStore = defineStore("mail", () => {
         });
       } else if (isOffline.value && res.pending === 0) {
         try {
-          await fetchBootContext();
+          const freshBoot = await fetchBootContext();
+          applyBootPayload(freshBoot, true);
           isOffline.value = false;
           await bootstrap();
         } catch {
@@ -539,6 +540,29 @@ export const useMailStore = defineStore("mail", () => {
       return { synced: res.synced, remaining: res.pending };
     } finally {
       syncingOutbox.value = false;
+    }
+  }
+
+  async function retrySyncConflicts(): Promise<void> {
+    const sqlite = platform.offlineStore;
+    if (!sqlite || !serverUrl.value || !currentUser.value || currentUser.value === "Guest") return;
+    const count = await sqlite.retryConflicts(serverUrl.value, currentUser.value);
+    if (count > 0) {
+      conflictSyncCount.value = 0;
+      await flushOutbox();
+    }
+  }
+
+  async function discardSyncConflicts(): Promise<void> {
+    const sqlite = platform.offlineStore;
+    if (!sqlite || !serverUrl.value || !currentUser.value || currentUser.value === "Guest") return;
+    const count = await sqlite.discardConflicts(serverUrl.value, currentUser.value);
+    if (count > 0) {
+      conflictSyncCount.value = 0;
+      showToast({
+        message: `Discarded ${count} conflicted offline change${count === 1 ? "" : "s"}.`,
+        tone: "neutral",
+      });
     }
   }
 
@@ -645,7 +669,6 @@ export const useMailStore = defineStore("mail", () => {
   async function logout(): Promise<void> {
     const prevServer = serverUrl.value;
     const prevUser = currentUser.value;
-    const preserveOfflineOutbox = isOffline.value || pendingSyncCount.value > 0 || conflictSyncCount.value > 0;
     try {
       await logoutFrappe();
     } catch {
@@ -657,7 +680,8 @@ export const useMailStore = defineStore("mail", () => {
         await platform.clearServerSession(prevServer);
       }
       if (platform.offlineStore && prevServer && prevUser && prevUser !== "Guest") {
-        await platform.offlineStore.clearScope(prevServer, prevUser, preserveOfflineOutbox);
+        // Always preserve pending/conflicted outbox rows atomically in SQLite on sign-out.
+        await platform.offlineStore.clearScope(prevServer, prevUser, true);
       }
       resetMailboxState();
       lastBootForSnapshot = null;
@@ -1253,18 +1277,23 @@ export const useMailStore = defineStore("mail", () => {
       void toggleFlag(threadId, "mark_read", via);
     }
 
+    const reqServer = serverUrl.value;
+    const reqUser = currentUser.value;
     try {
       const detail = await callMailApi<ConversationDetail>(
         "get_conversation",
         { thread_id: threadId, include_linked_context: true },
         "GET",
       );
+      if (serverUrl.value !== reqServer || currentUser.value !== reqUser) {
+        return;
+      }
       isOffline.value = false;
       detailCache.value = { ...detailCache.value, [threadId]: detail };
-      if (platform.offlineStore && serverUrl.value && currentUser.value !== "Guest") {
+      if (platform.offlineStore && reqServer && reqUser !== "Guest") {
         void platform.offlineStore.saveDetail(
-          serverUrl.value,
-          currentUser.value,
+          reqServer,
+          reqUser,
           threadId,
           clonePlain(detail),
           extractPlainBodyText(detail),
@@ -1298,19 +1327,23 @@ export const useMailStore = defineStore("mail", () => {
     const idx = list.findIndex((c) => c.thread_id === currentId);
     if (idx < 0) return;
     const targets = list.slice(idx + 1, idx + 4);
+    const reqServer = serverUrl.value;
+    const reqUser = currentUser.value;
     for (const row of targets) {
       if (detailCache.value[row.thread_id]) continue;
+      if (serverUrl.value !== reqServer || currentUser.value !== reqUser) break;
       try {
         const detail = await callMailApi<ConversationDetail>(
           "get_conversation",
           { thread_id: row.thread_id, include_linked_context: true },
           "GET",
         );
+        if (serverUrl.value !== reqServer || currentUser.value !== reqUser) break;
         detailCache.value = { ...detailCache.value, [row.thread_id]: detail };
-        if (platform.offlineStore && serverUrl.value && currentUser.value !== "Guest") {
+        if (platform.offlineStore && reqServer && reqUser !== "Guest") {
           void platform.offlineStore.saveDetail(
-            serverUrl.value,
-            currentUser.value,
+            reqServer,
+            reqUser,
             row.thread_id,
             clonePlain(detail),
             extractPlainBodyText(detail),
@@ -1542,7 +1575,7 @@ export const useMailStore = defineStore("mail", () => {
         visibleIdxBefore >= 0 ? Math.min(visibleIdxBefore, remaining.length - 1) : 0;
       const nextVisible = remaining[nextIdx];
       if (nextVisible && nextVisible.thread_id !== threadId) {
-        void selectThread(nextVisible.thread_id);
+        void selectThread(nextVisible.thread_id, undefined, false, options.via ?? "human_ui");
       }
     }
 
@@ -2155,6 +2188,8 @@ export const useMailStore = defineStore("mail", () => {
     reloadFromSqlite,
     handleSessionExpired,
     flushOutbox,
+    retrySyncConflicts,
+    discardSyncConflicts,
     searchOfflineFts,
     initializeDesktopSession,
     connectAndLogin,

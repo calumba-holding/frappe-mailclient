@@ -63,18 +63,72 @@ impl SyncEngine {
         }
     }
 
-    pub fn set_active_profile(&self, server_url: String, user: String, csrf_token: String) -> u64 {
+    pub fn set_active_profile(
+        &self,
+        server_url: String,
+        user: String,
+        csrf_token: String,
+    ) -> Result<u64, String> {
+        let normalized_origin = self.http.set_allowed_origin(&server_url)?;
         let epoch = self.epoch_counter.fetch_add(1, Ordering::SeqCst);
-        self.http.set_allowed_origin(&server_url);
         if let Ok(mut guard) = self.profile.write() {
             *guard = Some(ActiveProfile {
-                server_url,
+                server_url: normalized_origin,
                 user,
                 csrf_token,
                 epoch,
             });
         }
-        epoch
+        Ok(epoch)
+    }
+
+    /// Revalidates the live Frappe session cookie against `prof.user` and refreshes `csrf_token`.
+    /// Returns `Ok(Some(csrf))` when confirmed, `Ok(None)` when unauthenticated or mismatched user,
+    /// or `Err(net_err)` when the server is unreachable.
+    async fn refresh_profile_csrf(&self, prof: &ActiveProfile) -> Result<Option<String>, String> {
+        let resp = self
+            .http
+            .call_mail_op(
+                &prof.server_url,
+                "get_boot_context",
+                "GET",
+                &json!({}),
+                "",
+                "human_ui",
+                false,
+            )
+            .await?;
+
+        if resp.status == 401 || resp.status == 403 || !resp.ok {
+            return Ok(None);
+        }
+        let Ok(parsed) = serde_json::from_str::<Value>(&resp.body_text) else {
+            return Ok(None);
+        };
+        let Some(data) = parsed.get("message").and_then(|m| m.get("data")) else {
+            return Ok(None);
+        };
+        let remote_user = data.get("user").and_then(Value::as_str).unwrap_or("Guest");
+        let remote_csrf = data
+            .get("csrf_token")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if remote_user.is_empty()
+            || remote_user.eq_ignore_ascii_case("Guest")
+            || !remote_user.eq_ignore_ascii_case(&prof.user)
+            || remote_csrf.is_empty()
+        {
+            return Ok(None);
+        }
+        if let Ok(mut guard) = self.profile.write() {
+            if let Some(active) = guard.as_mut() {
+                if active.epoch == prof.epoch {
+                    active.csrf_token = remote_csrf.clone();
+                }
+            }
+        }
+        Ok(Some(remote_csrf))
     }
 
     pub fn clear_active_profile(&self) {
@@ -166,7 +220,13 @@ impl SyncEngine {
         };
 
         if due.is_empty() {
-            let (pending, conflicts) = self.db.count_outbox(&prof.server_url, &prof.user);
+            let db = self.db.clone();
+            let s = prof.server_url.clone();
+            let u = prof.user.clone();
+            let (pending, conflicts) =
+                tauri::async_runtime::spawn_blocking(move || db.count_outbox(&s, &u))
+                    .await
+                    .unwrap_or((0, 0));
             return FlushOutcome {
                 synced: 0,
                 pending,
@@ -178,24 +238,114 @@ impl SyncEngine {
         self.syncing.store(true, Ordering::SeqCst);
         self.emit_status(app);
         let mut synced = 0usize;
+        let mut active_csrf = prof.csrf_token.clone();
+
+        // Always verify cookie-jar user identity and obtain a live CSRF token before replaying
+        // after a cold offline boot (where SQLite scrubbed csrf_token to "").
+        if active_csrf.is_empty() {
+            match self.refresh_profile_csrf(&prof).await {
+                Ok(Some(fresh_csrf)) => {
+                    active_csrf = fresh_csrf;
+                    self.is_offline.store(false, Ordering::SeqCst);
+                }
+                Ok(None) => {
+                    self.syncing.store(false, Ordering::SeqCst);
+                    let _ = app.emit("mailclient://session-expired", json!({}));
+                    self.emit_status(app);
+                    let db = self.db.clone();
+                    let s = prof.server_url.clone();
+                    let u = prof.user.clone();
+                    let (pending, conflicts) =
+                        tauri::async_runtime::spawn_blocking(move || db.count_outbox(&s, &u))
+                            .await
+                            .unwrap_or((0, 0));
+                    return FlushOutcome {
+                        synced: 0,
+                        pending,
+                        conflicts,
+                        is_offline: false,
+                    };
+                }
+                Err(_) => {
+                    self.is_offline.store(true, Ordering::SeqCst);
+                    self.syncing.store(false, Ordering::SeqCst);
+                    self.emit_status(app);
+                    let db = self.db.clone();
+                    let s = prof.server_url.clone();
+                    let u = prof.user.clone();
+                    let (pending, conflicts) =
+                        tauri::async_runtime::spawn_blocking(move || db.count_outbox(&s, &u))
+                            .await
+                            .unwrap_or((0, 0));
+                    return FlushOutcome {
+                        synced: 0,
+                        pending,
+                        conflicts,
+                        is_offline: true,
+                    };
+                }
+            }
+        }
 
         for item in due {
             if !self.is_epoch_current(prof.epoch) {
                 break;
             }
             let enforce_agent = item.via != "human_ui";
-            let res = self
+            let mut res = self
                 .http
                 .call_mail_op(
                     &prof.server_url,
                     &item.op_name,
                     &item.method,
                     &item.params,
-                    &prof.csrf_token,
+                    &active_csrf,
                     &item.via,
                     enforce_agent,
                 )
                 .await;
+
+            // If Frappe rejects with 400 CSRFTokenError or 403 PermissionError (guest/expired),
+            // revalidate session & CSRF once before classifying as session-expired or conflict.
+            if let Ok(ref http_resp) = res {
+                let maybe_csrf_or_auth = http_resp.status == 403
+                    || (http_resp.status == 400
+                        && (http_resp.body_text.contains("CSRF")
+                            || http_resp.body_text.contains("Invalid Request")));
+                if maybe_csrf_or_auth {
+                    match self.refresh_profile_csrf(&prof).await {
+                        Ok(Some(fresh_csrf)) => {
+                            active_csrf = fresh_csrf;
+                            res = self
+                                .http
+                                .call_mail_op(
+                                    &prof.server_url,
+                                    &item.op_name,
+                                    &item.method,
+                                    &item.params,
+                                    &active_csrf,
+                                    &item.via,
+                                    enforce_agent,
+                                )
+                                .await;
+                        }
+                        Ok(None) => {
+                            let _ = app.emit("mailclient://session-expired", json!({}));
+                            break;
+                        }
+                        Err(net_err) => {
+                            self.is_offline.store(true, Ordering::SeqCst);
+                            let db = self.db.clone();
+                            let op_id = item.op_id.clone();
+                            let _ = tauri::async_runtime::spawn_blocking(move || {
+                                db.schedule_outbox_retry(&op_id, &net_err)
+                            })
+                            .await;
+                            break;
+                        }
+                    }
+                }
+            }
 
             match res {
                 Err(net_err) => {
@@ -270,7 +420,13 @@ impl SyncEngine {
         }
 
         self.syncing.store(false, Ordering::SeqCst);
-        let (pending, conflicts) = self.db.count_outbox(&prof.server_url, &prof.user);
+        let db = self.db.clone();
+        let s = prof.server_url.clone();
+        let u = prof.user.clone();
+        let (pending, conflicts) =
+            tauri::async_runtime::spawn_blocking(move || db.count_outbox(&s, &u))
+                .await
+                .unwrap_or((0, 0));
         self.emit_status(app);
         if synced > 0 {
             let _ = self.sync_full_snapshot(app).await;
@@ -298,9 +454,13 @@ impl SyncEngine {
                 .map_err(|e| format!("Cursor join error: {e}"))??
         };
 
+        // Cap query-string seen_op_ids to the 32 most recent IDs (~1.4 KB) to stay well under
+        // Gunicorn's 4094-byte request-line limit; full 256-entry dedup runs locally below.
+        let query_seen_start = cursor.seen_op_ids.len().saturating_sub(32);
+        let query_seen = &cursor.seen_op_ids[query_seen_start..];
         let params = json!({
             "since_seq": cursor.latest_seq,
-            "seen_op_ids": cursor.seen_op_ids,
+            "seen_op_ids": query_seen,
         });
         let resp = match self
             .http
@@ -357,16 +517,13 @@ impl SyncEngine {
         let mut seen_set: HashSet<String> = cursor.seen_op_ids.iter().cloned().collect();
         let mut new_events: Vec<Value> = Vec::new();
         for ev in events {
-            let seq_id = ev.get("seq_id").and_then(Value::as_i64).unwrap_or(0);
             let op_id = ev
                 .get("op_id")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            // Strictly filter out overlap-window echoes and already-seen op_ids!
-            if seq_id <= cursor.latest_seq {
-                continue;
-            }
+            // Rely on op_id deduplication rather than rejecting seq_id <= cursor.latest_seq so
+            // late-committed transactions inside Frappe's 64-event overlap window are never dropped.
             if !op_id.is_empty() && seen_set.contains(&op_id) {
                 continue;
             }
@@ -382,20 +539,30 @@ impl SyncEngine {
 
         let mut touched_threads: Vec<String> = Vec::new();
         let mut touched_set: HashSet<String> = HashSet::new();
+        let mut refresh_proposals = false;
+        let mut refresh_todos = false;
         for ev in &new_events {
             if let Some(tid) = ev.get("thread_id").and_then(Value::as_str) {
                 if !tid.is_empty() && touched_set.insert(tid.to_string()) {
                     touched_threads.push(tid.to_string());
                 }
             }
+            let kind = ev.get("event_type").and_then(Value::as_str).unwrap_or("");
+            if kind.contains("proposal") {
+                refresh_proposals = true;
+            }
+            if kind.contains("todo") || kind.contains("handoff") {
+                refresh_todos = true;
+            }
         }
 
+        let mut all_updates_ok = true;
         if touched_threads.len() <= 8 {
             for tid in &touched_threads {
                 if !self.is_epoch_current(prof.epoch) {
                     return Ok(0);
                 }
-                if let Ok(detail_resp) = self
+                match self
                     .http
                     .call_mail_op(
                         &prof.server_url,
@@ -408,25 +575,94 @@ impl SyncEngine {
                     )
                     .await
                 {
-                    if let Ok(v) = serde_json::from_str::<Value>(&detail_resp.body_text) {
-                        if let Some(detail) = v.get("message").and_then(|m| m.get("data")).cloned() {
+                    Ok(detail_resp) if detail_resp.ok => {
+                        if let Some(detail) = serde_json::from_str::<Value>(&detail_resp.body_text)
+                            .ok()
+                            .and_then(|v| v.get("message").and_then(|m| m.get("data")).cloned())
+                        {
                             let db = self.db.clone();
                             let s = prof.server_url.clone();
                             let u = prof.user.clone();
                             let t = tid.clone();
-                            let _ = tauri::async_runtime::spawn_blocking(move || {
+                            let saved = tauri::async_runtime::spawn_blocking(move || {
                                 db.save_detail(&s, &u, &t, &detail, "")
                             })
-                            .await;
+                            .await
+                            .ok()
+                            .and_then(Result::ok);
+                            if saved.is_none() {
+                                all_updates_ok = false;
+                            }
+                        } else {
+                            all_updates_ok = false;
                         }
+                    }
+                    _ => {
+                        all_updates_ok = false;
                     }
                 }
             }
-        } else {
-            let _ = self.sync_full_snapshot(app).await;
+
+            if refresh_proposals || refresh_todos {
+                let props = if refresh_proposals {
+                    self.http
+                        .call_mail_op(
+                            &prof.server_url,
+                            "list_proposals",
+                            "GET",
+                            &json!({ "status": "proposed" }),
+                            &prof.csrf_token,
+                            "human_ui",
+                            false,
+                        )
+                        .await
+                        .ok()
+                        .and_then(|r| extract_data_array(r).ok())
+                } else {
+                    None
+                };
+                let todo_rows = if refresh_todos {
+                    self.http
+                        .call_mail_op(
+                            &prof.server_url,
+                            "list_todos",
+                            "GET",
+                            &json!({ "scope": "team", "include_closed": true }),
+                            &prof.csrf_token,
+                            "human_ui",
+                            false,
+                        )
+                        .await
+                        .ok()
+                        .and_then(|r| extract_data_array(r).ok())
+                } else {
+                    None
+                };
+                if (refresh_proposals && props.is_none()) || (refresh_todos && todo_rows.is_none()) {
+                    all_updates_ok = false;
+                } else {
+                    let db = self.db.clone();
+                    let s = prof.server_url.clone();
+                    let u = prof.user.clone();
+                    let saved = tauri::async_runtime::spawn_blocking(move || {
+                        db.update_proposals_and_todos(&s, &u, props.as_deref(), todo_rows.as_deref())
+                    })
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                    if saved.is_none() {
+                        all_updates_ok = false;
+                    }
+                }
+            }
+        } else if self.sync_full_snapshot(app).await.is_err() {
+            all_updates_ok = false;
         }
 
-        // Advance cursor ONLY AFTER SQLite commits succeeded!
+        // Advance cursor ONLY AFTER all SQLite commits succeeded!
+        if !all_updates_ok {
+            return Err("Partial delta update failed; deferring cursor advance.".to_string());
+        }
         let mut updated_seen = cursor.seen_op_ids;
         for ev in &new_events {
             if let Some(op_id) = ev.get("op_id").and_then(Value::as_str) {
@@ -440,10 +676,11 @@ impl SyncEngine {
             let s = prof.server_url.clone();
             let u = prof.user.clone();
             let next_seq = server_latest_seq.max(cursor.latest_seq);
-            let _ = tauri::async_runtime::spawn_blocking(move || {
+            tauri::async_runtime::spawn_blocking(move || {
                 db.save_sync_cursor(&s, &u, next_seq, &updated_seen)
             })
-            .await;
+            .await
+            .map_err(|e| format!("Cursor save join error: {e}"))??;
         }
 
         // Notify only for unseen external inbound messages or teammates' comments (never self-authored!).
@@ -451,7 +688,7 @@ impl SyncEngine {
             if let Some(notifiable) = new_events.iter().find(|ev| {
                 let kind = ev.get("event_type").and_then(Value::as_str).unwrap_or("");
                 let actor = ev.get("actor_user").and_then(Value::as_str).unwrap_or("");
-                (kind == "inbound_message" || kind == "comment_added")
+                (kind == "message_inserted" || kind == "inbound_message" || kind == "comment_added")
                     && !actor.eq_ignore_ascii_case(&prof.user)
             }) {
                 let kind = notifiable

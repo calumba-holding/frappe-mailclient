@@ -44,6 +44,8 @@ async function sendRpc(payload) {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2025-11-25",
       Authorization: `Bearer ${info.token}`,
     },
     body: JSON.stringify(payload),

@@ -211,23 +211,51 @@ fn is_valid_loopback_host_header(headers: &HeaderMap, port: u16) -> bool {
         || lower == "localhost"
 }
 
-fn is_authorized(headers: &HeaderMap, expected_token: &str, port: u16) -> bool {
+#[derive(Debug, PartialEq, Eq)]
+enum AuthCheck {
+    Ok,
+    ForbiddenHostOrOrigin,
+    UnauthorizedToken,
+}
+
+fn check_request_auth(headers: &HeaderMap, expected_token: &str, port: u16) -> AuthCheck {
     // Reject requests carrying browser Origin headers or non-loopback Host headers (DNS rebinding defense).
     if headers.contains_key("origin") || !is_valid_loopback_host_header(headers, port) {
-        return false;
+        return AuthCheck::ForbiddenHostOrOrigin;
     }
     if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
         if let Some(bearer) = auth
             .strip_prefix("Bearer ")
             .or_else(|| auth.strip_prefix("bearer "))
         {
-            return constant_time_eq(bearer.trim(), expected_token);
+            return if constant_time_eq(bearer.trim(), expected_token) {
+                AuthCheck::Ok
+            } else {
+                AuthCheck::UnauthorizedToken
+            };
         }
     }
     if let Some(alt) = headers.get("x-agent-token").and_then(|v| v.to_str().ok()) {
-        return constant_time_eq(alt.trim(), expected_token);
+        return if constant_time_eq(alt.trim(), expected_token) {
+            AuthCheck::Ok
+        } else {
+            AuthCheck::UnauthorizedToken
+        };
     }
-    false
+    AuthCheck::UnauthorizedToken
+}
+
+fn is_supported_protocol_version(headers: &HeaderMap) -> bool {
+    let Some(raw) = headers
+        .get("mcp-protocol-version")
+        .and_then(|v| v.to_str().ok())
+    else {
+        return true;
+    };
+    matches!(
+        raw.trim(),
+        "2025-11-25" | "2025-06-18" | "2025-03-26" | "2024-11-05"
+    )
 }
 
 fn preferred_port() -> u16 {
@@ -342,10 +370,26 @@ async fn handle_http_request<R: Runtime>(
     let method = req.method().clone();
     let path = req.uri().path().to_string();
 
-    if !is_authorized(req.headers(), &expected_token, port) {
+    match check_request_auth(req.headers(), &expected_token, port) {
+        AuthCheck::ForbiddenHostOrOrigin => {
+            return json_response(
+                StatusCode::FORBIDDEN,
+                &json!({ "error": "Forbidden Origin or non-loopback Host header." }),
+            );
+        }
+        AuthCheck::UnauthorizedToken => {
+            return json_response(
+                StatusCode::UNAUTHORIZED,
+                &json!({ "error": "Missing or invalid local agent bearer token." }),
+            );
+        }
+        AuthCheck::Ok => {}
+    }
+
+    if !is_supported_protocol_version(req.headers()) {
         return json_response(
-            StatusCode::UNAUTHORIZED,
-            &json!({ "error": "Missing or invalid local agent bearer token or Host/Origin header." }),
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "Unsupported MCP-Protocol-Version header." }),
         );
     }
 
@@ -405,6 +449,17 @@ async fn handle_http_request<R: Runtime>(
                 );
             }
         };
+
+        if !body.is_object() {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32600, "message": "Invalid Request: expected a JSON-RPC object." },
+                }),
+            );
+        }
 
         // MCP JSON-RPC 2.0 notifications (messages without an `id`) must return HTTP 202 with an empty body.
         if body.get("id").is_none() {
@@ -549,7 +604,7 @@ fn tool_catalog() -> Vec<Value> {
                 },
                 "additionalProperties": false
             },
-            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false }
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false }
         }),
         json!({
             "name": "mail.ui.undo_triage",
@@ -687,13 +742,12 @@ fn tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "mail.ui.select_conversation",
-            "description": "Select and display a conversation in the live macOS window without altering read state unless explicitly requested.",
+            "description": "Select and display a conversation in the live macOS window without altering server read state (use mail.ui.toggle_flag to mark read/unread).",
             "inputSchema": {
                 "type": "object",
                 "required": ["thread_id"],
                 "properties": {
-                    "thread_id": { "type": "string" },
-                    "mark_read": { "type": "boolean" }
+                    "thread_id": { "type": "string" }
                 },
                 "additionalProperties": false
             },
@@ -800,8 +854,24 @@ async fn execute_agent_api_mutation<R: Runtime>(
                 } else {
                     "applied"
                 };
-                // Refresh SQLite + live UI asynchronously.
-                let _ = state.sync.sync_full_snapshot(app).await;
+                // Invalidate affected detail row immediately and refresh SQLite + live UI in background.
+                if let Some(tid) = params.get("thread_id").and_then(Value::as_str) {
+                    if !tid.is_empty() {
+                        let db = state.db.clone();
+                        let s = prof.server_url.clone();
+                        let u = prof.user.clone();
+                        let t = tid.to_string();
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            db.invalidate_detail(&s, &u, &t)
+                        })
+                        .await;
+                    }
+                }
+                let sync_bg = state.sync.clone();
+                let app_bg = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = sync_bg.sync_full_snapshot(&app_bg).await;
+                });
                 Ok(json!({ "ok": true, "status": status, "data": data }))
             } else {
                 let err_msg = inner
@@ -927,8 +997,11 @@ async fn dispatch_tool_call<R: Runtime>(
             if thread_id.is_empty() {
                 return Err("thread_id is required.".to_string());
             }
-            // Check local SQLite first; fetch via Rust HTTP on cache miss (never hijacks user's open thread!).
-            let cached = {
+            let force_refresh = args.get("refresh").and_then(Value::as_bool).unwrap_or(false);
+            // Check local SQLite first (unless refresh requested); fetch via Rust HTTP on miss.
+            let cached = if force_refresh {
+                None
+            } else {
                 let db = state.db.clone();
                 let s = prof.server_url.clone();
                 let u = prof.user.clone();
@@ -957,15 +1030,18 @@ async fn dispatch_tool_call<R: Runtime>(
                     let Some(d) = parsed.get("message").and_then(|m| m.get("data")).cloned() else {
                         return Err(format!("Conversation '{thread_id}' not found."));
                     };
-                    let db = state.db.clone();
-                    let s = prof.server_url.clone();
-                    let u = prof.user.clone();
-                    let t = thread_id.clone();
-                    let d_clone = d.clone();
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        db.save_detail(&s, &u, &t, &d_clone, "")
-                    })
-                    .await;
+                    // Never store a dedicated Agent User's fetched thread inside the human user's SQLite scope.
+                    if !state.http.has_dedicated_agent_auth() {
+                        let db = state.db.clone();
+                        let s = prof.server_url.clone();
+                        let u = prof.user.clone();
+                        let t = thread_id.clone();
+                        let d_clone = d.clone();
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            db.save_detail(&s, &u, &t, &d_clone, "")
+                        })
+                        .await;
+                    }
                     d
                 }
             };
@@ -1340,24 +1416,33 @@ mod tests {
             HeaderName::from_static("authorization"),
             HeaderValue::from_static("Bearer secret-123"),
         );
-        assert!(is_authorized(&headers, "secret-123", 18421));
-        assert!(!is_authorized(&headers, "wrong-token", 18421));
+        assert_eq!(check_request_auth(&headers, "secret-123", 18421), AuthCheck::Ok);
+        assert_eq!(
+            check_request_auth(&headers, "wrong-token", 18421),
+            AuthCheck::UnauthorizedToken
+        );
 
-        // Cross-origin browser request must be blocked.
+        // Cross-origin browser request must be blocked with Forbidden.
         let mut with_origin = headers.clone();
         with_origin.insert(
             HeaderName::from_static("origin"),
             HeaderValue::from_static("https://evil.example"),
         );
-        assert!(!is_authorized(&with_origin, "secret-123", 18421));
+        assert_eq!(
+            check_request_auth(&with_origin, "secret-123", 18421),
+            AuthCheck::ForbiddenHostOrOrigin
+        );
 
-        // Non-loopback Host header (DNS rebinding) must be blocked.
+        // Non-loopback Host header (DNS rebinding) must be blocked with Forbidden.
         let mut bad_host = headers;
         bad_host.insert(
             HeaderName::from_static("host"),
             HeaderValue::from_static("rebind.attacker.example:18421"),
         );
-        assert!(!is_authorized(&bad_host, "secret-123", 18421));
+        assert_eq!(
+            check_request_auth(&bad_host, "secret-123", 18421),
+            AuthCheck::ForbiddenHostOrOrigin
+        );
     }
 
     #[test]

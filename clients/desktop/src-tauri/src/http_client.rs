@@ -1,4 +1,4 @@
-use crate::config::{load_agent_api_auth, url_origin, write_private_file};
+use crate::config::{load_agent_api_auth_for_origin, normalize_server_url, url_origin, write_private_file};
 use reqwest::cookie::CookieStore;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, SET_COOKIE};
 use reqwest::redirect::Policy as RedirectPolicy;
@@ -240,12 +240,11 @@ fn cookie_matches(cookie: &StoredCookie, url: &Url, now: u64) -> bool {
     if cookie.secure && url.scheme() != "https" {
         return false;
     }
-    if !cookie.origin_scope.is_empty() {
-        if let Ok(req_origin) = url_origin(url) {
-            if !cookie.origin_scope.eq_ignore_ascii_case(&req_origin) {
-                return false;
-            }
-        }
+    let Ok(req_origin) = url_origin(url) else {
+        return false;
+    };
+    if cookie.origin_scope.is_empty() || !cookie.origin_scope.eq_ignore_ascii_case(&req_origin) {
+        return false;
     }
     let Some(host) = url.host_str().map(|h| h.to_ascii_lowercase()) else {
         return false;
@@ -292,7 +291,7 @@ impl PersistentCookieStore {
         let now = now_epoch_secs();
         let loaded: Vec<StoredCookie> = load_persisted_cookies(&config_dir)
             .into_iter()
-            .filter(|c| c.expires_at.map(|e| e > now).unwrap_or(true))
+            .filter(|c| !c.origin_scope.is_empty() && c.expires_at.map(|e| e > now).unwrap_or(true))
             .collect();
         let fp = cookie_persistence_fingerprint(&loaded);
         Self {
@@ -403,6 +402,7 @@ pub struct FrappeHttpClient {
     agent_api_client: reqwest::Client,
     cookie_store: Arc<PersistentCookieStore>,
     allowed_origin: RwLock<Option<String>>,
+    agent_auth_for_origin: RwLock<Option<String>>,
 }
 
 impl FrappeHttpClient {
@@ -426,22 +426,42 @@ impl FrappeHttpClient {
             .map_err(|e| format!("Failed to construct agent HTTP client: {e}"))?;
 
         let origin = initial_server_url
-            .and_then(|raw| Url::parse(&raw).ok())
+            .and_then(|raw| normalize_server_url(&raw).ok())
+            .and_then(|norm| Url::parse(&norm).ok())
             .and_then(|u| url_origin(&u).ok());
+        let agent_auth = origin
+            .as_deref()
+            .and_then(load_agent_api_auth_for_origin);
 
         Ok(Self {
             session_client,
             agent_api_client,
             cookie_store,
             allowed_origin: RwLock::new(origin),
+            agent_auth_for_origin: RwLock::new(agent_auth),
         })
     }
 
-    pub fn set_allowed_origin(&self, server_url: &str) {
-        let origin = Url::parse(server_url).ok().and_then(|u| url_origin(&u).ok());
+    pub fn set_allowed_origin(&self, server_url: &str) -> Result<String, String> {
+        let normalized = normalize_server_url(server_url)?;
+        let parsed = Url::parse(&normalized).map_err(|e| format!("Invalid server URL: {e}"))?;
+        let origin = url_origin(&parsed)?;
+        let agent_auth = load_agent_api_auth_for_origin(&origin);
         if let Ok(mut guard) = self.allowed_origin.write() {
-            *guard = origin;
+            *guard = Some(origin.clone());
         }
+        if let Ok(mut guard) = self.agent_auth_for_origin.write() {
+            *guard = agent_auth;
+        }
+        Ok(origin)
+    }
+
+    pub fn has_dedicated_agent_auth(&self) -> bool {
+        self.agent_auth_for_origin
+            .read()
+            .ok()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
     }
 
     pub fn clear_cookies(&self, origin: Option<&str>) {
@@ -524,9 +544,14 @@ impl FrappeHttpClient {
             HeaderValue::from_static("application/json"),
         );
 
-        let use_dedicated_agent_auth = enforce_agent_guard
-            .then(load_agent_api_auth)
-            .flatten();
+        let use_dedicated_agent_auth = if enforce_agent_guard {
+            self.agent_auth_for_origin
+                .read()
+                .ok()
+                .and_then(|g| g.clone())
+        } else {
+            None
+        };
 
         let (client, body) = if let Some(auth_val) = use_dedicated_agent_auth {
             if let Ok(hv) = HeaderValue::from_str(&auth_val) {

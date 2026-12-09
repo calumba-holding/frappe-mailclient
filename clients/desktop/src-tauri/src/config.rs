@@ -137,37 +137,33 @@ pub fn save_server_url(config_dir: &Path, raw_url: &str) -> Result<ServerConfig,
     Ok(cfg)
 }
 
-pub fn load_agent_api_auth() -> Option<String> {
+pub fn load_agent_api_auth_for_origin(origin: &str) -> Option<String> {
+    let normalized_origin = normalize_server_url(origin).ok()?;
     if let Ok(env_val) = std::env::var("FRAPPE_MAIL_AGENT_AUTH") {
         let trimmed = env_val.trim();
         if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
+            // Only attach the env credential when FRAPPE_MAIL_AGENT_ORIGIN explicitly matches this server.
+            if let Ok(env_origin) = std::env::var("FRAPPE_MAIL_AGENT_ORIGIN") {
+                if normalize_server_url(&env_origin)
+                    .map(|o| o.eq_ignore_ascii_case(&normalized_origin))
+                    .unwrap_or(false)
+                {
+                    return Some(trimmed.to_string());
+                }
+            }
         }
     }
     if cfg!(test) {
         return None;
     }
-    let entry = keyring::Entry::new(KEYRING_SERVICE, AGENT_AUTH_ACCOUNT).ok()?;
+    let scoped_account = format!("{AGENT_AUTH_ACCOUNT}|{normalized_origin}");
+    let entry = keyring::Entry::new(KEYRING_SERVICE, &scoped_account).ok()?;
     let val = entry.get_password().ok()?;
     let trimmed = val.trim();
     if trimmed.is_empty() {
         None
     } else {
         Some(trimmed.to_string())
-    }
-}
-
-pub fn save_agent_api_auth(auth_header: Option<&str>) -> Result<(), String> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, AGENT_AUTH_ACCOUNT)
-        .map_err(|e| format!("Keychain entry error: {e}"))?;
-    match auth_header.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(val) => entry
-            .set_password(val)
-            .map_err(|e| format!("Failed to store Agent API credentials in Keychain: {e}")),
-        None => {
-            let _ = entry.delete_credential();
-            Ok(())
-        }
     }
 }
 

@@ -465,56 +465,80 @@ function unreadCountForAccount(accountName: string | null): number {
       ref="switcherRef"
       class="relative border-t border-[#e5e5e0] p-2 text-[11.5px] text-[#5c5c57]"
     >
-      <button
+      <div
         v-if="
           store.isOffline ||
           store.pendingSyncCount > 0 ||
           store.conflictSyncCount > 0 ||
           store.syncingOutbox
         "
-        type="button"
-        class="mb-1.5 flex w-full items-center rounded-md border text-[11px] font-medium"
-        :class="[
-          store.settings.sidebarCollapsed ? 'justify-center px-1 py-1' : 'justify-between px-2 py-1',
-          store.conflictSyncCount > 0
-            ? 'border-[#fecaca] bg-[#fef2f2] text-[#991b1b]'
-            : store.isOffline
-              ? 'border-[#fde68a] bg-[#fffbeb] text-[#92400e]'
-              : 'border-[#bfdbfe] bg-[#eff6ff] text-[#1e3a8a]',
-        ]"
-        :title="
-          store.conflictSyncCount > 0
-            ? `${store.conflictSyncCount} sync conflict(s) preserved locally`
-            : store.isOffline
-              ? `Offline (${store.pendingSyncCount} queued)`
-              : `${store.pendingSyncCount} pending sync`
-        "
-        data-testid="desktop-sync-status"
-        @click="store.flushOutbox()"
+        class="mb-1.5"
       >
-        <span v-if="store.settings.sidebarCollapsed" class="tabular-nums">
-          {{
+        <button
+          type="button"
+          class="flex w-full items-center rounded-md border text-[11px] font-medium"
+          :class="[
+            store.settings.sidebarCollapsed ? 'justify-center px-1 py-1' : 'justify-between px-2 py-1',
             store.conflictSyncCount > 0
-              ? `!${store.conflictSyncCount}`
-              : store.pendingSyncCount > 0
-                ? store.pendingSyncCount
-                : "•"
-          }}
-        </span>
-        <span v-else>
-          {{
-            store.syncingOutbox
-              ? "Syncing…"
-              : store.conflictSyncCount > 0
-                ? `${store.conflictSyncCount} conflict${store.conflictSyncCount === 1 ? "" : "s"}`
-                : store.isOffline
-                  ? store.pendingSyncCount > 0
-                    ? `Offline · ${store.pendingSyncCount} queued`
-                    : "Offline"
-                  : `${store.pendingSyncCount} pending sync`
-          }}
-        </span>
-      </button>
+              ? 'border-[#fecaca] bg-[#fef2f2] text-[#991b1b]'
+              : store.isOffline
+                ? 'border-[#fde68a] bg-[#fffbeb] text-[#92400e]'
+                : 'border-[#bfdbfe] bg-[#eff6ff] text-[#1e3a8a]',
+          ]"
+          :title="
+            store.conflictSyncCount > 0
+              ? `${store.conflictSyncCount} sync conflict(s) preserved locally — click to retry`
+              : store.isOffline
+                ? `Offline (${store.pendingSyncCount} queued)`
+                : `${store.pendingSyncCount} pending sync`
+          "
+          data-testid="desktop-sync-status"
+          @click="store.conflictSyncCount > 0 ? store.retrySyncConflicts() : store.flushOutbox()"
+        >
+          <span v-if="store.settings.sidebarCollapsed" class="tabular-nums">
+            {{
+              store.conflictSyncCount > 0
+                ? `!${store.conflictSyncCount}`
+                : store.pendingSyncCount > 0
+                  ? store.pendingSyncCount
+                  : "•"
+            }}
+          </span>
+          <span v-else>
+            {{
+              store.syncingOutbox
+                ? "Syncing…"
+                : store.conflictSyncCount > 0
+                  ? `${store.conflictSyncCount} conflict${store.conflictSyncCount === 1 ? "" : "s"}`
+                  : store.isOffline
+                    ? store.pendingSyncCount > 0
+                      ? `Offline · ${store.pendingSyncCount} queued`
+                      : "Offline"
+                    : `${store.pendingSyncCount} pending sync`
+            }}
+          </span>
+        </button>
+        <div
+          v-if="!store.settings.sidebarCollapsed && store.conflictSyncCount > 0"
+          class="mt-1 flex gap-1"
+          data-testid="desktop-conflict-actions"
+        >
+          <button
+            type="button"
+            class="flex-1 rounded border border-[#e5e5e0] bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-[#141413] hover:bg-[#f4f4f0]"
+            @click="store.retrySyncConflicts()"
+          >
+            Retry
+          </button>
+          <button
+            type="button"
+            class="flex-1 rounded border border-[#fecaca] bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-[#991b1b] hover:bg-[#fef2f2]"
+            @click="store.discardSyncConflicts()"
+          >
+            Discard
+          </button>
+        </div>
+      </div>
       <div
         v-if="menuOpen"
         role="menu"

@@ -17,12 +17,10 @@ import {
   Trash2,
   X,
 } from "lucide-vue-next";
-import { getPlatform, parseMailtoUri } from "@/platform";
 import type { TeammateSummary } from "@/client/types";
 import { useMailStore } from "@/stores/mail";
 
 const store = useMailStore();
-const platform = getPlatform();
 const commentInput = ref<string>("");
 const commentFieldRef = ref<HTMLInputElement | null>(null);
 const mentionActiveIdx = ref<number>(0);
@@ -66,6 +64,7 @@ function insertMention(user: TeammateSummary): void {
   const prefix = commentInput.value.slice(0, ctx.startIdx);
   commentInput.value = `${prefix}@${user.name} `;
   mentionActiveIdx.value = 0;
+  mentionDismissedAt.value = null;
   commentFieldRef.value?.focus();
 }
 
@@ -86,6 +85,7 @@ function handleCommentKeydown(event: KeyboardEvent): void {
     }
   } else if (event.key === "Escape") {
     event.preventDefault();
+    event.stopPropagation();
     mentionDismissedAt.value = activeMention.value?.startIdx ?? null;
     mentionActiveIdx.value = 0;
   }
@@ -122,23 +122,6 @@ function extractMentionsFromText(text: string): string[] {
     }
   }
   return found;
-}
-
-function handleMailBodyClick(event: MouseEvent): void {
-  if (!store.isDesktop) return;
-  const target = event.target;
-  if (!(target instanceof Element)) return;
-  const anchor = target.closest("a");
-  const href = anchor?.getAttribute("href")?.trim();
-  if (!href) return;
-  if (href.startsWith("http://") || href.startsWith("https://") || href.startsWith("mailto:")) {
-    event.preventDefault();
-    if (href.startsWith("mailto:")) {
-      store.openNewComposer(parseMailtoUri(href));
-    } else {
-      void platform.openExternal(href);
-    }
-  }
 }
 
 function sanitizeHtml(raw: string): string {
@@ -231,6 +214,7 @@ async function submitComment(): Promise<void> {
   const mentions = extractMentionsFromText(text);
   commentInput.value = "";
   mentionActiveIdx.value = 0;
+  mentionDismissedAt.value = null;
   await store.addComment(detail.thread.thread_id, text, mentions);
 }
 
@@ -510,7 +494,6 @@ defineExpose({ focusComment });
             <div
               v-else
               class="mc-mail-body mt-3"
-              @click="handleMailBodyClick"
               v-html="sanitizeHtml(msg.body_html)"
             />
           </article>

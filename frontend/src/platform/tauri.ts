@@ -182,6 +182,22 @@ export function createTauriPlatformBridge(): PlatformBridge {
       await invoke<void>("offline_remove_outbox_op", { opId });
     },
 
+    async retryConflicts(serverUrl: string, user: string): Promise<number> {
+      try {
+        return await invoke<number>("offline_retry_conflicts", { serverUrl, user });
+      } catch {
+        return 0;
+      }
+    },
+
+    async discardConflicts(serverUrl: string, user: string): Promise<number> {
+      try {
+        return await invoke<number>("offline_discard_conflicts", { serverUrl, user });
+      } catch {
+        return 0;
+      }
+    },
+
     async clearScope(
       serverUrl: string,
       user: string,

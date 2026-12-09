@@ -129,6 +129,8 @@ export interface OfflineStore {
   enqueueOp(serverUrl: string, user: string, op: OfflineOutboxOpInput): Promise<number>;
   listOutbox(serverUrl: string, user: string): Promise<readonly OfflineOutboxOpRecord[]>;
   removeOutboxOp(opId: string): Promise<void>;
+  retryConflicts(serverUrl: string, user: string): Promise<number>;
+  discardConflicts(serverUrl: string, user: string): Promise<number>;
   clearScope(serverUrl: string, user: string, preserveOutbox?: boolean): Promise<void>;
 }
 

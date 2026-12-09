@@ -314,7 +314,9 @@ watch(
 );
 
 onMounted(() => {
-  registerWebMcpTools(store);
+  if (!store.isDesktop) {
+    registerWebMcpTools(store);
+  }
   realtime.connect();
   window.addEventListener("keydown", handleKeydown);
   cleanupPlatformListeners.push(

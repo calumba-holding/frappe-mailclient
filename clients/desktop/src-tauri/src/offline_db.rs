@@ -587,8 +587,84 @@ impl OfflineDb {
 
         Self::upsert_conversations_in_tx(&tx, &scope, &snapshot.conversations)?;
 
+        // Reconcile deletions / revoked account permissions: prune cached threads not in the fresh full snapshot.
+        let fresh_ids: std::collections::HashSet<&str> = snapshot
+            .conversations
+            .iter()
+            .filter_map(|r| r.get("thread_id").and_then(Value::as_str))
+            .collect();
+        let existing_ids: Vec<String> = {
+            let mut stmt = tx
+                .prepare("SELECT thread_id FROM conversations WHERE scope_key = ?1")
+                .map_err(|e| format!("Failed to list existing conversation ids: {e}"))?;
+            let rows = stmt
+                .query_map(params![&scope], |r| r.get::<_, String>(0))
+                .map_err(|e| format!("Failed to query existing conversation ids: {e}"))?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+        for old_id in existing_ids {
+            if !fresh_ids.contains(old_id.as_str()) {
+                let _ = tx.execute(
+                    "DELETE FROM conversations WHERE scope_key = ?1 AND thread_id = ?2",
+                    params![&scope, &old_id],
+                );
+                let _ = tx.execute(
+                    "DELETE FROM conversation_details WHERE scope_key = ?1 AND thread_id = ?2",
+                    params![&scope, &old_id],
+                );
+                let _ = tx.execute(
+                    "DELETE FROM conversations_fts WHERE scope_key = ?1 AND thread_id = ?2",
+                    params![&scope, &old_id],
+                );
+            }
+        }
+
         tx.commit()
             .map_err(|e| format!("Failed to commit SQLite snapshot: {e}"))?;
+        Ok(())
+    }
+
+    pub fn update_proposals_and_todos(
+        &self,
+        server_url: &str,
+        user: &str,
+        proposals: Option<&[Value]>,
+        todos: Option<&[Value]>,
+    ) -> Result<(), String> {
+        let scope = make_scope_key(server_url, user);
+        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        if let Some(props) = proposals {
+            let json_str = serde_json::to_string(props).unwrap_or_else(|_| "[]".to_string());
+            conn.execute(
+                "UPDATE mailbox_snapshot SET proposals_json = ?2, updated_at = ?3 WHERE scope_key = ?1",
+                params![&scope, json_str, now_epoch_secs()],
+            )
+            .map_err(|e| format!("Failed to update proposals snapshot: {e}"))?;
+        }
+        if let Some(todo_rows) = todos {
+            let json_str = serde_json::to_string(todo_rows).unwrap_or_else(|_| "[]".to_string());
+            conn.execute(
+                "UPDATE mailbox_snapshot SET todos_json = ?2, updated_at = ?3 WHERE scope_key = ?1",
+                params![&scope, json_str, now_epoch_secs()],
+            )
+            .map_err(|e| format!("Failed to update todos snapshot: {e}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn invalidate_detail(
+        &self,
+        server_url: &str,
+        user: &str,
+        thread_id: &str,
+    ) -> Result<(), String> {
+        let scope = make_scope_key(server_url, user);
+        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        conn.execute(
+            "DELETE FROM conversation_details WHERE scope_key = ?1 AND thread_id = ?2",
+            params![&scope, thread_id],
+        )
+        .map_err(|e| format!("Failed to invalidate conversation detail: {e}"))?;
         Ok(())
     }
 
@@ -721,9 +797,61 @@ impl OfflineDb {
             .transaction()
             .map_err(|e| format!("Failed to start detail transaction: {e}"))?;
 
-        // Also keep the parent conversation row fresh if present in detail.thread.
-        if let Some(thread_row) = detail.get("thread") {
-            Self::upsert_conversations_in_tx(&tx, &scope, std::slice::from_ref(thread_row))?;
+        // Merge detail.thread into any existing list row so narrow detail payloads never wipe
+        // last_message_at, message_count, imap_folder, pending_proposals, or open_todos.
+        if let Some(thread_obj) = detail.get("thread").and_then(Value::as_object) {
+            let existing_row: Option<Value> = tx
+                .query_row(
+                    "SELECT row_json FROM conversations WHERE scope_key = ?1 AND thread_id = ?2",
+                    params![&scope, thread_id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .unwrap_or(None)
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+
+            let mut merged = match existing_row {
+                Some(Value::Object(map)) => map,
+                _ => serde_json::Map::new(),
+            };
+            for (k, v) in thread_obj {
+                merged.insert(k.clone(), v.clone());
+            }
+            if !merged.contains_key("last_message_at") {
+                if let Some(last_date) = detail
+                    .get("messages")
+                    .and_then(Value::as_array)
+                    .and_then(|msgs| msgs.last())
+                    .and_then(|m| m.get("communication_date"))
+                    .and_then(Value::as_str)
+                {
+                    merged.insert(
+                        "last_message_at".to_string(),
+                        Value::String(last_date.to_string()),
+                    );
+                }
+            }
+            if let Some(msgs) = detail.get("messages").and_then(Value::as_array) {
+                if !merged.contains_key("message_count") || !msgs.is_empty() {
+                    merged.insert("message_count".to_string(), Value::from(msgs.len() as u64));
+                }
+            }
+            if let Some(props) = detail.get("proposals").and_then(Value::as_array) {
+                let pending = props
+                    .iter()
+                    .filter(|p| p.get("status").and_then(Value::as_str) == Some("proposed"))
+                    .count();
+                merged.insert("pending_proposals".to_string(), Value::from(pending as u64));
+            }
+            if let Some(todos) = detail.get("todos").and_then(Value::as_array) {
+                let open = todos
+                    .iter()
+                    .filter(|t| t.get("status").and_then(Value::as_str) == Some("Open"))
+                    .count();
+                merged.insert("open_todos".to_string(), Value::from(open as u64));
+            }
+            let merged_val = Value::Object(merged);
+            Self::upsert_conversations_in_tx(&tx, &scope, std::slice::from_ref(&merged_val))?;
         }
 
         tx.execute(
@@ -1030,7 +1158,7 @@ impl OfflineDb {
                params_json = excluded.params_json,
                status = 'pending',
                next_retry_at = 0,
-               last_error = NULL",
+               last_error = ''",
             params![&scope, op.op_id, op.op_name, op.method, params_json, op.via, now],
         )
         .map_err(|e| format!("Failed to enqueue offline op: {e}"))?;
@@ -1075,6 +1203,8 @@ impl OfflineDb {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
+    /// Strict FIFO: returns contiguous pending ops ready to replay without letting later ops
+    /// jump ahead of an earlier pending op waiting on retry backoff.
     pub fn list_due_outbox(
         &self,
         server_url: &str,
@@ -1083,10 +1213,43 @@ impl OfflineDb {
     ) -> Result<Vec<OutboxOpRecord>, String> {
         let now = now_epoch_secs();
         let all = self.list_outbox(server_url, user)?;
-        Ok(all
-            .into_iter()
-            .filter(|op| op.status == "pending" && (ignore_backoff || op.next_retry_at <= now))
-            .collect())
+        let mut due = Vec::new();
+        for op in all {
+            if op.status != "pending" {
+                continue;
+            }
+            if !ignore_backoff && op.next_retry_at > now {
+                break;
+            }
+            due.push(op);
+        }
+        Ok(due)
+    }
+
+    pub fn retry_conflict_ops(&self, server_url: &str, user: &str) -> Result<usize, String> {
+        let scope = make_scope_key(server_url, user);
+        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let changed = conn
+            .execute(
+                "UPDATE outbox_ops
+                 SET status = 'pending', attempts = 0, next_retry_at = 0, last_error = ''
+                 WHERE scope_key = ?1 AND status = 'conflict'",
+                params![&scope],
+            )
+            .map_err(|e| format!("Failed to reset conflict ops: {e}"))?;
+        Ok(changed)
+    }
+
+    pub fn discard_conflict_ops(&self, server_url: &str, user: &str) -> Result<usize, String> {
+        let scope = make_scope_key(server_url, user);
+        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM outbox_ops WHERE scope_key = ?1 AND status = 'conflict'",
+                params![&scope],
+            )
+            .map_err(|e| format!("Failed to discard conflict ops: {e}"))?;
+        Ok(deleted)
     }
 
     pub fn count_outbox(&self, server_url: &str, user: &str) -> (usize, usize) {
@@ -1399,6 +1562,162 @@ mod tests {
             db.count_outbox("http://mailclient.localhost:18000", "alice@acme.example"),
             (1, 0)
         );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn detail_merge_preserves_list_fields_coalesces_drafts_prunes_revoked_and_keeps_fifo() {
+        let tmp = std::env::temp_dir().join(format!(
+            "frappe-mail-offline-r2-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let db = OfflineDb::open(&tmp).unwrap();
+        let server = "http://mailclient.localhost:18000";
+        let user = "alice@acme.example";
+
+        db.save_snapshot(
+            server,
+            user,
+            OfflineSnapshotInput {
+                boot: None,
+                accounts: vec![json!({ "name": "Support" })],
+                conversations: vec![
+                    json!({
+                        "thread_id": "t-keep",
+                        "email_account": "Support",
+                        "folder_state": "inbox",
+                        "last_message_at": "2026-12-09 10:00:00",
+                        "message_count": 4,
+                        "imap_folder": "INBOX",
+                        "seen": false,
+                        "subject": "Order keep",
+                        "snippet": "Keep me",
+                        "participants": ["a@b.example"]
+                    }),
+                    json!({
+                        "thread_id": "t-revoked",
+                        "email_account": "Executive",
+                        "folder_state": "inbox",
+                        "last_message_at": "2026-12-09 09:00:00",
+                        "seen": false,
+                        "subject": "Secret revoked thread",
+                        "snippet": "Should be pruned",
+                        "participants": ["ceo@b.example"]
+                    }),
+                ],
+                proposals: vec![],
+                todos: vec![],
+                imap_configs: json!({}),
+                latest_seq: 10,
+            },
+        )
+        .unwrap();
+
+        // save_detail with narrow detail.thread (missing last_message_at / imap_folder) must preserve them!
+        db.save_detail(
+            server,
+            user,
+            "t-keep",
+            &json!({
+                "thread": {
+                    "thread_id": "t-keep",
+                    "email_account": "Support",
+                    "folder_state": "inbox",
+                    "seen": true,
+                    "subject": "Order keep",
+                    "snippet": "Keep me",
+                    "participants": ["a@b.example"]
+                },
+                "messages": [{ "body_html": "<p>Hello</p>" }],
+                "proposals": [{ "status": "proposed" }],
+                "todos": [{ "status": "Open" }]
+            }),
+            "",
+        )
+        .unwrap();
+
+        let rows = db
+            .query_conversations(server, user, Some("inbox"), None, None, false, 10)
+            .unwrap();
+        let keep_row = rows.iter().find(|r| r["thread_id"] == "t-keep").unwrap();
+        assert_eq!(keep_row["last_message_at"], "2026-12-09 10:00:00");
+        assert_eq!(keep_row["imap_folder"], "INBOX");
+        assert_eq!(keep_row["pending_proposals"], 1);
+        assert_eq!(keep_row["open_todos"], 1);
+
+        // Full snapshot without t-revoked must prune it from conversations + FTS!
+        db.save_snapshot(
+            server,
+            user,
+            OfflineSnapshotInput {
+                boot: None,
+                accounts: vec![json!({ "name": "Support" })],
+                conversations: vec![keep_row.clone()],
+                proposals: vec![],
+                todos: vec![],
+                imap_configs: json!({}),
+                latest_seq: 11,
+            },
+        )
+        .unwrap();
+        assert!(db.search_fts(server, user, "Secret", 10).unwrap().is_empty());
+
+        // Re-enqueueing same draft op_id must coalesce cleanly (no NOT NULL constraint error!).
+        db.enqueue_op(
+            server,
+            user,
+            OutboxOpInput {
+                op_id: "op_draft_1".to_string(),
+                op_name: "upsert_draft".to_string(),
+                method: "POST".to_string(),
+                params: json!({ "subject": "v1" }),
+                via: "human_ui".to_string(),
+            },
+        )
+        .unwrap();
+        db.enqueue_op(
+            server,
+            user,
+            OutboxOpInput {
+                op_id: "op_draft_1".to_string(),
+                op_name: "upsert_draft".to_string(),
+                method: "POST".to_string(),
+                params: json!({ "subject": "v2" }),
+                via: "human_ui".to_string(),
+            },
+        )
+        .unwrap();
+        let outbox = db.list_outbox(server, user).unwrap();
+        assert_eq!(outbox.len(), 1);
+        assert_eq!(outbox[0].params["subject"], "v2");
+
+        // Strict FIFO: if head op is waiting on backoff, a later op must NOT jump ahead.
+        db.enqueue_op(
+            server,
+            user,
+            OutboxOpInput {
+                op_id: "op_undo_2".to_string(),
+                op_name: "undo_triage".to_string(),
+                method: "POST".to_string(),
+                params: json!({ "thread_id": "t-keep" }),
+                via: "human_ui".to_string(),
+            },
+        )
+        .unwrap();
+        db.schedule_outbox_retry("op_draft_1", "HTTP 503").unwrap();
+        assert!(db.list_due_outbox(server, user, false).unwrap().is_empty());
+        assert_eq!(db.list_due_outbox(server, user, true).unwrap().len(), 2);
+
+        // Conflict retry + discard helpers work cleanly.
+        db.mark_outbox_conflict("op_draft_1", "HTTP 409").unwrap();
+        assert_eq!(db.count_outbox(server, user), (1, 1));
+        assert_eq!(db.retry_conflict_ops(server, user).unwrap(), 1);
+        assert_eq!(db.count_outbox(server, user), (2, 0));
+        db.mark_outbox_conflict("op_draft_1", "HTTP 409").unwrap();
+        assert_eq!(db.discard_conflict_ops(server, user).unwrap(), 1);
+        assert_eq!(db.count_outbox(server, user), (1, 0));
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

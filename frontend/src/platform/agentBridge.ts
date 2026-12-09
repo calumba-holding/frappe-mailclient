@@ -62,9 +62,8 @@ export function registerDesktopAgentBridge(store: ReturnType<typeof useMailStore
       if (!threadId) {
         return { ok: false, error: "thread_id is required." };
       }
-      // Read-only by default: never mark read as human_ui unless caller explicitly requests it.
-      const markRead = args.mark_read === true;
-      await store.selectThread(threadId, undefined, markRead, "webmcp");
+      // Pure UI selection: never writes server read state from WebView (use Rust mail.ui.toggle_flag instead).
+      await store.selectThread(threadId, undefined, false, "webmcp");
       return {
         ok: true,
         selectedThreadId: store.selectedThreadId,
