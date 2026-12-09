@@ -7,7 +7,12 @@ from typing import Any, Literal
 
 import frappe
 
-from mailclient.mail._core.accounts import assert_account_access, get_allowed_account_names, is_agent_user
+from mailclient.mail._core.accounts import (
+    assert_account_access,
+    get_active_account_names,
+    get_allowed_account_names,
+    is_agent_user,
+)
 from mailclient.mail._core.errors import NotFoundError, PolicyDeniedError, StaleRevisionError, ValidationError
 from mailclient.mail._core.events import record_event
 from mailclient.mail._core.triage_policy import ActorVia
@@ -119,7 +124,7 @@ def list_proposals(
     thread_id: str | None = None,
 ) -> list[dict[str, Any]]:
     resolved_user = user or frappe.session.user
-    allowed = get_allowed_account_names(resolved_user)
+    allowed = get_allowed_account_names(resolved_user) if thread_id else get_active_account_names(resolved_user)
     if not allowed:
         return []
     filters: dict[str, Any] = {"email_account": ["in", allowed]}

@@ -235,9 +235,26 @@ export const useMailStore = defineStore("mail", () => {
     toast.value = { ...notice, id: makeOpId() };
   }
 
+  const enabledAccounts = computed<EmailAccountSummary[]>(() =>
+    accounts.value.filter((acct) => acct.enabled_in_mailclient),
+  );
+
+  const disabledAccounts = computed<EmailAccountSummary[]>(() =>
+    accounts.value.filter((acct) => !acct.enabled_in_mailclient),
+  );
+
+  const disabledAccountSet = computed<Set<string>>(
+    () => new Set(disabledAccounts.value.map((acct) => acct.name)),
+  );
+
+  function isAccountEnabled(accountName: string): boolean {
+    return !disabledAccountSet.value.has(accountName);
+  }
+
   const visibleConversations = computed<ConversationRow[]>(() => {
     const query = searchQuery.value.trim().toLowerCase();
     return conversations.value.filter((row) => {
+      if (disabledAccountSet.value.has(row.email_account)) return false;
       if (selectedAccount.value && row.email_account !== selectedAccount.value) return false;
       if (activeFolder.value === "starred" && !row.starred) return false;
       if (activeFolder.value === "pinned" && !row.pinned) return false;
@@ -262,15 +279,29 @@ export const useMailStore = defineStore("mail", () => {
 
   const activeConversation = computed<ConversationDetail | null>(() => {
     if (!selectedThreadId.value) return null;
-    return detailCache.value[selectedThreadId.value] ?? null;
+    const detail = detailCache.value[selectedThreadId.value] ?? null;
+    if (detail && disabledAccountSet.value.has(detail.thread.email_account)) return null;
+    return detail;
   });
 
+  const visibleProposals = computed<ProposalItem[]>(() =>
+    proposals.value.filter(
+      (p) => !p.email_account || !disabledAccountSet.value.has(p.email_account),
+    ),
+  );
+
   const pendingProposalCount = computed<number>(
-    () => proposals.value.filter((p) => p.status === "proposed").length,
+    () => visibleProposals.value.filter((p) => p.status === "proposed").length,
+  );
+
+  const visibleTodos = computed<TodoItem[]>(() =>
+    todos.value.filter(
+      (t) => !t.email_account || !disabledAccountSet.value.has(t.email_account),
+    ),
   );
 
   const openTodoCount = computed<number>(
-    () => todos.value.filter((t) => t.status === "Open").length,
+    () => visibleTodos.value.filter((t) => t.status === "Open").length,
   );
 
   async function hydrateFromCache(): Promise<void> {
@@ -328,6 +359,14 @@ export const useMailStore = defineStore("mail", () => {
       proposals.value = propList;
       todos.value = todoList;
 
+      if (selectedAccount.value && disabledAccountSet.value.has(selectedAccount.value)) {
+        selectedAccount.value = null;
+      }
+      const selectedRow = conversations.value.find((c) => c.thread_id === selectedThreadId.value);
+      if (selectedRow && disabledAccountSet.value.has(selectedRow.email_account)) {
+        selectedThreadId.value = null;
+        modalReaderOpen.value = false;
+      }
       if (!selectedThreadId.value && visibleConversations.value.length > 0) {
         const first = visibleConversations.value[0];
         if (first) {
@@ -343,8 +382,90 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
+  function reconcileSelectionAfterAccountChange(): void {
+    if (selectedAccount.value && disabledAccountSet.value.has(selectedAccount.value)) {
+      selectedAccount.value = null;
+    }
+    if (selectedThreadIds.value.length > 0) {
+      const enabledById = new Set(
+        conversations.value
+          .filter((c) => !disabledAccountSet.value.has(c.email_account))
+          .map((c) => c.thread_id),
+      );
+      selectedThreadIds.value = selectedThreadIds.value.filter((id) => enabledById.has(id));
+      if (selectedThreadIds.value.length === 0) {
+        selectionAnchorThreadId.value = null;
+      }
+    }
+    const currentRow = conversations.value.find((c) => c.thread_id === selectedThreadId.value);
+    const currentDetail = selectedThreadId.value ? detailCache.value[selectedThreadId.value] : null;
+    const activeAcct = currentRow?.email_account ?? currentDetail?.thread.email_account ?? null;
+    if (!selectedThreadId.value || (activeAcct && disabledAccountSet.value.has(activeAcct))) {
+      const next = visibleConversations.value[0];
+      if (next) {
+        void selectThread(next.thread_id, undefined, false);
+      } else {
+        selectedThreadId.value = null;
+        activeVerbs.value = [];
+        modalReaderOpen.value = false;
+      }
+    }
+  }
+
+  async function setAccountEnabled(accountName: string, enabled: boolean): Promise<void> {
+    const prevAccounts = accounts.value;
+    accounts.value = accounts.value.map((acct) =>
+      acct.name === accountName ? { ...acct, enabled_in_mailclient: enabled } : acct,
+    );
+    reconcileSelectionAfterAccountChange();
+
+    try {
+      const updated = await callMailApi<EmailAccountSummary[]>(
+        "set_account_enabled",
+        { email_account: accountName, enabled },
+        "POST",
+        "human_ui",
+      );
+      accounts.value = updated;
+      const [convRes, propList, todoList] = await Promise.all([
+        callMailApi<{ conversations: ConversationRow[]; total: number; latest_seq: number }>(
+          "list_conversations",
+          { folder: "all", limit: 200 },
+          "GET",
+        ),
+        callMailApi<ProposalItem[]>("list_proposals", { status: "proposed" }, "GET"),
+        callMailApi<TodoItem[]>("list_todos", { scope: "team", include_closed: true }, "GET"),
+      ]);
+      conversations.value = convRes.conversations;
+      latestSeq.value = convRes.latest_seq;
+      proposals.value = propList;
+      todos.value = todoList;
+      reconcileSelectionAfterAccountChange();
+      void persistCache();
+    } catch (err) {
+      accounts.value = prevAccounts;
+      reconcileSelectionAfterAccountChange();
+      const msg = err instanceof MailApiError ? err.message : "Failed to update account setting.";
+      showToast({ message: msg, tone: "error" });
+    }
+  }
+
+  async function toggleAccountEnabled(accountName: string): Promise<void> {
+    await setAccountEnabled(accountName, !isAccountEnabled(accountName));
+  }
+
+  async function enableAllAccounts(): Promise<void> {
+    const toEnable = disabledAccounts.value.map((acct) => acct.name);
+    for (const name of toEnable) {
+      await setAccountEnabled(name, true);
+    }
+  }
+
   async function selectThread(threadId: string, startMs?: number, markRead = true): Promise<void> {
     const t0 = startMs ?? performance.now();
+    if (selectedThreadId.value !== threadId) {
+      activeVerbs.value = [];
+    }
     selectedThreadId.value = threadId;
     const cached = detailCache.value[threadId];
     if (cached) {
@@ -1013,6 +1134,12 @@ export const useMailStore = defineStore("mail", () => {
   return {
     currentUser,
     accounts,
+    enabledAccounts,
+    disabledAccounts,
+    isAccountEnabled,
+    setAccountEnabled,
+    toggleAccountEnabled,
+    enableAllAccounts,
     selectedAccount,
     activeFolder,
     activeSplit,
@@ -1025,8 +1152,10 @@ export const useMailStore = defineStore("mail", () => {
     activeConversation,
     detailCache,
     proposals,
+    visibleProposals,
     pendingProposalCount,
     todos,
+    visibleTodos,
     openTodoCount,
     presenceByThread,
     typingByThread,

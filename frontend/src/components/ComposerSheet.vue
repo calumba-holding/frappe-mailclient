@@ -29,7 +29,11 @@ watch(
     const draft = store.activeDraft;
     const conv = store.activeConversation;
     if (draft && draft.draft_state !== "sent" && draft.draft_state !== "discarded") {
-      account.value = draft.email_account || conv?.thread.email_account || store.accounts[0]?.name || "";
+      account.value =
+        draft.email_account ||
+        conv?.thread.email_account ||
+        store.enabledAccounts[0]?.name ||
+        "";
       toField.value = draft.recipients.join(", ");
       subjectField.value = draft.subject;
       bodyField.value = draft.body_html.replaceAll("<p>", "").replaceAll("</p>", "\n").trim();
@@ -45,7 +49,7 @@ watch(
         : `Re: ${conv.thread.subject}`;
       bodyField.value = "";
     } else {
-      account.value = store.selectedAccount || store.accounts[0]?.name || "";
+      account.value = store.selectedAccount || store.enabledAccounts[0]?.name || "";
       toField.value = "";
       subjectField.value = "";
       bodyField.value = "";
@@ -148,10 +152,14 @@ onUnmounted(clearTimer);
         <select
           id="mc-from"
           v-model="account"
-          class="flex-1 rounded border border-[#e5e5e0] bg-white px-2 py-1 text-[#141413]"
+          :disabled="store.enabledAccounts.length === 0"
+          class="flex-1 rounded border border-[#e5e5e0] bg-white px-2 py-1 text-[#141413] disabled:bg-[#f6f6f3] disabled:text-[#7a7a74]"
           data-testid="composer-account"
         >
-          <option v-for="acct in store.accounts" :key="acct.name" :value="acct.name">
+          <option v-if="store.enabledAccounts.length === 0" value="">
+            No active accounts (enable one in Settings)
+          </option>
+          <option v-for="acct in store.enabledAccounts" :key="acct.name" :value="acct.name">
             {{ acct.label }} ({{ acct.email_id }})
           </option>
         </select>

@@ -15,12 +15,32 @@ from mailclient.mail._core.triage_policy import (
 )
 from mailclient.mail._core.write_trace import record_db_write
 
+DISABLED_ACCOUNTS_DEFAULT_KEY = "mailclient_disabled_accounts"
+
 
 def _resolve_user(user: str | None) -> str:
     target = user or frappe.session.user
     if not target or target == "Guest":
         raise AccountAccessDeniedError("Authenticated Frappe user required.")
     return str(target)
+
+
+def get_disabled_account_names(user: str | None = None) -> set[str]:
+    resolved = _resolve_user(user)
+    raw = frappe.db.get_value(
+        "DefaultValue",
+        {"parent": resolved, "defkey": DISABLED_ACCOUNTS_DEFAULT_KEY},
+        "defvalue",
+    )
+    if not raw:
+        return set()
+    try:
+        parsed = json.loads(str(raw))
+    except (TypeError, ValueError):
+        return set()
+    if not isinstance(parsed, list):
+        return set()
+    return {str(item) for item in parsed if isinstance(item, str) and item.strip()}
 
 
 def list_user_accounts(user: str | None = None) -> list[dict[str, Any]]:
@@ -87,6 +107,7 @@ def list_user_accounts(user: str | None = None) -> list[dict[str, Any]]:
         ignore_permissions=True,
     )
 
+    disabled_accounts = get_disabled_account_names(resolved)
     result: list[dict[str, Any]] = []
     for acct in accounts:
         acct_name = str(acct["name"])
@@ -107,6 +128,7 @@ def list_user_accounts(user: str | None = None) -> list[dict[str, Any]]:
                 "default_incoming": bool(acct.get("default_incoming")),
                 "default_outgoing": bool(acct.get("default_outgoing")),
                 "signature": str(acct.get("signature") or "") if acct.get("add_signature") else "",
+                "enabled_in_mailclient": acct_name not in disabled_accounts,
             }
         )
     return result
@@ -114,6 +136,37 @@ def list_user_accounts(user: str | None = None) -> list[dict[str, Any]]:
 
 def get_allowed_account_names(user: str | None = None) -> list[str]:
     return [acct["name"] for acct in list_user_accounts(user)]
+
+
+def get_active_account_names(user: str | None = None) -> list[str]:
+    return [acct["name"] for acct in list_user_accounts(user) if acct["enabled_in_mailclient"]]
+
+
+def set_account_enabled_for_mailclient(
+    *,
+    email_account: str,
+    enabled: bool,
+    user: str | None = None,
+    via: ActorVia = "human_ui",
+) -> list[dict[str, Any]]:
+    resolved = _resolve_user(user)
+    if via != "human_ui" or is_agent_user(resolved):
+        raise PolicyDeniedError(
+            "Only human UI sessions can enable or disable Email Accounts in Frappe Mail settings.",
+            details={"user": resolved, "via": via, "email_account": email_account},
+        )
+    assert_account_access(email_account, user=resolved)
+    disabled = get_disabled_account_names(resolved)
+    if enabled:
+        disabled.discard(email_account)
+    else:
+        disabled.add(email_account)
+    frappe.defaults.set_user_default(
+        DISABLED_ACCOUNTS_DEFAULT_KEY,
+        json.dumps(sorted(disabled)),
+        user=resolved,
+    )
+    return list_user_accounts(resolved)
 
 
 def assert_account_access(

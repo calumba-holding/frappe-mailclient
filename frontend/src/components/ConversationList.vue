@@ -273,8 +273,24 @@ defineExpose({ focusSearch });
       class="flex flex-1 flex-col items-center justify-center px-6 text-center text-[#5c5c57]"
       data-testid="empty-list"
     >
-      <p class="text-[13px] font-medium text-[#141413]">No mail in this view</p>
-      <p class="mt-1 text-[12px]">Press <kbd class="mc-key">c</kbd> to compose or switch folders.</p>
+      <template v-if="store.accounts.length > 0 && store.enabledAccounts.length === 0">
+        <p class="text-[13px] font-medium text-[#141413]">
+          All email accounts are disabled for Frappe Mail
+        </p>
+        <p class="mt-1 text-[12px]">Re-enable an account in App Settings to view its messages.</p>
+        <button
+          type="button"
+          class="mt-3 rounded-md bg-[#141413] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2a2a28]"
+          data-testid="empty-open-settings"
+          @click="store.showSettingsDialog = true"
+        >
+          Open Settings
+        </button>
+      </template>
+      <template v-else>
+        <p class="text-[13px] font-medium text-[#141413]">No mail in this view</p>
+        <p class="mt-1 text-[12px]">Press <kbd class="mc-key">c</kbd> to compose or switch folders.</p>
+      </template>
     </div>
 
     <div v-else ref="listContainerRef" class="flex-1 overflow-y-auto select-none">

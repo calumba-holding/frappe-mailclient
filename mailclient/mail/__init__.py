@@ -23,9 +23,11 @@ from mailclient.mail._core.errors import (
 if TYPE_CHECKING:
     from mailclient.mail._core.accounts import (
         assert_account_access,
+        get_active_account_names,
         get_allowed_account_names,
         is_agent_user,
         list_user_accounts,
+        set_account_enabled_for_mailclient,
     )
     from mailclient.mail._core.comments import add_internal_comment
     from mailclient.mail._core.compose import (
@@ -73,7 +75,12 @@ if TYPE_CHECKING:
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "list_user_accounts": ("mailclient.mail._core.accounts", "list_user_accounts"),
+    "get_active_account_names": ("mailclient.mail._core.accounts", "get_active_account_names"),
     "get_allowed_account_names": ("mailclient.mail._core.accounts", "get_allowed_account_names"),
+    "set_account_enabled_for_mailclient": (
+        "mailclient.mail._core.accounts",
+        "set_account_enabled_for_mailclient",
+    ),
     "assert_account_access": ("mailclient.mail._core.accounts", "assert_account_access"),
     "is_agent_user": ("mailclient.mail._core.accounts", "is_agent_user"),
     "add_internal_comment": ("mailclient.mail._core.comments", "add_internal_comment"),
@@ -150,6 +157,7 @@ __all__ = [
     "decide_proposal",
     "ensure_event_sequence",
     "execute_doctype_verb",
+    "get_active_account_names",
     "get_allowed_account_names",
     "get_conversation_detail",
     "get_deltas_since",
@@ -169,6 +177,7 @@ __all__ = [
     "release_sealed_draft",
     "seal_and_queue_draft",
     "search_linkable_records",
+    "set_account_enabled_for_mailclient",
     "sync_communication_to_thread",
     "undo_triage",
     "unlink_doctype_from_thread",

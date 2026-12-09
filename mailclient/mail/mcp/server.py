@@ -31,6 +31,12 @@ def _dispatch_tool(tool_name: str, args: dict[str, Any]) -> Any:
     op = tool_name.removeprefix("mail.")
     if op == "list_accounts":
         return mail.list_user_accounts()
+    if op == "set_account_enabled":
+        return mail.set_account_enabled_for_mailclient(
+            email_account=str(args["email_account"]),
+            enabled=bool(args.get("enabled", True)),
+            via="mcp",
+        )
     if op == "list_conversations":
         return mail.list_conversations(
             email_account=args.get("email_account"),

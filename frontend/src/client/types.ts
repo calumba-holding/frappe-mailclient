@@ -12,6 +12,7 @@ export interface EmailAccountSummary {
   readonly default_incoming: boolean;
   readonly default_outgoing: boolean;
   readonly signature: string;
+  readonly enabled_in_mailclient: boolean;
 }
 
 export interface ConversationRow {

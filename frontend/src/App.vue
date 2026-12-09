@@ -187,12 +187,12 @@ function handleKeydown(event: KeyboardEvent): void {
   } else if (event.key === "z") {
     event.preventDefault();
     void store.undoLastTriage();
-  } else if (event.key === "y" && store.proposals.length > 0 && store.proposals[0]) {
+  } else if (event.key === "y" && store.visibleProposals.length > 0 && store.visibleProposals[0]) {
     event.preventDefault();
-    void store.decideProposal(store.proposals[0].name, "accept");
-  } else if (event.key === "n" && store.proposals.length > 0 && store.proposals[0]) {
+    void store.decideProposal(store.visibleProposals[0].name, "accept");
+  } else if (event.key === "n" && store.visibleProposals.length > 0 && store.visibleProposals[0]) {
     event.preventDefault();
-    void store.decideProposal(store.proposals[0].name, "reject");
+    void store.decideProposal(store.visibleProposals[0].name, "reject");
   }
 }
 
@@ -200,10 +200,10 @@ watch(
   () => store.activeFolder,
   (folder) => {
     store.clearMultiSelection();
-    if (folder === "proposals" && store.proposals[0]) {
-      void store.selectThread(store.proposals[0].thread_id);
-    } else if (folder === "todos" && store.todos[0]?.thread_id) {
-      void store.selectThread(store.todos[0].thread_id);
+    if (folder === "proposals" && store.visibleProposals[0]) {
+      void store.selectThread(store.visibleProposals[0].thread_id);
+    } else if (folder === "todos" && store.visibleTodos[0]?.thread_id) {
+      void store.selectThread(store.visibleTodos[0].thread_id);
     } else if (store.visibleConversations[0]) {
       const currentVisible = store.visibleConversations.some(
         (c) => c.thread_id === store.selectedThreadId,
@@ -216,7 +216,7 @@ watch(
 );
 
 watch(
-  () => store.accounts,
+  () => store.enabledAccounts,
   (list) => {
     for (const acct of list) {
       realtime.joinAccount(acct.name);

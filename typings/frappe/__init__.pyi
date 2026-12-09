@@ -37,6 +37,16 @@ class _DB:
 class _Sessions:
     def get_csrf_token(self) -> str: ...
 
+class _Defaults:
+    def set_user_default(
+        self,
+        key: str,
+        value: Any,
+        user: str | None = ...,
+        parenttype: str | None = ...,
+    ) -> None: ...
+    def get_user_default(self, key: str, user: str | None = ...) -> Any: ...
+
 class DuplicateEntryError(Exception): ...
 class UniqueValidationError(Exception): ...
 class Redirect(Exception): ...
@@ -45,6 +55,7 @@ session: _Session
 local: _Local
 db: _DB
 sessions: _Sessions
+defaults: _Defaults
 request: Any
 
 def whitelist(*args: Any, **kwargs: Any) -> Callable[[_F], _F]: ...

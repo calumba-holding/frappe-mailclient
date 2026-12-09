@@ -23,7 +23,7 @@ const store = useMailStore();
     </div>
 
     <div
-      v-if="store.todos.length === 0"
+      v-if="store.visibleTodos.length === 0"
       class="flex flex-1 items-center justify-center px-6 text-center text-[#5c5c57]"
     >
       No collaborative ToDos assigned yet. Press <kbd class="mc-key">t</kbd> on a thread to assign one.
@@ -31,7 +31,7 @@ const store = useMailStore();
 
     <div v-else class="flex-1 divide-y divide-[#efefe9] overflow-y-auto">
       <div
-        v-for="todo in store.todos"
+        v-for="todo in store.visibleTodos"
         :key="todo.name"
         class="flex items-start gap-2.5 px-4 py-3 hover:bg-[#fafaf8]"
         :data-testid="`todo-item-${todo.name}`"

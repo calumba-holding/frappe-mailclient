@@ -19,6 +19,21 @@ CONTRACT_SCHEMA: dict[str, Any] = {
             "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
         },
         {
+            "name": "set_account_enabled",
+            "method": "POST",
+            "tier": "reversible_local",
+            "description": "Enable or disable a permitted Email Account for Frappe Mail without modifying the global Frappe Email Account.",
+            "input_schema": {
+                "type": "object",
+                "required": ["email_account", "enabled"],
+                "properties": {
+                    "email_account": {"type": "string"},
+                    "enabled": {"type": "boolean"},
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "list_conversations",
             "method": "GET",
             "tier": "read_only",

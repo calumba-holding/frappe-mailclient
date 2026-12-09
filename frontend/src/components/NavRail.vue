@@ -43,6 +43,7 @@ function unreadCountForAccount(accountName: string | null): number {
     (c) =>
       c.folder_state === "inbox" &&
       !c.seen &&
+      store.isAccountEnabled(c.email_account) &&
       (accountName === null || c.email_account === accountName),
   ).length;
 }
@@ -134,7 +135,18 @@ function unreadCountForAccount(accountName: string | null): number {
       </div>
 
       <div class="mt-5 border-t border-[#e5e5e0] pt-3">
-        <div class="px-2.5 pb-1.5 text-[11px] font-medium text-[#5c5c57]">Accounts</div>
+        <div class="flex items-center justify-between px-2.5 pb-1.5">
+          <span class="text-[11px] font-medium text-[#5c5c57]">Accounts</span>
+          <button
+            v-if="store.disabledAccounts.length > 0"
+            type="button"
+            class="text-[11px] text-[#7a7a74] hover:text-[#141413] hover:underline"
+            data-testid="nav-disabled-accounts-hint"
+            @click="store.showSettingsDialog = true"
+          >
+            {{ store.disabledAccounts.length }} disabled
+          </button>
+        </div>
         <button
           type="button"
           class="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-[12.5px]"
@@ -153,7 +165,7 @@ function unreadCountForAccount(accountName: string | null): number {
         </button>
 
         <button
-          v-for="acct in store.accounts"
+          v-for="acct in store.enabledAccounts"
           :key="acct.name"
           type="button"
           class="mt-0.5 flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-[12.5px]"

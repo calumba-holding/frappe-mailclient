@@ -8,7 +8,12 @@ from typing import Any, Literal
 
 import frappe
 
-from mailclient.mail._core.accounts import assert_account_access, check_op_policy, get_allowed_account_names
+from mailclient.mail._core.accounts import (
+    assert_account_access,
+    check_op_policy,
+    get_active_account_names,
+    get_allowed_account_names,
+)
 from mailclient.mail._core.errors import (
     AccountAccessDeniedError,
     HandoffLeaseError,
@@ -172,7 +177,7 @@ def list_todos(
     include_closed: bool = False,
 ) -> list[dict[str, Any]]:
     resolved_user = user or frappe.session.user
-    allowed = get_allowed_account_names(resolved_user)
+    allowed = get_allowed_account_names(resolved_user) if thread_id else get_active_account_names(resolved_user)
     if not allowed:
         return []
 

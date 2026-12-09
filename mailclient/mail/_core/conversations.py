@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 import frappe
 
-from mailclient.mail._core.accounts import assert_account_access, get_allowed_account_names
+from mailclient.mail._core.accounts import assert_account_access, get_active_account_names
 from mailclient.mail._core.errors import NotFoundError
 from mailclient.mail._core.events import next_op_id, record_event
 from mailclient.mail._core.sanitize import (
@@ -459,15 +459,15 @@ def list_conversations(
     offset: int = 0,
 ) -> dict[str, Any]:
     resolved_user = user or frappe.session.user
-    allowed_accounts = get_allowed_account_names(resolved_user)
-    if not allowed_accounts:
-        return {"conversations": [], "total": 0, "latest_seq": 0}
-
     if email_account:
         assert_account_access(email_account, user=resolved_user)
         target_accounts = [email_account]
     else:
-        target_accounts = allowed_accounts
+        target_accounts = get_active_account_names(resolved_user)
+        if not target_accounts:
+            max_row = frappe.db.sql("SELECT COALESCE(MAX(seq_id), 0) FROM `tabMail Event Log`")
+            latest_seq = int(max_row[0][0]) if max_row else 0
+            return {"conversations": [], "total": 0, "latest_seq": latest_seq}
 
     filters: dict[str, Any] = {"email_account": ["in", target_accounts]}
     if folder in ("inbox", "archived", "snoozed", "trashed"):

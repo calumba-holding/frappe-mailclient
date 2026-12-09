@@ -48,7 +48,7 @@ function previewDraftBody(args: Record<string, unknown>): string {
     </div>
 
     <div
-      v-if="store.proposals.length === 0"
+      v-if="store.visibleProposals.length === 0"
       class="flex flex-1 items-center justify-center px-6 text-center text-[#5c5c57]"
       data-testid="empty-proposals"
     >
@@ -65,7 +65,7 @@ function previewDraftBody(args: Record<string, unknown>): string {
       "
     >
       <article
-        v-for="proposal in store.proposals"
+        v-for="proposal in store.visibleProposals"
         :key="proposal.name"
         class="hover:bg-[#fafaf8]"
         :class="
