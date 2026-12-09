@@ -60,5 +60,5 @@ Optional Tauri in-app updater secrets (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNI
 
 ```bash
 shasum -a 256 -c SHA256SUMS.txt
-gh attestation verify Frappe-Mail_0.2.0_macos-universal.dmg --repo pasogott/frappe-mailclient
+gh attestation verify Frappe-Mail_0.2.0_macos-universal.dmg --repo calumba-holding/frappe-mailclient
 ```

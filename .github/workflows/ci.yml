@@ -149,7 +149,7 @@ jobs:
     if: >-
       github.event_name == 'push'
       && github.ref == 'refs/heads/main'
-      && github.repository == 'pasogott/frappe-mailclient'
+      && github.repository == 'calumba-holding/frappe-mailclient'
       && needs.guards-and-static.outputs.should_deploy == 'true'
     permissions: {}
     uses: ./.github/workflows/deploy.yml

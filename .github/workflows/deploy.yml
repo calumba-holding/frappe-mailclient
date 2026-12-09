@@ -15,7 +15,7 @@ jobs:
   deploy:
     name: Deploy to erp.cyberheld.at
     if: >-
-      github.repository == 'pasogott/frappe-mailclient'
+      github.repository == 'calumba-holding/frappe-mailclient'
       && github.ref == 'refs/heads/main'
       && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
