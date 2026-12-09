@@ -116,21 +116,18 @@ jobs:
           pnpm build
 
   build-macos:
-    name: Build macOS (${{ matrix.arch }})
+    name: Build macOS Universal (arm64 + x64)
     needs: verify
     if: needs.verify.outputs.skip_duplicate != 'true'
     runs-on: macos-15
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-            run_tests: true
-          - arch: x64
-            target: x86_64-apple-darwin
-            run_tests: false
+    timeout-minutes: 60
+    environment: production
+    outputs:
+      signed: ${{ steps.signing-check.outputs.signed }}
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      APP_BUNDLE: clients/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/Frappe Mail.app
+      DMG: clients/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/Frappe Mail_${{ needs.verify.outputs.version }}_universal.dmg
     steps:
       - uses: actions/checkout@v4
         with:
@@ -144,73 +141,172 @@ jobs:
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: clients/desktop/src-tauri -> target
-          key: ${{ matrix.target }}
+          key: universal-apple-darwin
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
       - name: Verify MCP CLI and Rust unit tests
-        if: matrix.run_tests
         env:
           RUSTFLAGS: -D warnings
           FRAPPE_MAIL_FILE_SESSION: "1"
         run: |
           node --check clients/desktop/bin/frappe-mail-mcp.mjs
           cargo test --manifest-path clients/desktop/src-tauri/Cargo.toml --locked
-      - name: Build Frappe Mail.app and .dmg (${{ matrix.arch }})
-        working-directory: clients/desktop
+
+      - name: Validate Apple signing & notarization secrets
+        id: signing-check
         env:
-          MACOSX_DEPLOYMENT_TARGET: "12.0"
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
         run: |
-          if [[ -z "${APPLE_CERTIFICATE:-}" ]]; then
-            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY
+          present=0
+          missing=""
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_ISSUER APPLE_API_KEY APPLE_API_PRIVATE_KEY; do
+            if [[ -n "$(printenv "$name")" ]]; then
+              present=$((present + 1))
+            else
+              missing="$missing $name"
+            fi
+          done
+
+          if [[ "$present" -eq 0 ]]; then
+            echo "::warning::Apple signing secrets are not configured; building unsigned universal macOS bundle."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-          if [[ -z "${APPLE_ID:-}" ]]; then
-            unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+
+          if [[ -n "$missing" ]]; then
+            echo "::error::Incomplete Apple signing configuration. Missing:$missing"
+            exit 1
           fi
-          if [[ -z "${APPLE_API_KEY:-}" ]]; then
-            unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_ID
+
+          case "$APPLE_SIGNING_IDENTITY" in
+            "Developer ID Application:"*) ;;
+            *)
+              echo "::error::APPLE_SIGNING_IDENTITY must start with 'Developer ID Application:'."
+              exit 1
+              ;;
+          esac
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Import Developer ID certificate and App Store Connect API key
+        if: steps.signing-check.outputs.signed == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          kc="$RUNNER_TEMP/build.keychain-db"
+          kc_pass="${KEYCHAIN_PASSWORD:-$(openssl rand -hex 24)}"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kc_pass" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kc_pass" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -f pkcs12
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" "$kc" > /dev/null
+          security list-keychains -d user -s "$kc" "$HOME/Library/Keychains/login.keychain-db"
+          if ! security find-identity -v -p codesigning "$kc" | grep -F "\"$APPLE_SIGNING_IDENTITY\""; then
+            echo "::error::Identity \"$APPLE_SIGNING_IDENTITY\" was not found inside APPLE_CERTIFICATE."
+            exit 1
           fi
-          pnpm dlx @tauri-apps/cli@2.13.0 build --target "${{ matrix.target }}" --bundles dmg,app -- --locked
+          key="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+          printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$key"
+          chmod 600 "$key"
+          echo "APPLE_API_KEY_PATH=$key" >> "$GITHUB_ENV"
+
+      - name: Build universal Frappe Mail.app and .dmg
+        working-directory: clients/desktop
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+          SIGNED: ${{ steps.signing-check.outputs.signed }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [[ "$SIGNED" != "true" ]]; then
+            unset APPLE_SIGNING_IDENTITY APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH
+          fi
+          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+          fi
+          pnpm dlx @tauri-apps/cli@2.13.0 build --target universal-apple-darwin --bundles app,dmg -- --locked
+
+      # Tauri signs the DMG but notarizes and staples only the .app inside it.
+      - name: Notarize and staple the DMG
+        if: steps.signing-check.outputs.signed == 'true'
+        env:
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+        run: |
+          xcrun notarytool submit "$DMG" \
+            --key "$APPLE_API_KEY_PATH" \
+            --key-id "$APPLE_API_KEY" \
+            --issuer "$APPLE_API_ISSUER" \
+            --wait
+          xcrun stapler staple "$DMG"
+
+      - name: Verify bundle identifier, universal architectures, Gatekeeper, and notarization tickets
+        env:
+          SIGNED: ${{ steps.signing-check.outputs.signed }}
+        run: |
+          actual=$(plutil -extract CFBundleIdentifier raw "$APP_BUNDLE/Contents/Info.plist")
+          if [[ "$actual" != "at.cyberheld.frappe-mailclient" ]]; then
+            echo "::error::Unexpected CFBundleIdentifier '$actual'."
+            exit 1
+          fi
+          executable=$(plutil -extract CFBundleExecutable raw "$APP_BUNDLE/Contents/Info.plist")
+          archs=$(lipo -archs "$APP_BUNDLE/Contents/MacOS/$executable")
+          if [[ "$archs" != "x86_64 arm64" ]]; then
+            echo "::error::Expected universal architectures 'x86_64 arm64', got '$archs'."
+            exit 1
+          fi
+          if [[ "$SIGNED" == "true" ]]; then
+            codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+            spctl -a -vv "$APP_BUNDLE"
+            xcrun stapler validate "$APP_BUNDLE"
+            spctl -a -vv -t open --context context:primary-signature "$DMG"
+            xcrun stapler validate "$DMG"
+          fi
+
       - name: Stage normalized release artifacts
         env:
-          VERSION: ${{ needs.verify.outputs.version }}
-          ARCH: ${{ matrix.arch }}
-          TARGET: ${{ matrix.target }}
+          SIGNED: ${{ steps.signing-check.outputs.signed }}
         run: |
           mkdir -p dist-release
-          BUNDLE_DIR="clients/desktop/src-tauri/target/${TARGET}/release/bundle"
-
-          DMG_PATH=$(find "${BUNDLE_DIR}/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)
-          if [[ -z "$DMG_PATH" ]]; then
-            echo "::error::Missing .dmg bundle in ${BUNDLE_DIR}/dmg"
-            exit 1
+          suffix=""
+          if [[ "$SIGNED" != "true" ]]; then
+            suffix="-unsigned"
           fi
-          cp "$DMG_PATH" "dist-release/Frappe-Mail_${VERSION}_macos-${ARCH}.dmg"
-
-          APP_DIR="${BUNDLE_DIR}/macos/Frappe Mail.app"
-          if [[ ! -d "$APP_DIR" ]]; then
-            echo "::error::Missing Frappe Mail.app in ${BUNDLE_DIR}/macos"
-            exit 1
-          fi
-          tar -C "${BUNDLE_DIR}/macos" -czf "dist-release/Frappe-Mail_${VERSION}_macos-${ARCH}.app.tar.gz" "Frappe Mail.app"
+          cp "$DMG" "dist-release/Frappe-Mail_${VERSION}_macos-universal${suffix}.dmg"
+          tar -C "$(dirname "$APP_BUNDLE")" -czf \
+            "dist-release/Frappe-Mail_${VERSION}_macos-universal${suffix}.app.tar.gz" \
+            "$(basename "$APP_BUNDLE")"
           ls -lh dist-release/
+
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-${{ matrix.arch }}
+          name: macos-universal
           path: dist-release/*
           if-no-files-found: error
+
+      - name: Remove temporary keychain and API key
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP/cert.p12"
 
   publish-release:
     name: Attest & publish GitHub Release
@@ -228,8 +324,8 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - uses: actions/download-artifact@v4
         with:
+          name: macos-universal
           path: release-assets
-          merge-multiple: true
       - name: Bundle standalone MCP CLI and compute SHA256SUMS.txt
         env:
           VERSION: ${{ needs.verify.outputs.version }}
@@ -247,6 +343,7 @@ jobs:
           TAG: ${{ needs.verify.outputs.tag }}
           VERSION: ${{ needs.verify.outputs.version }}
           PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          SIGNED: ${{ needs.build-macos.outputs.signed }}
           REPO: ${{ github.repository }}
         run: |
           NOTES=$(uv run python scripts/release.py notes "$TAG" || true)
@@ -259,11 +356,18 @@ jobs:
             if [[ "$PRERELEASE" == "true" ]]; then
               ARGS+=(--prerelease)
             fi
-            if [[ -n "$NOTES" ]]; then
-              printf '%s\n\n---\n\nVerify downloads with:\n```bash\nshasum -a 256 -c SHA256SUMS.txt\n```\n' "$NOTES" > release-notes.md
-              ARGS+=(--notes-file release-notes.md)
-            else
-              ARGS+=(--generate-notes)
-            fi
+            {
+              if [[ -n "$NOTES" ]]; then
+                printf '%s\n' "$NOTES"
+              fi
+              printf '\n---\n\n'
+              if [[ "$SIGNED" == "true" ]]; then
+                printf 'Signed with Apple Developer ID and notarized for macOS (Apple Silicon & Intel Universal).\n\n'
+              else
+                printf '> **Note:** This build is unsigned. After moving `Frappe Mail.app` to `/Applications`, clear the browser quarantine attribute once with:\n> `xattr -dr com.apple.quarantine "/Applications/Frappe Mail.app"`\n\n'
+              fi
+              printf 'Verify downloads with:\n```bash\nshasum -a 256 -c SHA256SUMS.txt\n```\n'
+            } > release-notes.md
+            ARGS+=(--notes-file release-notes.md)
             gh "${ARGS[@]}"
           fi

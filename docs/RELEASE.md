@@ -37,27 +37,28 @@
 Pushing a `v*.*.*` tag (or publishing a GitHub Release directly in the GitHub UI, or triggering **Actions → Release → Run workflow**) runs `.github/workflows/release.yml`:
 
 1. **`verify` (`ubuntu-latest`):** Validates SemVer tag == manifest version, runs all ADR guards, contract check, 7 TLA+ specs + drift lock, `ruff`, `mypy`, `pytest`, mutation proof, `vue-tsc`, `oxlint`, `knip`, `vitest`, and `pnpm build`.
-2. **`build-macos` (`macos-15` matrix):** Builds signed/unsigned release `.dmg` + `.app.tar.gz` bundles for both **Apple Silicon (`arm64`)** and **Intel (`x64`)** Macs with `MACOSX_DEPLOYMENT_TARGET=12.0` and runs all Rust tests.
+2. **`build-macos` (`macos-15`, `environment: production`):** Builds a **Universal macOS binary (`x86_64 arm64`)** `.app` and `.dmg` (`MACOSX_DEPLOYMENT_TARGET=12.0`, `--locked`), runs all Rust tests, imports the Apple Developer ID certificate into a temporary keychain, signs and notarizes BOTH `.app` and `.dmg` via `xcrun notarytool` + `xcrun stapler`, and runs a strict verification gate (`lipo -archs`, `codesign --verify --deep --strict`, `spctl -a -vv`, `xcrun stapler validate`).
 3. **`publish-release` (`ubuntu-latest`):** Bundles `frappe-mail-mcp-<version>.mjs`, computes `SHA256SUMS.txt`, creates GitHub **SLSA Build Provenance Attestations** (`actions/attest-build-provenance`), and creates/updates the GitHub Release (automatically marking `-rc`/`-beta` tags as Pre-release).
 
-## Enabling Apple Developer ID Signing & Notarization (Zero Workflow Changes)
+## Enabling Apple Developer ID Signing & Notarization (Same Secrets as `cyberheld-ops-portal`)
 
-Out of the box, releases build cleanly with ad-hoc signing. To enable full macOS Gatekeeper signing & Apple notarization, add these Repository Secrets in GitHub (`Settings → Secrets and variables → Actions`):
+Out of the box, releases fall back to an explicitly tagged `-unsigned` universal bundle if no Apple secrets exist. To enable full macOS Gatekeeper signing & Apple notarization (matching `calumba-holding/cyberheld-ops-portal`), add these secrets in GitHub under **Settings → Secrets and variables → Actions** (Repo Secrets or `production` Environment Secrets):
 
 | Secret | Description |
 |---|---|
 | `APPLE_CERTIFICATE` | Base64-encoded `.p12` Developer ID Application certificate (`base64 -i cert.p12 \| pbcopy`) |
 | `APPLE_CERTIFICATE_PASSWORD` | Password used when exporting the `.p12` certificate |
-| `APPLE_SIGNING_IDENTITY` | Signing identity string, e.g. `Developer ID Application: Your Company (TEAMID)` |
-| `APPLE_ID` | Apple ID email for notarization (or use App Store Connect API key below) |
-| `APPLE_PASSWORD` | App-specific password for notarization |
-| `APPLE_TEAM_ID` | 10-character Apple Developer Team ID |
+| `APPLE_SIGNING_IDENTITY` | Signing identity string starting with `Developer ID Application: ...` |
+| `APPLE_API_ISSUER` | App Store Connect API Issuer UUID |
+| `APPLE_API_KEY` | App Store Connect API Key ID (e.g. `ABC123DEFG`) |
+| `APPLE_API_PRIVATE_KEY` | Raw contents of `AuthKey_<KEY>.p8` |
+| `KEYCHAIN_PASSWORD` *(optional)* | Temporary CI keychain password (auto-generated per run if omitted) |
 
-Alternatively, App Store Connect API key secrets (`APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_ID`) are also wired directly into `build-macos`.
+Optional Tauri in-app updater secrets (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) are also wired automatically when present in the `production` environment.
 
 ## Verifying Downloaded Release Artifacts
 
 ```bash
 shasum -a 256 -c SHA256SUMS.txt
-gh attestation verify Frappe-Mail_0.2.0_macos-arm64.dmg --repo pasogott/frappe-mailclient
+gh attestation verify Frappe-Mail_0.2.0_macos-universal.dmg --repo pasogott/frappe-mailclient
 ```
