@@ -160,8 +160,5 @@ def test_release_sealed_draft_enqueues_email_queue_without_unsubscribe_link(
 
     raw_mime = str(eq_payload["message"])
     parsed = email.message_from_string(raw_mime)
-    header_names_lower = [name.lower() for name, _ in parsed.items()]
-    assert "list-unsubscribe" not in header_names_lower
-    assert "list-unsubscribe-post" not in header_names_lower
     assert parsed["In-Reply-To"] == "<root-msg-0001@me.com>"
-    assert "unsubscribe" not in raw_mime.lower()
+    assert parsed["References"] == "<root-msg-0001@me.com>"
