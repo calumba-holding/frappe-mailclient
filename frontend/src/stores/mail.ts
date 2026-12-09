@@ -312,6 +312,7 @@ export const useMailStore = defineStore("mail", () => {
   const offlineFtsHitSet = ref<ReadonlySet<string> | null>(null);
   let lastBootForSnapshot: BootPayload | null = boot.user !== "Guest" ? boot : null;
   let pendingOfflineDraftOpId: string | null = null;
+  let refreshingBootPromise: Promise<void> | null = null;
 
   const currentUser = ref<string>(boot.user);
   const currentUserFullName = ref<string>(boot.user_full_name);
@@ -424,6 +425,38 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
+  async function refreshLiveBootIfNeeded(): Promise<void> {
+    if (!isDesktop.value || !isAuthenticated.value || getBootPayload().csrf_token) {
+      return;
+    }
+    if (refreshingBootPromise) {
+      await refreshingBootPromise;
+      return;
+    }
+    const reqServer = serverUrl.value;
+    const reqUser = currentUser.value;
+    refreshingBootPromise = (async () => {
+      try {
+        const freshBoot = await fetchBootContext();
+        if (serverUrl.value !== reqServer || currentUser.value !== reqUser) {
+          return;
+        }
+        if (freshBoot.user && freshBoot.user !== "Guest" && freshBoot.user === reqUser) {
+          applyBootPayload(freshBoot, true);
+        } else {
+          handleSessionExpired();
+        }
+      } catch (err) {
+        if (err instanceof MailApiError && err.code === "UNAUTHENTICATED") {
+          handleSessionExpired();
+        }
+      } finally {
+        refreshingBootPromise = null;
+      }
+    })();
+    await refreshingBootPromise;
+  }
+
   function applySyncStatus(evt: SyncStatusEvent): void {
     isOffline.value = evt.is_offline;
     syncingOutbox.value = evt.syncing;
@@ -432,26 +465,28 @@ export const useMailStore = defineStore("mail", () => {
     if (evt.latest_seq > latestSeq.value) {
       latestSeq.value = evt.latest_seq;
     }
+    if (!evt.is_offline && isAuthenticated.value && !getBootPayload().csrf_token) {
+      void refreshLiveBootIfNeeded();
+    }
   }
 
   async function reloadFromSqlite(): Promise<void> {
     const sqlite = platform.offlineStore;
-    if (!sqlite || !serverUrl.value || !currentUser.value || currentUser.value === "Guest") {
+    const reqServer = serverUrl.value;
+    const reqUser = currentUser.value;
+    if (!sqlite || !reqServer || !reqUser || reqUser === "Guest") {
       return;
     }
-    const snap = await sqlite.loadSnapshot(serverUrl.value, currentUser.value);
-    if (!snap) return;
+    const snap = await sqlite.loadSnapshot(reqServer, reqUser);
+    if (!snap || serverUrl.value !== reqServer || currentUser.value !== reqUser) return;
     applyOfflineSnapshot(snap);
     if (selectedThreadId.value) {
-      const freshDetail = await sqlite.getDetail(
-        serverUrl.value,
-        currentUser.value,
-        selectedThreadId.value,
-      );
-      if (freshDetail) {
+      const targetTid = selectedThreadId.value;
+      const freshDetail = await sqlite.getDetail(reqServer, reqUser, targetTid);
+      if (freshDetail && serverUrl.value === reqServer && currentUser.value === reqUser) {
         detailCache.value = {
           ...detailCache.value,
-          [selectedThreadId.value]: freshDetail as unknown as ConversationDetail,
+          [targetTid]: freshDetail as unknown as ConversationDetail,
         };
       }
     }
@@ -516,6 +551,7 @@ export const useMailStore = defineStore("mail", () => {
       if (res.synced > 0) {
         isOffline.value = false;
         pendingOfflineDraftOpId = null;
+        await refreshLiveBootIfNeeded();
         await reloadFromSqlite();
         showToast({
           message:
@@ -1256,13 +1292,14 @@ export const useMailStore = defineStore("mail", () => {
       activeVerbs.value = [];
     }
     selectedThreadId.value = threadId;
+    const reqServer = serverUrl.value;
+    const reqUser = currentUser.value;
     let cached = detailCache.value[threadId];
-    if (!cached && platform.offlineStore && serverUrl.value && currentUser.value !== "Guest") {
-      const sqliteDetail = await platform.offlineStore.getDetail(
-        serverUrl.value,
-        currentUser.value,
-        threadId,
-      );
+    if (!cached && platform.offlineStore && reqServer && reqUser !== "Guest") {
+      const sqliteDetail = await platform.offlineStore.getDetail(reqServer, reqUser, threadId);
+      if (serverUrl.value !== reqServer || currentUser.value !== reqUser) {
+        return;
+      }
       if (sqliteDetail) {
         cached = sqliteDetail as unknown as ConversationDetail;
         detailCache.value = { ...detailCache.value, [threadId]: cached };
@@ -1277,8 +1314,6 @@ export const useMailStore = defineStore("mail", () => {
       void toggleFlag(threadId, "mark_read", via);
     }
 
-    const reqServer = serverUrl.value;
-    const reqUser = currentUser.value;
     try {
       const detail = await callMailApi<ConversationDetail>(
         "get_conversation",

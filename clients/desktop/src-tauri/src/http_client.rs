@@ -56,6 +56,8 @@ pub struct DesktopHttpResponse {
     pub ok: bool,
     pub body_text: String,
     pub headers: HashMap<String, String>,
+    #[serde(skip)]
+    pub used_dedicated_agent_auth: bool,
 }
 
 fn now_epoch_secs() -> u64 {
@@ -397,12 +399,17 @@ impl CookieStore for PersistentCookieStore {
     }
 }
 
+#[derive(Clone)]
+struct OriginPinState {
+    origin: String,
+    agent_auth: Option<String>,
+}
+
 pub struct FrappeHttpClient {
     session_client: reqwest::Client,
     agent_api_client: reqwest::Client,
     cookie_store: Arc<PersistentCookieStore>,
-    allowed_origin: RwLock<Option<String>>,
-    agent_auth_for_origin: RwLock<Option<String>>,
+    origin_state: RwLock<Option<OriginPinState>>,
 }
 
 impl FrappeHttpClient {
@@ -425,20 +432,20 @@ impl FrappeHttpClient {
             .build()
             .map_err(|e| format!("Failed to construct agent HTTP client: {e}"))?;
 
-        let origin = initial_server_url
+        let initial_state = initial_server_url
             .and_then(|raw| normalize_server_url(&raw).ok())
             .and_then(|norm| Url::parse(&norm).ok())
-            .and_then(|u| url_origin(&u).ok());
-        let agent_auth = origin
-            .as_deref()
-            .and_then(load_agent_api_auth_for_origin);
+            .and_then(|u| url_origin(&u).ok())
+            .map(|origin| {
+                let agent_auth = load_agent_api_auth_for_origin(&origin);
+                OriginPinState { origin, agent_auth }
+            });
 
         Ok(Self {
             session_client,
             agent_api_client,
             cookie_store,
-            allowed_origin: RwLock::new(origin),
-            agent_auth_for_origin: RwLock::new(agent_auth),
+            origin_state: RwLock::new(initial_state),
         })
     }
 
@@ -447,44 +454,39 @@ impl FrappeHttpClient {
         let parsed = Url::parse(&normalized).map_err(|e| format!("Invalid server URL: {e}"))?;
         let origin = url_origin(&parsed)?;
         let agent_auth = load_agent_api_auth_for_origin(&origin);
-        if let Ok(mut guard) = self.allowed_origin.write() {
-            *guard = Some(origin.clone());
-        }
-        if let Ok(mut guard) = self.agent_auth_for_origin.write() {
-            *guard = agent_auth;
+        if let Ok(mut guard) = self.origin_state.write() {
+            *guard = Some(OriginPinState {
+                origin: origin.clone(),
+                agent_auth,
+            });
         }
         Ok(origin)
-    }
-
-    pub fn has_dedicated_agent_auth(&self) -> bool {
-        self.agent_auth_for_origin
-            .read()
-            .ok()
-            .map(|g| g.is_some())
-            .unwrap_or(false)
     }
 
     pub fn clear_cookies(&self, origin: Option<&str>) {
         self.cookie_store.clear_origin(origin);
     }
 
-    fn assert_allowed_origin(&self, parsed_url: &Url) -> Result<(), String> {
+    /// Atomically verifies `parsed_url` against the pinned origin and returns that exact origin's
+    /// optional dedicated agent credential under one lock acquisition (prevents cross-origin races).
+    fn assert_allowed_origin(&self, parsed_url: &Url) -> Result<Option<String>, String> {
         if parsed_url.scheme() != "http" && parsed_url.scheme() != "https" {
             return Err("Only http:// and https:// requests are permitted.".to_string());
         }
         let req_origin = url_origin(parsed_url)?;
-        let allowed = self
-            .allowed_origin
+        let snapshot = self
+            .origin_state
             .read()
             .ok()
             .and_then(|g| g.clone())
             .ok_or_else(|| "No Frappe server origin is configured.".to_string())?;
-        if !req_origin.eq_ignore_ascii_case(&allowed) {
+        if !req_origin.eq_ignore_ascii_case(&snapshot.origin) {
             return Err(format!(
-                "Blocked cross-origin HTTP request to '{req_origin}' (pinned to '{allowed}')."
+                "Blocked cross-origin HTTP request to '{req_origin}' (pinned to '{}').",
+                snapshot.origin
             ));
         }
-        Ok(())
+        Ok(snapshot.agent_auth)
     }
 
     pub async fn send_human_ui(&self, req: DesktopHttpRequest) -> Result<DesktopHttpResponse, String> {
@@ -536,7 +538,7 @@ impl FrappeHttpClient {
         );
         let mut parsed_url =
             Url::parse(&base).map_err(|e| format!("Invalid Frappe API URL: {e}"))?;
-        self.assert_allowed_origin(&parsed_url)?;
+        let pinned_agent_auth = self.assert_allowed_origin(&parsed_url)?;
 
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -545,13 +547,11 @@ impl FrappeHttpClient {
         );
 
         let use_dedicated_agent_auth = if enforce_agent_guard {
-            self.agent_auth_for_origin
-                .read()
-                .ok()
-                .and_then(|g| g.clone())
+            pinned_agent_auth
         } else {
             None
         };
+        let used_dedicated = use_dedicated_agent_auth.is_some();
 
         let (client, body) = if let Some(auth_val) = use_dedicated_agent_auth {
             if let Ok(hv) = HeaderValue::from_str(&auth_val) {
@@ -573,8 +573,11 @@ impl FrappeHttpClient {
 
         let req_method = reqwest::Method::from_bytes(method.trim().to_ascii_uppercase().as_bytes())
             .map_err(|e| format!("Unsupported HTTP method '{method}': {e}"))?;
-        self.execute_request(client, req_method, parsed_url, headers, body)
-            .await
+        let mut resp = self
+            .execute_request(client, req_method, parsed_url, headers, body)
+            .await?;
+        resp.used_dedicated_agent_auth = used_dedicated;
+        Ok(resp)
     }
 
     fn prepare_method_and_body(
@@ -652,6 +655,7 @@ impl FrappeHttpClient {
             ok,
             body_text,
             headers: resp_headers,
+            used_dedicated_agent_auth: false,
         })
     }
 }

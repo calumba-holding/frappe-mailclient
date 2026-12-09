@@ -83,9 +83,9 @@ impl SyncEngine {
     }
 
     /// Revalidates the live Frappe session cookie against `prof.user` and refreshes `csrf_token`.
-    /// Returns `Ok(Some(csrf))` when confirmed, `Ok(None)` when unauthenticated or mismatched user,
-    /// or `Err(net_err)` when the server is unreachable.
-    async fn refresh_profile_csrf(&self, prof: &ActiveProfile) -> Result<Option<String>, String> {
+    /// Returns `Ok(Some(csrf))` when confirmed, `Ok(None)` ONLY on confirmed auth/user mismatch
+    /// (401/403 or Guest/wrong user), or `Err(...)` on transient 5xx/429/408/captive-portal/network errors.
+    pub async fn refresh_profile_csrf(&self, prof: &ActiveProfile) -> Result<Option<String>, String> {
         let resp = self
             .http
             .call_mail_op(
@@ -99,14 +99,16 @@ impl SyncEngine {
             )
             .await?;
 
-        if resp.status == 401 || resp.status == 403 || !resp.ok {
+        if resp.status == 401 || resp.status == 403 {
             return Ok(None);
         }
-        let Ok(parsed) = serde_json::from_str::<Value>(&resp.body_text) else {
-            return Ok(None);
-        };
+        if !resp.ok {
+            return Err(format!("Transient boot context HTTP {}", resp.status));
+        }
+        let parsed: Value = serde_json::from_str(&resp.body_text)
+            .map_err(|e| format!("Non-JSON boot context response (proxy/captive portal): {e}"))?;
         let Some(data) = parsed.get("message").and_then(|m| m.get("data")) else {
-            return Ok(None);
+            return Err("Unexpected boot context envelope.".to_string());
         };
         let remote_user = data.get("user").and_then(Value::as_str).unwrap_or("Guest");
         let remote_csrf = data
@@ -117,9 +119,11 @@ impl SyncEngine {
         if remote_user.is_empty()
             || remote_user.eq_ignore_ascii_case("Guest")
             || !remote_user.eq_ignore_ascii_case(&prof.user)
-            || remote_csrf.is_empty()
         {
             return Ok(None);
+        }
+        if remote_csrf.is_empty() {
+            return Err("Boot context omitted csrf_token.".to_string());
         }
         if let Ok(mut guard) = self.profile.write() {
             if let Some(active) = guard.as_mut() {
@@ -315,6 +319,9 @@ impl SyncEngine {
                 if maybe_csrf_or_auth {
                     match self.refresh_profile_csrf(&prof).await {
                         Ok(Some(fresh_csrf)) => {
+                            if !self.is_epoch_current(prof.epoch) {
+                                break;
+                            }
                             active_csrf = fresh_csrf;
                             res = self
                                 .http
@@ -371,8 +378,9 @@ impl SyncEngine {
                     if http_resp.ok && inner_ok {
                         let db = self.db.clone();
                         let op_id = item.op_id.clone();
+                        let sent_params = item.params.clone();
                         let _ = tauri::async_runtime::spawn_blocking(move || {
-                            db.remove_outbox_op(&op_id)
+                            db.remove_outbox_op_if_params_match(&op_id, &sent_params)
                         })
                         .await;
                         synced += 1;
@@ -596,6 +604,17 @@ impl SyncEngine {
                         } else {
                             all_updates_ok = false;
                         }
+                    }
+                    Ok(detail_resp) if detail_resp.status == 404 || detail_resp.status == 403 => {
+                        // Thread deleted or access revoked: purge locally and let cursor advance.
+                        let db = self.db.clone();
+                        let s = prof.server_url.clone();
+                        let u = prof.user.clone();
+                        let t = tid.clone();
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            db.delete_thread(&s, &u, &t)
+                        })
+                        .await;
                     }
                     _ => {
                         all_updates_ok = false;

@@ -818,9 +818,24 @@ async fn execute_agent_api_mutation<R: Runtime>(
     mut params: Value,
     allow_offline_queue: bool,
 ) -> Result<Value, String> {
-    let Some(prof) = state.sync.current_profile() else {
+    let Some(mut prof) = state.sync.current_profile() else {
         return Err("Frappe Mail desktop is not signed in.".to_string());
     };
+    // After a cold offline start (where SQLite scrubbed csrf_token), refresh CSRF before session-backed POSTs.
+    if prof.csrf_token.is_empty() {
+        match state.sync.refresh_profile_csrf(&prof).await {
+            Ok(Some(fresh_csrf)) => {
+                prof.csrf_token = fresh_csrf;
+            }
+            Ok(None) => {
+                let _ = app.emit("mailclient://session-expired", json!({}));
+                return Err("Frappe session expired; please sign in again.".to_string());
+            }
+            Err(_) => {
+                // Server unreachable — continue into call_mail_op so offline outbox queueing triggers cleanly.
+            }
+        }
+    }
     let op_id = make_op_id();
     if matches!(op_name, "triage" | "undo_triage" | "toggle_flag") {
         if let Some(obj) = params.as_object_mut() {
@@ -1031,7 +1046,7 @@ async fn dispatch_tool_call<R: Runtime>(
                         return Err(format!("Conversation '{thread_id}' not found."));
                     };
                     // Never store a dedicated Agent User's fetched thread inside the human user's SQLite scope.
-                    if !state.http.has_dedicated_agent_auth() {
+                    if !resp.used_dedicated_agent_auth {
                         let db = state.db.clone();
                         let s = prof.server_url.clone();
                         let u = prof.user.clone();

@@ -652,6 +652,34 @@ impl OfflineDb {
         Ok(())
     }
 
+    pub fn delete_thread(
+        &self,
+        server_url: &str,
+        user: &str,
+        thread_id: &str,
+    ) -> Result<(), String> {
+        let scope = make_scope_key(server_url, user);
+        let mut conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Failed to start delete_thread tx: {e}"))?;
+        let _ = tx.execute(
+            "DELETE FROM conversations WHERE scope_key = ?1 AND thread_id = ?2",
+            params![&scope, thread_id],
+        );
+        let _ = tx.execute(
+            "DELETE FROM conversation_details WHERE scope_key = ?1 AND thread_id = ?2",
+            params![&scope, thread_id],
+        );
+        let _ = tx.execute(
+            "DELETE FROM conversations_fts WHERE scope_key = ?1 AND thread_id = ?2",
+            params![&scope, thread_id],
+        );
+        tx.commit()
+            .map_err(|e| format!("Failed to commit delete_thread: {e}"))?;
+        Ok(())
+    }
+
     pub fn invalidate_detail(
         &self,
         server_url: &str,
@@ -817,14 +845,18 @@ impl OfflineDb {
             for (k, v) in thread_obj {
                 merged.insert(k.clone(), v.clone());
             }
-            if !merged.contains_key("last_message_at") {
-                if let Some(last_date) = detail
-                    .get("messages")
-                    .and_then(Value::as_array)
-                    .and_then(|msgs| msgs.last())
-                    .and_then(|m| m.get("communication_date"))
+            if let Some(last_date) = detail
+                .get("messages")
+                .and_then(Value::as_array)
+                .and_then(|msgs| msgs.last())
+                .and_then(|m| m.get("communication_date"))
+                .and_then(Value::as_str)
+            {
+                let prev_date = merged
+                    .get("last_message_at")
                     .and_then(Value::as_str)
-                {
+                    .unwrap_or("");
+                if prev_date.is_empty() || last_date > prev_date {
                     merged.insert(
                         "last_message_at".to_string(),
                         Value::String(last_date.to_string()),
@@ -1279,6 +1311,25 @@ impl OfflineDb {
         conn.execute("DELETE FROM outbox_ops WHERE op_id = ?1", params![op_id])
             .map_err(|e| format!("Failed to remove outbox op: {e}"))?;
         Ok(())
+    }
+
+    /// Deletes an acknowledged outbox row only if its `params_json` still matches what was sent,
+    /// so an in-flight ack for an older draft edit never deletes a newer coalesced draft update.
+    pub fn remove_outbox_op_if_params_match(
+        &self,
+        op_id: &str,
+        expected_params: &Value,
+    ) -> Result<bool, String> {
+        let expected_json = serde_json::to_string(expected_params)
+            .map_err(|e| format!("Failed to serialize expected params: {e}"))?;
+        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM outbox_ops WHERE op_id = ?1 AND params_json = ?2",
+                params![op_id, expected_json],
+            )
+            .map_err(|e| format!("Failed to conditionally remove outbox op: {e}"))?;
+        Ok(deleted > 0)
     }
 
     pub fn schedule_outbox_retry(&self, op_id: &str, error_msg: &str) -> Result<(), String> {
