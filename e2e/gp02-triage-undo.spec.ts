@@ -41,6 +41,24 @@ test("GP-02: keyboard triage, natural-language snooze, undo, and <50ms warm late
   await page.getByTestId("quick-layout-bottom").click();
   await expect(page.getByTestId("bottom-reader-pane")).toBeVisible();
 
+  // Multi-select with Shift+ArrowDown / Shift+ArrowUp from top row, then Superhuman bulk Archive (e) + bulk Undo (z)
+  await page.getByTestId("thread-row-msg-exec-confidential@board.example").click();
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Shift+ArrowDown");
+  await expect(page.getByTestId("bulk-action-bar")).toBeVisible();
+  await expect(page.getByTestId("bulk-selected-count")).toContainText("3 selected");
+  await page.screenshot({ path: "proof/ui-audit/10-multiselect-shift-arrows.png" });
+
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect(page.getByTestId("bulk-selected-count")).toContainText("2 selected");
+
+  await page.keyboard.press("e");
+  await expect(page.getByTestId("toast-notice")).toContainText("Archived 2 conversations");
+  await expect(page.getByTestId("bulk-action-bar")).toHaveCount(0);
+
+  await page.keyboard.press("z");
+  await expect(page.getByTestId("toast-notice")).toContainText("Undid triage on 2 conversations");
+
   await page.getByTestId("split-updates").click();
   await expect(page.getByTestId("thread-row-msg-updates-ci@noreply.github.example")).toBeVisible();
   await page.getByTestId("split-all").click();

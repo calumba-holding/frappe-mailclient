@@ -30,7 +30,7 @@ const commands = computed<PaletteCommand[]>(() => {
   ];
   if (tid) {
     list.push(
-      { id: "archive", label: "Archive conversation", shortcut: "e", run: () => store.runTriage(tid, "archive") },
+      { id: "archive", label: "Archive conversation(s)", shortcut: "e", run: () => store.runBulkTriage("archive") },
       {
         id: "snooze",
         label: "Snooze conversation",
@@ -51,7 +51,7 @@ const commands = computed<PaletteCommand[]>(() => {
       },
       { id: "link", label: "Link Frappe DocType to Activity Log", shortcut: "l", run: () => { store.showLinkDialog = true; } },
       { id: "todo", label: "Assign ToDo / Agent Handoff", shortcut: "t", run: () => { store.showTodoDialog = true; } },
-      { id: "trash", label: "Move conversation to Trash", shortcut: "#", run: () => store.runTriage(tid, "trash") },
+      { id: "trash", label: "Move conversation(s) to Trash", shortcut: "#", run: () => store.runBulkTriage("trash") },
     );
     for (const verb of store.activeVerbs) {
       list.push({

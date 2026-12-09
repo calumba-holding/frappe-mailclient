@@ -30,15 +30,15 @@ watch(
 );
 
 async function confirm(): Promise<void> {
-  const tid = store.selectedThreadId;
+  const hasTarget = Boolean(store.selectedThreadId) || store.selectedThreadIds.length > 0;
   const target = parsedDate.value;
-  if (!tid || !target) return;
+  if (!hasTarget || !target) return;
   const formatted = formatSqlDatetime(target);
   store.showSnoozeDialog = false;
   if (store.snoozeMode === "reply_reminder") {
-    await store.runTriage(tid, "set_reply_reminder", { reply_reminder_at: formatted });
+    await store.runBulkTriage("set_reply_reminder", { reply_reminder_at: formatted });
   } else {
-    await store.runTriage(tid, "snooze", { snooze_until: formatted });
+    await store.runBulkTriage("snooze", { snooze_until: formatted });
   }
 }
 </script>
@@ -55,7 +55,15 @@ async function confirm(): Promise<void> {
       @submit.prevent="confirm"
     >
       <h2 class="text-[14px] font-semibold text-[#141413]">
-        {{ store.snoozeMode === "reply_reminder" ? "Set Reply Reminder" : "Snooze conversation" }}
+        {{
+          store.snoozeMode === "reply_reminder"
+            ? store.selectedThreadIds.length > 1
+              ? `Set Reply Reminder (${store.selectedThreadIds.length} conversations)`
+              : "Set Reply Reminder"
+            : store.selectedThreadIds.length > 1
+              ? `Snooze ${store.selectedThreadIds.length} conversations`
+              : "Snooze conversation"
+        }}
       </h2>
       <p class="mt-1 text-[12px] text-[#5c5c57]">
         Type a natural time such as "tomorrow 9am", "in 2 hours", or "next monday 8:30".

@@ -33,14 +33,16 @@ interface PerfSample {
   readonly ts: number;
 }
 
+interface UndoableItem {
+  readonly threadId: string;
+  readonly token: TriageUndoToken;
+}
+
 interface ToastNotice {
   readonly id: string;
   readonly message: string;
   readonly tone: "neutral" | "success" | "amber" | "error";
-  readonly undoable?: {
-    readonly threadId: string;
-    readonly token: TriageUndoToken;
-  };
+  readonly undoable?: readonly UndoableItem[];
 }
 
 interface PerfTelemetryHost {
@@ -144,6 +146,8 @@ export const useMailStore = defineStore("mail", () => {
 
   const conversations = ref<ConversationRow[]>([]);
   const selectedThreadId = ref<string | null>(null);
+  const selectedThreadIds = ref<string[]>([]);
+  const selectionAnchorThreadId = ref<string | null>(null);
   const detailCache = ref<Record<string, ConversationDetail>>({});
   const proposals = ref<ProposalItem[]>([]);
   const todos = ref<TodoItem[]>([]);
@@ -339,7 +343,7 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
-  async function selectThread(threadId: string, startMs?: number): Promise<void> {
+  async function selectThread(threadId: string, startMs?: number, markRead = true): Promise<void> {
     const t0 = startMs ?? performance.now();
     selectedThreadId.value = threadId;
     const cached = detailCache.value[threadId];
@@ -348,7 +352,7 @@ export const useMailStore = defineStore("mail", () => {
     }
 
     const row = conversations.value.find((c) => c.thread_id === threadId);
-    if (row && !row.seen) {
+    if (markRead && row && !row.seen) {
       void toggleFlag(threadId, "mark_read");
     }
 
@@ -396,8 +400,90 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
+  function isThreadMultiSelected(threadId: string): boolean {
+    return selectedThreadIds.value.includes(threadId);
+  }
+
+  function clearMultiSelection(): void {
+    selectedThreadIds.value = [];
+    selectionAnchorThreadId.value = null;
+  }
+
+  function toggleThreadMultiSelect(threadId: string): void {
+    const exists = selectedThreadIds.value.includes(threadId);
+    if (exists) {
+      selectedThreadIds.value = selectedThreadIds.value.filter((id) => id !== threadId);
+      if (selectedThreadIds.value.length === 0) {
+        selectionAnchorThreadId.value = null;
+      }
+    } else {
+      selectedThreadIds.value = [...selectedThreadIds.value, threadId];
+      if (!selectionAnchorThreadId.value) {
+        selectionAnchorThreadId.value = threadId;
+      }
+    }
+    selectedThreadId.value = threadId;
+  }
+
+  function selectRangeTo(targetThreadId: string): void {
+    const list = visibleConversations.value;
+    if (list.length === 0) return;
+    const targetIdx = list.findIndex((c) => c.thread_id === targetThreadId);
+    if (targetIdx < 0) return;
+    const anchorId = selectionAnchorThreadId.value ?? selectedThreadId.value ?? targetThreadId;
+    const anchorIdx = list.findIndex((c) => c.thread_id === anchorId);
+    const resolvedAnchorIdx = anchorIdx >= 0 ? anchorIdx : targetIdx;
+    const anchorRow = list[resolvedAnchorIdx];
+    if (anchorRow) {
+      selectionAnchorThreadId.value = anchorRow.thread_id;
+    }
+    const start = Math.min(resolvedAnchorIdx, targetIdx);
+    const end = Math.max(resolvedAnchorIdx, targetIdx);
+    selectedThreadIds.value = list.slice(start, end + 1).map((c) => c.thread_id);
+    void selectThread(targetThreadId, performance.now(), false);
+  }
+
+  function extendSelectionBy(delta: 1 | -1): void {
+    const t0 = performance.now();
+    const list = visibleConversations.value;
+    if (list.length === 0) return;
+    const currentIdx = list.findIndex((c) => c.thread_id === selectedThreadId.value);
+    const baseIdx = currentIdx < 0 ? 0 : currentIdx;
+    const baseRow = list[baseIdx];
+    if (!baseRow) return;
+
+    if (
+      !selectionAnchorThreadId.value ||
+      !list.some((c) => c.thread_id === selectionAnchorThreadId.value)
+    ) {
+      selectionAnchorThreadId.value = baseRow.thread_id;
+    }
+    const anchorIdx = list.findIndex((c) => c.thread_id === selectionAnchorThreadId.value);
+    const resolvedAnchorIdx = anchorIdx >= 0 ? anchorIdx : baseIdx;
+
+    const nextIdx =
+      selectedThreadIds.value.length === 0 && currentIdx < 0
+        ? 0
+        : Math.min(list.length - 1, Math.max(0, baseIdx + delta));
+    const nextRow = list[nextIdx];
+    if (!nextRow) return;
+
+    const start = Math.min(resolvedAnchorIdx, nextIdx);
+    const end = Math.max(resolvedAnchorIdx, nextIdx);
+    selectedThreadIds.value = list.slice(start, end + 1).map((c) => c.thread_id);
+    void selectThread(nextRow.thread_id, t0, false);
+  }
+
+  function selectAllVisible(): void {
+    const list = visibleConversations.value;
+    if (list.length === 0) return;
+    selectedThreadIds.value = list.map((c) => c.thread_id);
+    selectionAnchorThreadId.value = list[0]?.thread_id ?? null;
+  }
+
   function moveSelection(delta: number): void {
     const t0 = performance.now();
+    clearMultiSelection();
     const list = visibleConversations.value;
     if (list.length === 0) return;
     const currentIdx = list.findIndex((c) => c.thread_id === selectedThreadId.value);
@@ -411,8 +497,7 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
-  async function runTriage(
-    threadId: string,
+  async function runBulkTriage(
     action: TriageActionKind,
     options: {
       snooze_until?: string;
@@ -421,10 +506,69 @@ export const useMailStore = defineStore("mail", () => {
       via?: ActorVia;
     } = {},
   ): Promise<void> {
+    const targets =
+      selectedThreadIds.value.length > 0
+        ? [...selectedThreadIds.value]
+        : selectedThreadId.value
+          ? [selectedThreadId.value]
+          : [];
+    if (targets.length === 0) return;
+    clearMultiSelection();
+    if (targets.length === 1 && targets[0]) {
+      await runTriage(targets[0], action, options);
+      return;
+    }
+    const results = await Promise.all(
+      targets.map((id) => runTriage(id, action, { ...options, suppressToast: true })),
+    );
+    const undoItems = results.filter((item): item is UndoableItem => item !== null);
+    const label =
+      action === "archive"
+        ? `Archived ${targets.length} conversations.`
+        : action === "trash"
+          ? `Moved ${targets.length} conversations to Trash.`
+          : action === "snooze"
+            ? `Snoozed ${targets.length} conversations.`
+            : action === "set_reply_reminder"
+              ? `Set reply reminders on ${targets.length} conversations.`
+              : `Updated ${targets.length} conversations.`;
+    showToast({
+      message: label,
+      tone: "neutral",
+      ...(undoItems.length > 0 ? { undoable: undoItems } : {}),
+    });
+  }
+
+  async function runBulkFlag(action: FlagActionKind, via: ActorVia = "human_ui"): Promise<void> {
+    const targets =
+      selectedThreadIds.value.length > 0
+        ? [...selectedThreadIds.value]
+        : selectedThreadId.value
+          ? [selectedThreadId.value]
+          : [];
+    if (targets.length === 0) return;
+    await Promise.all(targets.map((id) => toggleFlag(id, action, via)));
+    if (targets.length > 1) {
+      showToast({ message: `Updated ${targets.length} conversations.`, tone: "neutral" });
+    }
+  }
+
+  async function runTriage(
+    threadId: string,
+    action: TriageActionKind,
+    options: {
+      snooze_until?: string;
+      reply_reminder_at?: string;
+      split_category?: SplitCategory;
+      via?: ActorVia;
+      suppressToast?: boolean;
+    } = {},
+  ): Promise<UndoableItem | null> {
     const t0 = performance.now();
+    const visibleIdxBefore = visibleConversations.value.findIndex((c) => c.thread_id === threadId);
     const idx = conversations.value.findIndex((c) => c.thread_id === threadId);
     const current = conversations.value[idx];
-    if (!current) return;
+    if (!current) return null;
 
     const opId = makeOpId();
     const localResult = applyTriageOp(toStateModel(current), {
@@ -438,7 +582,7 @@ export const useMailStore = defineStore("mail", () => {
 
     if (!localResult.ok) {
       showToast({ message: localResult.message, tone: "amber" });
-      return;
+      return null;
     }
 
     const updatedRow: ConversationRow = {
@@ -454,22 +598,30 @@ export const useMailStore = defineStore("mail", () => {
     conversations.value.splice(idx, 1, updatedRow);
     recordLocalLatency(`triage:${action}`, t0);
 
-    showToast({
-      message:
-        action === "archive"
-          ? "Archived conversation."
-          : action === "snooze"
-            ? "Snoozed conversation."
-            : action === "trash"
-              ? "Moved to Trash."
-              : `Updated (${action}).`,
-      tone: "neutral",
-      undoable: { threadId, token: localResult.undo },
-    });
+    const undoItem: UndoableItem = { threadId, token: localResult.undo };
+    if (!options.suppressToast) {
+      showToast({
+        message:
+          action === "archive"
+            ? "Archived conversation."
+            : action === "snooze"
+              ? "Snoozed conversation."
+              : action === "trash"
+                ? "Moved to Trash."
+                : `Updated (${action}).`,
+        tone: "neutral",
+        undoable: [undoItem],
+      });
+    }
 
-    const nextVisible = visibleConversations.value[0];
-    if (selectedThreadId.value === threadId && nextVisible && nextVisible.thread_id !== threadId) {
-      void selectThread(nextVisible.thread_id);
+    if (selectedThreadId.value === threadId) {
+      const remaining = visibleConversations.value;
+      const nextIdx =
+        visibleIdxBefore >= 0 ? Math.min(visibleIdxBefore, remaining.length - 1) : 0;
+      const nextVisible = remaining[nextIdx];
+      if (nextVisible && nextVisible.thread_id !== threadId) {
+        void selectThread(nextVisible.thread_id);
+      }
     }
 
     const persistPromise = (async () => {
@@ -511,22 +663,21 @@ export const useMailStore = defineStore("mail", () => {
     })();
     pendingOpPromises.set(opId, persistPromise);
     await persistPromise;
+    return undoItem;
   }
 
-  async function undoLastTriage(via: ActorVia = "human_ui"): Promise<void> {
-    const currentToast = toast.value;
-    if (!currentToast?.undoable) return;
-    const { threadId, token } = currentToast.undoable;
+  async function undoSingleItem(item: UndoableItem, via: ActorVia): Promise<boolean> {
+    const { threadId, token } = item;
     const t0 = performance.now();
     const idx = conversations.value.findIndex((c) => c.thread_id === threadId);
     const row = conversations.value[idx];
-    if (!row) return;
+    if (!row) return false;
 
     const undoOpId = makeOpId();
     const localUndo = applyRevisionAwareUndo(toStateModel(row), token, undoOpId);
     if (!localUndo.ok) {
       showToast({ message: localUndo.message, tone: "amber" });
-      return;
+      return false;
     }
 
     conversations.value.splice(idx, 1, {
@@ -553,8 +704,7 @@ export const useMailStore = defineStore("mail", () => {
         "POST",
         via,
       );
-      showToast({ message: "Undid last triage action.", tone: "success" });
-      void selectThread(threadId);
+      return true;
     } catch (err) {
       const rollbackIdx = conversations.value.findIndex((c) => c.thread_id === threadId);
       if (rollbackIdx >= 0) {
@@ -562,6 +712,28 @@ export const useMailStore = defineStore("mail", () => {
       }
       const msg = err instanceof MailApiError ? err.message : "Cannot undo.";
       showToast({ message: msg, tone: "amber" });
+      return false;
+    }
+  }
+
+  async function undoLastTriage(via: ActorVia = "human_ui"): Promise<void> {
+    const currentToast = toast.value;
+    if (!currentToast?.undoable || currentToast.undoable.length === 0) return;
+    const items = [...currentToast.undoable];
+    const outcomes = await Promise.all(items.map((item) => undoSingleItem(item, via)));
+    const succeeded = outcomes.filter(Boolean).length;
+    if (succeeded > 0) {
+      showToast({
+        message:
+          succeeded === 1
+            ? "Undid last triage action."
+            : `Undid triage on ${succeeded} conversations.`,
+        tone: "success",
+      });
+      const first = items[0];
+      if (first) {
+        void selectThread(first.threadId);
+      }
     }
   }
 
@@ -848,6 +1020,8 @@ export const useMailStore = defineStore("mail", () => {
     conversations,
     visibleConversations,
     selectedThreadId,
+    selectedThreadIds,
+    selectionAnchorThreadId,
     activeConversation,
     detailCache,
     proposals,
@@ -876,10 +1050,18 @@ export const useMailStore = defineStore("mail", () => {
     openThread,
     bootstrap,
     selectThread,
+    isThreadMultiSelected,
+    clearMultiSelection,
+    toggleThreadMultiSelect,
+    selectRangeTo,
+    extendSelectionBy,
+    selectAllVisible,
     moveSelection,
     runTriage,
+    runBulkTriage,
     undoLastTriage,
     toggleFlag,
+    runBulkFlag,
     refreshProposals,
     decideProposal,
     linkDocType,

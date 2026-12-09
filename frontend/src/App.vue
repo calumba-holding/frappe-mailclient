@@ -60,16 +60,32 @@ function handleKeydown(event: KeyboardEvent): void {
   }
 
   if (event.key === "Escape") {
+    const hadOverlay =
+      store.showCommandPalette ||
+      store.showSettingsDialog ||
+      store.showSnoozeDialog ||
+      store.showLinkDialog ||
+      store.showTodoDialog ||
+      store.modalReaderOpen;
     store.showCommandPalette = false;
     store.showSettingsDialog = false;
     store.showSnoozeDialog = false;
     store.showLinkDialog = false;
     store.showTodoDialog = false;
     store.modalReaderOpen = false;
+    if (!hadOverlay && store.selectedThreadIds.length > 0) {
+      store.clearMultiSelection();
+    }
     return;
   }
 
   if (isTypingTarget(event.target)) return;
+
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
+    event.preventDefault();
+    store.selectAllVisible();
+    return;
+  }
 
   if (pendingGoChord) {
     pendingGoChord = false;
@@ -95,6 +111,7 @@ function handleKeydown(event: KeyboardEvent): void {
   }
 
   const tid = store.selectedThreadId;
+  const hasTarget = Boolean(tid) || store.selectedThreadIds.length > 0;
 
   if (event.key === ",") {
     event.preventDefault();
@@ -109,12 +126,21 @@ function handleKeydown(event: KeyboardEvent): void {
   } else if ((event.key === "Enter" || event.key === "o") && tid && store.settings.readerLayout === "modal") {
     event.preventDefault();
     store.modalReaderOpen = true;
-  } else if (event.key === "j") {
+  } else if (event.shiftKey && (event.key === "ArrowDown" || event.key === "J")) {
+    event.preventDefault();
+    store.extendSelectionBy(1);
+  } else if (event.shiftKey && (event.key === "ArrowUp" || event.key === "K")) {
+    event.preventDefault();
+    store.extendSelectionBy(-1);
+  } else if (event.key === "j" || event.key === "ArrowDown") {
     event.preventDefault();
     store.moveSelection(1);
-  } else if (event.key === "k") {
+  } else if (event.key === "k" || event.key === "ArrowUp") {
     event.preventDefault();
     store.moveSelection(-1);
+  } else if (event.key === "x" && tid) {
+    event.preventDefault();
+    store.toggleThreadMultiSelect(tid);
   } else if (event.key === "/") {
     event.preventDefault();
     listRef.value?.focusSearch();
@@ -124,28 +150,31 @@ function handleKeydown(event: KeyboardEvent): void {
   } else if (event.key === "r" && tid) {
     event.preventDefault();
     void store.openReplyComposer(tid);
-  } else if (event.key === "e" && tid) {
+  } else if (event.key === "e" && hasTarget) {
     event.preventDefault();
-    void store.runTriage(tid, "archive");
-  } else if (event.key === "h" && !event.shiftKey && tid) {
+    void store.runBulkTriage("archive");
+  } else if (event.key === "h" && !event.shiftKey && hasTarget) {
     event.preventDefault();
     store.snoozeMode = "snooze";
     store.showSnoozeDialog = true;
-  } else if (event.key === "H" && event.shiftKey && tid) {
+  } else if (event.key === "H" && event.shiftKey && hasTarget) {
     event.preventDefault();
     store.snoozeMode = "reply_reminder";
     store.showSnoozeDialog = true;
-  } else if (event.key === "#" && tid) {
+  } else if (event.key === "#" && hasTarget) {
     event.preventDefault();
-    void store.runTriage(tid, "trash");
-  } else if (event.key === "s" && tid) {
+    void store.runBulkTriage("trash");
+  } else if (event.key === "u" && hasTarget) {
     event.preventDefault();
-    const row = store.conversations.find((c) => c.thread_id === tid);
-    if (row) void store.toggleFlag(tid, row.starred ? "unstar" : "star");
-  } else if (event.key === "p" && tid) {
+    void store.runBulkFlag("mark_unread");
+  } else if (event.key === "s" && hasTarget) {
     event.preventDefault();
-    const row = store.conversations.find((c) => c.thread_id === tid);
-    if (row) void store.toggleFlag(tid, row.pinned ? "unpin" : "pin");
+    const row = store.conversations.find((c) => c.thread_id === (store.selectedThreadIds[0] ?? tid));
+    void store.runBulkFlag(row?.starred ? "unstar" : "star");
+  } else if (event.key === "p" && hasTarget) {
+    event.preventDefault();
+    const row = store.conversations.find((c) => c.thread_id === (store.selectedThreadIds[0] ?? tid));
+    void store.runBulkFlag(row?.pinned ? "unpin" : "pin");
   } else if (event.key === "l" && tid) {
     event.preventDefault();
     store.showLinkDialog = true;
@@ -170,6 +199,7 @@ function handleKeydown(event: KeyboardEvent): void {
 watch(
   () => store.activeFolder,
   (folder) => {
+    store.clearMultiSelection();
     if (folder === "proposals" && store.proposals[0]) {
       void store.selectThread(store.proposals[0].thread_id);
     } else if (folder === "todos" && store.todos[0]?.thread_id) {
