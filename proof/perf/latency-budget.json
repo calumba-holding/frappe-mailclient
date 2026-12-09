@@ -1,11 +1,11 @@
 {
   "gate_ms": 50,
   "measured": {
-    "count": 21,
-    "p50": 7.2,
-    "p95": 15,
-    "p99": 16.2,
-    "max": 16.2
+    "count": 22,
+    "p50": 8.1,
+    "p95": 14,
+    "p99": 14.2,
+    "max": 14.2
   },
-  "sample_count": 21
+  "sample_count": 22
 }
