@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useMailStore } from "@/stores/mail";
 
 const store = useMailStore();
@@ -8,6 +8,19 @@ const description = ref<string>("");
 const priority = ref<"High" | "Medium" | "Low">("Medium");
 const dueDate = ref<string>("");
 const descRef = ref<HTMLInputElement | null>(null);
+
+const matchingTeammates = computed(() => {
+  const q = assignee.value.trim().toLowerCase();
+  const list = store.teammates;
+  if (!q) return list.slice(0, 6);
+  return list
+    .filter(
+      (u) =>
+        u.name.toLowerCase().includes(q) ||
+        u.full_name.toLowerCase().includes(q),
+    )
+    .slice(0, 6);
+});
 
 watch(
   () => store.showTodoDialog,
@@ -74,9 +87,30 @@ async function submit(): Promise<void> {
             v-model="assignee"
             type="text"
             required
+            autocomplete="off"
             class="mt-1 w-full rounded border border-[#d6d6d0] px-2.5 py-1.5 focus:border-[#1d4ed8] focus:outline-none"
             data-testid="todo-assignee-input"
           />
+          <div
+            v-if="matchingTeammates.length > 0"
+            class="mt-1.5 flex flex-wrap gap-1"
+            data-testid="todo-teammate-suggestions"
+          >
+            <button
+              v-for="user in matchingTeammates"
+              :key="user.name"
+              type="button"
+              class="rounded border px-2 py-0.5 text-[11px] transition-colors"
+              :class="
+                assignee.trim() === user.name
+                  ? 'border-[#1d4ed8] bg-[#eff6ff] font-medium text-[#1d4ed8]'
+                  : 'border-[#e5e5e0] bg-[#f6f6f3] text-[#444440] hover:border-[#cfcfc8] hover:text-[#141413]'
+              "
+              @click="assignee = user.name"
+            >
+              {{ user.full_name !== user.name ? `${user.full_name} (${user.name})` : user.name }}
+            </button>
+          </div>
         </div>
         <div class="grid grid-cols-2 gap-2">
           <div>

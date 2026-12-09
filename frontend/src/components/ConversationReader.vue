@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import DOMPurify from "dompurify";
 import {
   Archive,
@@ -17,11 +17,104 @@ import {
   Trash2,
   X,
 } from "lucide-vue-next";
+import { getPlatform } from "@/platform";
+import type { TeammateSummary } from "@/client/types";
 import { useMailStore } from "@/stores/mail";
 
 const store = useMailStore();
+const platform = getPlatform();
 const commentInput = ref<string>("");
 const commentFieldRef = ref<HTMLInputElement | null>(null);
+const mentionActiveIdx = ref<number>(0);
+
+interface MentionContext {
+  readonly startIdx: number;
+  readonly query: string;
+}
+
+const activeMention = computed<MentionContext | null>(() => {
+  const text = commentInput.value;
+  const atIdx = text.lastIndexOf("@");
+  if (atIdx < 0) return null;
+  if (atIdx > 0 && text[atIdx - 1] !== " " && text[atIdx - 1] !== "\n") {
+    return null;
+  }
+  const after = text.slice(atIdx + 1);
+  if (after.includes(" ")) return null;
+  return { startIdx: atIdx, query: after.toLowerCase() };
+});
+
+const mentionCandidates = computed<readonly TeammateSummary[]>(() => {
+  const ctx = activeMention.value;
+  if (!ctx || store.teammates.length === 0) return [];
+  const q = ctx.query;
+  return store.teammates
+    .filter(
+      (user) =>
+        !q ||
+        user.name.toLowerCase().includes(q) ||
+        user.full_name.toLowerCase().includes(q),
+    )
+    .slice(0, 6);
+});
+
+function insertMention(user: TeammateSummary): void {
+  const ctx = activeMention.value;
+  if (!ctx) return;
+  const prefix = commentInput.value.slice(0, ctx.startIdx);
+  commentInput.value = `${prefix}@${user.name} `;
+  mentionActiveIdx.value = 0;
+  commentFieldRef.value?.focus();
+}
+
+function handleCommentKeydown(event: KeyboardEvent): void {
+  const candidates = mentionCandidates.value;
+  if (candidates.length === 0) return;
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    mentionActiveIdx.value = (mentionActiveIdx.value + 1) % candidates.length;
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    mentionActiveIdx.value = (mentionActiveIdx.value - 1 + candidates.length) % candidates.length;
+  } else if (event.key === "Tab" || (event.key === "Enter" && activeMention.value)) {
+    const picked = candidates[mentionActiveIdx.value] ?? candidates[0];
+    if (picked) {
+      event.preventDefault();
+      insertMention(picked);
+    }
+  } else if (event.key === "Escape") {
+    mentionActiveIdx.value = 0;
+  }
+}
+
+function extractMentionsFromText(text: string): string[] {
+  const lower = text.toLowerCase();
+  const found: string[] = [];
+  for (const user of store.teammates) {
+    if (lower.includes(`@${user.name.toLowerCase()}`)) {
+      found.push(user.name);
+    }
+  }
+  return found;
+}
+
+function handleMailBodyClick(event: MouseEvent): void {
+  if (!store.isDesktop) return;
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const anchor = target.closest("a");
+  const href = anchor?.getAttribute("href")?.trim();
+  if (!href) return;
+  if (href.startsWith("http://") || href.startsWith("https://") || href.startsWith("mailto:")) {
+    event.preventDefault();
+    if (href.startsWith("mailto:")) {
+      const addr = href.slice("mailto:".length).split("?")[0] ?? "";
+      store.openNewComposer({ to: decodeURIComponent(addr), subject: "", body: "" });
+    } else {
+      void platform.openExternal(href);
+    }
+  }
+}
 
 function sanitizeHtml(raw: string): string {
   return DOMPurify.sanitize(raw, {
@@ -47,8 +140,10 @@ async function submitComment(): Promise<void> {
   const detail = store.activeConversation;
   const text = commentInput.value.trim();
   if (!detail || !text) return;
+  const mentions = extractMentionsFromText(text);
   commentInput.value = "";
-  await store.addComment(detail.thread.thread_id, text);
+  mentionActiveIdx.value = 0;
+  await store.addComment(detail.thread.thread_id, text, mentions);
 }
 
 function focusComment(): void {
@@ -315,7 +410,11 @@ defineExpose({ focusComment });
             <div class="mt-0.5 text-[11.5px] text-[#7a7a74]">
               To: {{ msg.recipients }}<span v-if="msg.cc"> · Cc: {{ msg.cc }}</span>
             </div>
-            <div class="mc-mail-body mt-3" v-html="sanitizeHtml(msg.body_html)" />
+            <div
+              class="mc-mail-body mt-3"
+              @click="handleMailBodyClick"
+              v-html="sanitizeHtml(msg.body_html)"
+            />
           </article>
         </div>
 
@@ -345,7 +444,32 @@ defineExpose({ focusComment });
             </div>
           </div>
 
-          <form class="mt-2.5 flex gap-2" @submit.prevent="submitComment">
+          <form class="relative mt-2.5 flex gap-2" @submit.prevent="submitComment">
+            <div
+              v-if="mentionCandidates.length > 0"
+              class="absolute bottom-full left-0 z-30 mb-1 w-[320px] rounded-lg border border-[#d6d6d0] bg-white p-1 shadow-lg"
+              role="listbox"
+              aria-label="Mention teammate"
+              data-testid="mention-autocomplete"
+            >
+              <button
+                v-for="(user, idx) in mentionCandidates"
+                :key="user.name"
+                type="button"
+                role="option"
+                :aria-selected="idx === mentionActiveIdx"
+                class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px]"
+                :class="
+                  idx === mentionActiveIdx
+                    ? 'bg-[#eff6ff] text-[#1e3a8a]'
+                    : 'text-[#141413] hover:bg-[#f6f6f3]'
+                "
+                @mousedown.prevent="insertMention(user)"
+              >
+                <span class="truncate font-medium">{{ user.full_name }}</span>
+                <span class="truncate text-[11px] text-[#7a7a74]">{{ user.name }}</span>
+              </button>
+            </div>
             <input
               ref="commentFieldRef"
               v-model="commentInput"
@@ -353,6 +477,7 @@ defineExpose({ focusComment });
               placeholder="Write an internal note with @mentions (m)..."
               class="flex-1 rounded-md border border-[#d6d6d0] bg-white px-2.5 py-1.5 text-[12.5px] focus:border-[#1d4ed8] focus:outline-none"
               data-testid="comment-input"
+              @keydown="handleCommentKeydown"
             />
             <button
               type="submit"

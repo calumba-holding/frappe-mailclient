@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from "vue";
-import { X } from "lucide-vue-next";
+import { Loader2, X } from "lucide-vue-next";
 import NavRail from "@/components/NavRail.vue";
 import ConversationList from "@/components/ConversationList.vue";
 import ProposalLane from "@/components/ProposalLane.vue";
@@ -13,11 +13,14 @@ import SnoozeDialog from "@/components/SnoozeDialog.vue";
 import DocTypeLinkDialog from "@/components/DocTypeLinkDialog.vue";
 import TodoAssignDialog from "@/components/TodoAssignDialog.vue";
 import SettingsDialog from "@/components/SettingsDialog.vue";
+import ServerLoginView from "@/components/ServerLoginView.vue";
 import { MailRealtimeClient } from "@/client/realtime";
+import { getPlatform, type DesktopMenuAction } from "@/platform";
 import { useMailStore } from "@/stores/mail";
 import { registerWebMcpTools } from "@/webmcp/bridge";
 
 const store = useMailStore();
+const platform = getPlatform();
 const realtime = new MailRealtimeClient(store);
 const listRef = ref<InstanceType<typeof ConversationList> | null>(null);
 const readerRef = ref<InstanceType<typeof ConversationReader> | null>(null);
@@ -25,6 +28,7 @@ const splitContainerRef = ref<HTMLElement | null>(null);
 const isResizingSplit = ref<boolean>(false);
 let pendingGoChord = false;
 let chordTimeout: ReturnType<typeof setTimeout> | null = null;
+const cleanupPlatformListeners: (() => void)[] = [];
 
 function handleSplitMove(moveEvent: MouseEvent): void {
   const container = splitContainerRef.value;
@@ -53,7 +57,52 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
 }
 
+function handleDesktopMenuAction(action: DesktopMenuAction): void {
+  if (!store.isAuthenticated && action !== "switch_server") return;
+  if (action === "compose") {
+    store.openNewComposer();
+  } else if (action === "settings") {
+    store.openSettings("general");
+  } else if (action === "command_palette") {
+    store.showCommandPalette = !store.showCommandPalette;
+  } else if (action === "toggle_sidebar") {
+    store.updateSettings({ sidebarCollapsed: !store.settings.sidebarCollapsed });
+  } else if (action === "refresh") {
+    void store.bootstrap();
+  } else if (action === "go_inbox") {
+    store.activeFolder = "inbox";
+  } else if (action === "go_proposals") {
+    store.activeFolder = "proposals";
+  } else if (action === "go_todos") {
+    store.activeFolder = "todos";
+  } else if (action === "go_snoozed") {
+    store.activeFolder = "snoozed";
+  } else if (action === "go_archived") {
+    store.activeFolder = "archived";
+  } else if (action === "go_trashed") {
+    store.activeFolder = "trashed";
+  } else if (action === "switch_server") {
+    store.switchServer();
+  } else if (action === "logout") {
+    void store.logout();
+  }
+}
+
 function handleKeydown(event: KeyboardEvent): void {
+  if (!store.isAuthenticated) return;
+
+  if ((event.metaKey || event.ctrlKey) && event.key === ",") {
+    event.preventDefault();
+    store.showSettingsDialog = !store.showSettingsDialog;
+    return;
+  }
+
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n" && store.isDesktop) {
+    event.preventDefault();
+    store.openNewComposer();
+    return;
+  }
+
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
     store.showCommandPalette = !store.showCommandPalette;
@@ -242,22 +291,66 @@ watch(
   },
 );
 
+watch(
+  () => store.totalInboxUnread,
+  (count) => {
+    if (!store.isAuthenticated) return;
+    void platform.setUnreadBadge(count);
+  },
+);
+
 onMounted(() => {
   registerWebMcpTools(store);
   realtime.connect();
   window.addEventListener("keydown", handleKeydown);
-  void store.bootstrap();
+  cleanupPlatformListeners.push(
+    platform.onMenuAction(handleDesktopMenuAction),
+    platform.onMailto((payload) => {
+      if (store.isAuthenticated) {
+        store.openNewComposer(payload);
+      }
+    }),
+    platform.onNotificationClick((threadId) => {
+      if (store.isAuthenticated && threadId) {
+        void store.openThread(threadId);
+      }
+    }),
+  );
+  if (store.isDesktop) {
+    void store.initializeDesktopSession();
+  } else {
+    void store.bootstrap();
+  }
 });
 
 onUnmounted(() => {
   realtime.disconnect();
   window.removeEventListener("keydown", handleKeydown);
+  for (const unlisten of cleanupPlatformListeners.splice(0, cleanupPlatformListeners.length)) {
+    unlisten();
+  }
   if (chordTimeout) clearTimeout(chordTimeout);
 });
 </script>
 
 <template>
   <div
+    v-if="store.isDesktop && store.authState === 'checking'"
+    class="flex h-screen w-screen flex-col items-center justify-center bg-[#f6f6f3] text-[#5c5c57]"
+    data-testid="desktop-auth-checking"
+  >
+    <div
+      v-if="store.isNativeMac"
+      class="fixed inset-x-0 top-0 h-[38px]"
+      data-tauri-drag-region
+    />
+    <Loader2 class="h-5 w-5 animate-spin text-[#1d4ed8]" />
+  </div>
+
+  <ServerLoginView v-else-if="store.isDesktop && store.authState === 'login_required'" />
+
+  <div
+    v-else
     class="flex h-screen w-screen overflow-hidden bg-white text-[#141413]"
     :class="isResizingSplit ? 'select-none cursor-row-resize' : ''"
   >

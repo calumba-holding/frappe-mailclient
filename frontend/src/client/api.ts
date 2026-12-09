@@ -1,5 +1,6 @@
 import { MAIL_API_BASE, type MailOperationName } from "@/client/generated";
-import type { ActorVia, BootPayload, FrappeAppEntry } from "@/client/types";
+import type { ActorVia, BootPayload, FrappeAppEntry, TeammateSummary } from "@/client/types";
+import { getPlatform } from "@/platform";
 
 interface FrappeEnvelope<T> {
   message?: {
@@ -11,7 +12,27 @@ interface FrappeEnvelope<T> {
       details?: Record<string, unknown>;
     };
   };
+  exc_type?: string;
+  exception?: string;
+  _server_messages?: string;
 }
+
+interface FrappeLoginResponse {
+  message?: string;
+  full_name?: string;
+  verification?: {
+    setup?: boolean;
+    prompt?: string;
+  };
+  tmp_id?: string;
+  exc_type?: string;
+  exception?: string;
+  _server_messages?: string;
+}
+
+export type FrappeLoginOutcome =
+  | { readonly status: "authenticated"; readonly boot: BootPayload }
+  | { readonly status: "two_factor_required"; readonly tmpId: string; readonly prompt: string };
 
 export class MailApiError extends Error {
   readonly code: string;
@@ -39,9 +60,9 @@ const FALLBACK_APPS: readonly FrappeAppEntry[] = [
   },
 ];
 
-export function getBootPayload(): BootPayload {
-  const win = window as unknown as { mailclientBoot?: Partial<BootPayload> };
-  const raw = win.mailclientBoot;
+let runtimeBootOverride: BootPayload | null = null;
+
+function normalizeBootPayload(raw: Partial<BootPayload> | undefined | null): BootPayload {
   const user = raw?.user || "Guest";
   const apps =
     Array.isArray(raw?.apps) && raw.apps.length > 0
@@ -53,6 +74,12 @@ export function getBootPayload(): BootPayload {
             typeof item.route === "string",
         )
       : FALLBACK_APPS;
+  const teammates = Array.isArray(raw?.teammates)
+    ? raw.teammates.filter(
+        (item): item is TeammateSummary =>
+          Boolean(item) && typeof item.name === "string" && typeof item.full_name === "string",
+      )
+    : [];
   const userSettings =
     raw?.user_settings && typeof raw.user_settings === "object" && !Array.isArray(raw.user_settings)
       ? raw.user_settings
@@ -64,26 +91,135 @@ export function getBootPayload(): BootPayload {
     brand_name: raw?.brand_name || "Mail",
     brand_logo: raw?.brand_logo || "",
     apps,
+    teammates,
     user_settings: userSettings,
     csrf_token: raw?.csrf_token || "",
     sitename: raw?.sitename || "",
+    ...(raw?.socketio_url ? { socketio_url: raw.socketio_url } : {}),
   };
 }
 
+function setRuntimeBootPayload(boot: BootPayload | null): void {
+  runtimeBootOverride = boot ? normalizeBootPayload(boot) : null;
+  if (typeof window !== "undefined") {
+    const win = window as unknown as { mailclientBoot?: BootPayload };
+    if (runtimeBootOverride) {
+      win.mailclientBoot = runtimeBootOverride;
+    } else {
+      delete win.mailclientBoot;
+    }
+  }
+}
+
+export function getBootPayload(): BootPayload {
+  if (runtimeBootOverride) {
+    return runtimeBootOverride;
+  }
+  const win = window as unknown as { mailclientBoot?: Partial<BootPayload> };
+  return normalizeBootPayload(win.mailclientBoot);
+}
+
+function parseJsonSafe<T>(text: string): T | null {
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
+function extractFrappeErrorMessage(raw: Record<string, unknown> | null, fallback: string): string {
+  if (!raw) return fallback;
+  const serverMessages = raw["_server_messages"];
+  if (typeof serverMessages === "string" && serverMessages) {
+    const arr = parseJsonSafe<unknown[]>(serverMessages);
+    if (Array.isArray(arr) && arr.length > 0) {
+      const first = arr[0];
+      if (typeof first === "string") {
+        const inner = parseJsonSafe<{ message?: string }>(first);
+        if (inner?.message) return inner.message;
+        return first;
+      }
+    }
+  }
+  const msgVal = raw["message"];
+  if (typeof msgVal === "string" && msgVal.trim()) {
+    return msgVal;
+  }
+  return fallback;
+}
+
+export async function fetchBootContext(): Promise<BootPayload> {
+  const raw = await callMailApi<Partial<BootPayload>>("get_boot_context", {}, "GET", "human_ui");
+  const normalized = normalizeBootPayload(raw);
+  setRuntimeBootPayload(normalized);
+  return normalized;
+}
+
+export async function loginWithFrappeCredentials(params: {
+  usr?: string;
+  pwd?: string;
+  tmpId?: string;
+  otp?: string;
+}): Promise<FrappeLoginOutcome> {
+  const platform = getPlatform();
+  const payload =
+    params.tmpId && params.otp
+      ? { cmd: "login", tmp_id: params.tmpId, otp: params.otp }
+      : { usr: params.usr ?? "", pwd: params.pwd ?? "" };
+
+  const response = await platform.httpFetch({
+    url: `${platform.getBaseUrl()}/api/method/login`,
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const parsed = parseJsonSafe<FrappeLoginResponse>(response.bodyText);
+  if (parsed?.verification && parsed.tmp_id) {
+    return {
+      status: "two_factor_required",
+      tmpId: parsed.tmp_id,
+      prompt: parsed.verification.prompt || "Enter the 6-digit verification code from your authenticator.",
+    };
+  }
+
+  if (!response.ok) {
+    const msg = extractFrappeErrorMessage(
+      parsed as Record<string, unknown> | null,
+      response.status === 401
+        ? "Invalid email or password."
+        : `Sign-in failed (HTTP ${response.status}).`,
+    );
+    throw new MailApiError(`HTTP_${response.status}`, msg);
+  }
+
+  const boot = await fetchBootContext();
+  return { status: "authenticated", boot };
+}
+
 export async function logoutFrappe(): Promise<void> {
+  const platform = getPlatform();
   const boot = getBootPayload();
   const headers: Record<string, string> = { Accept: "application/json" };
   if (boot.csrf_token) {
     headers["X-Frappe-CSRF-Token"] = boot.csrf_token;
   }
   try {
-    await fetch("/api/method/logout", {
+    await platform.httpFetch({
+      url: `${platform.getBaseUrl()}/api/method/logout`,
       method: "POST",
       headers,
-      credentials: "include",
     });
   } finally {
-    window.location.href = "/login";
+    if (platform.kind === "web") {
+      window.location.href = "/login";
+    } else {
+      await platform.clearServerSession();
+      setRuntimeBootPayload(null);
+    }
   }
 }
 
@@ -93,8 +229,9 @@ export async function callMailApi<T>(
   method: "GET" | "POST" = "POST",
   via: ActorVia = "human_ui",
 ): Promise<T> {
+  const platform = getPlatform();
   const boot = getBootPayload();
-  const baseUrl = `${MAIL_API_BASE}.${op}`;
+  const baseUrl = `${platform.getBaseUrl()}${MAIL_API_BASE}.${op}`;
   const headers: Record<string, string> = {
     Accept: "application/json",
     "X-Mailclient-Via": via,
@@ -121,20 +258,29 @@ export async function callMailApi<T>(
     body = JSON.stringify(params);
   }
 
-  const response = await fetch(url, {
+  const response = await platform.httpFetch({
+    url,
     method,
     headers,
-    credentials: "include",
     ...(body !== undefined ? { body } : {}),
   });
 
-  const payload = (await response.json()) as FrappeEnvelope<T>;
-  const inner = payload.message;
+  const payload = parseJsonSafe<FrappeEnvelope<T>>(response.bodyText);
+  const inner = payload?.message;
   if (!inner || !inner.ok || inner.data === undefined) {
     const err = inner?.error;
+    const isAuthErr =
+      response.status === 401 ||
+      response.status === 403 ||
+      payload?.exc_type === "AuthenticationError" ||
+      payload?.exc_type === "PermissionError";
+    const fallbackMessage = extractFrappeErrorMessage(
+      payload as Record<string, unknown> | null,
+      `Request to ${op} failed with status ${response.status}.`,
+    );
     throw new MailApiError(
-      err?.code || `HTTP_${response.status}`,
-      err?.message || `Request to ${op} failed with status ${response.status}.`,
+      err?.code || (isAuthErr ? "UNAUTHENTICATED" : `HTTP_${response.status}`),
+      err?.message || fallbackMessage,
       err?.details || {},
     );
   }

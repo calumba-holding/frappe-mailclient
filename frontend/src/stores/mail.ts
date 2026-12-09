@@ -1,11 +1,21 @@
 import { defineStore } from "pinia";
 import { get as idbGet, set as idbSet } from "idb-keyval";
 import { ref, computed } from "vue";
-import { callMailApi, getBootPayload, logoutFrappe, MailApiError } from "@/client/api";
+import {
+  callMailApi,
+  fetchBootContext,
+  getBootPayload,
+  loginWithFrappeCredentials,
+  logoutFrappe,
+  MailApiError,
+  type FrappeLoginOutcome,
+} from "@/client/api";
 import type {
   ActiveSplitSelection,
   ActorVia,
   AppSettings,
+  BootPayload,
+  ComposePrefill,
   ContextEntity,
   ConversationDetail,
   ConversationRow,
@@ -18,9 +28,11 @@ import type {
   ProposalItem,
   ReaderLayoutMode,
   SettingsTab,
+  TeammateSummary,
   TodoItem,
   ViewFolder,
 } from "@/client/types";
+import { getPlatform, isDesktopPlatform } from "@/platform";
 import {
   applyFlagOp,
   applyRevisionAwareUndo,
@@ -246,12 +258,23 @@ function makeOpId(): string {
 }
 
 export const useMailStore = defineStore("mail", () => {
+  const platform = getPlatform();
   const boot = getBootPayload();
+  const isDesktop = computed<boolean>(() => platform.kind === "desktop");
+  const isNativeMac = computed<boolean>(() => platform.isNativeMac);
+  const serverUrl = ref<string>(platform.getBaseUrl());
+  const recentServerUrls = ref<readonly string[]>([]);
+  const authState = ref<"checking" | "authenticated" | "login_required">(
+    isDesktopPlatform() ? "checking" : "authenticated",
+  );
+  const isAuthenticated = computed<boolean>(() => authState.value === "authenticated");
+
   const currentUser = ref<string>(boot.user);
   const currentUserFullName = ref<string>(boot.user_full_name);
   const brandName = ref<string>(boot.brand_name);
   const brandLogo = ref<string>(boot.brand_logo);
   const installedApps = ref<readonly FrappeAppEntry[]>(boot.apps);
+  const teammates = ref<readonly TeammateSummary[]>(boot.teammates);
   const accounts = ref<EmailAccountSummary[]>([]);
   const imapSyncConfigs = ref<Record<string, ImapSyncConfig>>({});
   const selectedAccount = ref<string | null>(null);
@@ -289,9 +312,93 @@ export const useMailStore = defineStore("mail", () => {
   const showTodoDialog = ref<boolean>(false);
   const showComposer = ref<boolean>(false);
   const activeDraft = ref<DraftItem | null>(null);
+  const composePrefill = ref<ComposePrefill | null>(null);
   const settings = ref<AppSettings>(loadUserSettings(boot.user, boot.user_settings));
   const modalReaderOpen = ref<boolean>(false);
   let settingsSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function applyBootPayload(nextBoot: BootPayload): void {
+    currentUser.value = nextBoot.user;
+    currentUserFullName.value = nextBoot.user_full_name;
+    brandName.value = nextBoot.brand_name;
+    brandLogo.value = nextBoot.brand_logo;
+    installedApps.value = nextBoot.apps;
+    teammates.value = nextBoot.teammates;
+    settings.value = loadUserSettings(nextBoot.user, nextBoot.user_settings);
+    authState.value = "authenticated";
+  }
+
+  function resetMailboxState(): void {
+    accounts.value = [];
+    imapSyncConfigs.value = {};
+    selectedAccount.value = null;
+    conversations.value = [];
+    selectedThreadId.value = null;
+    selectedThreadIds.value = [];
+    selectionAnchorThreadId.value = null;
+    detailCache.value = {};
+    proposals.value = [];
+    todos.value = [];
+    presenceByThread.value = {};
+    typingByThread.value = {};
+    activeVerbs.value = [];
+    latestSeq.value = 0;
+    showComposer.value = false;
+    activeDraft.value = null;
+    composePrefill.value = null;
+    modalReaderOpen.value = false;
+  }
+
+  async function initializeDesktopSession(): Promise<void> {
+    if (!isDesktop.value) return;
+    authState.value = "checking";
+    const saved = await platform.getSavedServerUrl();
+    serverUrl.value = saved;
+    recentServerUrls.value = await platform.getRecentServerUrls();
+    if (!saved) {
+      authState.value = "login_required";
+      return;
+    }
+    try {
+      const remoteBoot = await fetchBootContext();
+      applyBootPayload(remoteBoot);
+      await bootstrap();
+    } catch {
+      authState.value = "login_required";
+    }
+  }
+
+  async function connectAndLogin(
+    url: string,
+    credentials: { usr?: string; pwd?: string; tmpId?: string; otp?: string },
+  ): Promise<FrappeLoginOutcome> {
+    const normalized = await platform.setServerUrl(url);
+    serverUrl.value = normalized;
+    recentServerUrls.value = await platform.getRecentServerUrls();
+    const outcome = await loginWithFrappeCredentials(credentials);
+    if (outcome.status === "authenticated") {
+      resetMailboxState();
+      applyBootPayload(outcome.boot);
+      await bootstrap();
+    }
+    return outcome;
+  }
+
+  function switchServer(): void {
+    if (!isDesktop.value) return;
+    authState.value = "login_required";
+  }
+
+  async function logout(): Promise<void> {
+    await logoutFrappe();
+    if (isDesktop.value) {
+      resetMailboxState();
+      currentUser.value = "Guest";
+      currentUserFullName.value = "Guest";
+      authState.value = "login_required";
+      void platform.setUnreadBadge(0);
+    }
+  }
 
   function openSettings(tab: SettingsTab = "general"): void {
     settingsTab.value = tab;
@@ -570,6 +677,16 @@ export const useMailStore = defineStore("mail", () => {
     () => visibleTodos.value.filter((t) => t.status === "Open").length,
   );
 
+  const totalInboxUnread = computed<number>(
+    () =>
+      conversations.value.filter(
+        (c) =>
+          c.folder_state === "inbox" &&
+          !c.seen &&
+          !disabledAccountSet.value.has(c.email_account),
+      ).length,
+  );
+
   async function hydrateFromCache(): Promise<void> {
     if (!currentUser.value || currentUser.value === "Guest") return;
     const keys = cacheKeysForUser(currentUser.value);
@@ -645,6 +762,10 @@ export const useMailStore = defineStore("mail", () => {
       }
       void persistCache();
     } catch (err) {
+      if (isDesktop.value && err instanceof MailApiError && err.code === "UNAUTHENTICATED") {
+        authState.value = "login_required";
+        return;
+      }
       const msg = err instanceof MailApiError ? err.message : "Failed to load mailbox.";
       showToast({ message: msg, tone: "error" });
     } finally {
@@ -1359,9 +1480,23 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
-  async function addComment(threadId: string, content: string, via: ActorVia = "human_ui"): Promise<void> {
+  async function addComment(
+    threadId: string,
+    content: string,
+    mentions: readonly string[] = [],
+    via: ActorVia = "human_ui",
+  ): Promise<void> {
     try {
-      await callMailApi("add_comment", { thread_id: threadId, content }, "POST", via);
+      await callMailApi(
+        "add_comment",
+        {
+          thread_id: threadId,
+          content,
+          ...(mentions.length > 0 ? { mentions: [...mentions] } : {}),
+        },
+        "POST",
+        via,
+      );
       await selectThread(threadId);
       showToast({ message: "Posted internal team note.", tone: "success" });
     } catch (err) {
@@ -1370,7 +1505,14 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
+  function openNewComposer(prefill: ComposePrefill | null = null): void {
+    activeDraft.value = null;
+    composePrefill.value = prefill ?? { to: "", subject: "", body: "" };
+    showComposer.value = true;
+  }
+
   async function openReplyComposer(threadId?: string): Promise<void> {
+    composePrefill.value = null;
     const targetId = threadId ?? selectedThreadId.value;
     const detail = targetId ? detailCache.value[targetId] : null;
     if (detail && detail.drafts.length > 0 && detail.drafts[0]) {
@@ -1475,12 +1617,23 @@ export const useMailStore = defineStore("mail", () => {
   }
 
   return {
+    isDesktop,
+    isNativeMac,
+    serverUrl,
+    recentServerUrls,
+    authState,
+    isAuthenticated,
+    initializeDesktopSession,
+    connectAndLogin,
+    switchServer,
     currentUser,
     currentUserFullName,
     brandName,
     brandLogo,
     installedApps,
-    logout: logoutFrappe,
+    teammates,
+    logout,
+    totalInboxUnread,
     accounts,
     imapSyncConfigs,
     saveImapSyncConfig,
@@ -1525,6 +1678,8 @@ export const useMailStore = defineStore("mail", () => {
     showTodoDialog,
     showComposer,
     activeDraft,
+    composePrefill,
+    openNewComposer,
     settings,
     modalReaderOpen,
     updateSettings,

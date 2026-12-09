@@ -1,8 +1,17 @@
 <script setup lang="ts">
 import { CheckCircle2, Circle, ExternalLink } from "lucide-vue-next";
+import { getPlatform } from "@/platform";
 import { useMailStore } from "@/stores/mail";
 
 const store = useMailStore();
+const platform = getPlatform();
+
+function openDeskRoute(event: MouseEvent, route: string): void {
+  event.stopPropagation();
+  if (!store.isDesktop) return;
+  event.preventDefault();
+  void platform.openExternal(route);
+}
 </script>
 
 <template>
@@ -73,11 +82,11 @@ const store = useMailStore();
             <span>Handoff: {{ todo.handoff_status }}</span>
             <a
               v-if="todo.desk_route"
-              :href="todo.desk_route"
+              :href="platform.resolveUrl(todo.desk_route)"
               target="_blank"
               rel="noopener"
               class="inline-flex items-center gap-0.5 text-[#1d4ed8] hover:underline"
-              @click.stop
+              @click="openDeskRoute($event, todo.desk_route)"
             >
               Desk <ExternalLink class="h-3 w-3" />
             </a>

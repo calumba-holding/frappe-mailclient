@@ -1,8 +1,16 @@
 <script setup lang="ts">
 import { CheckCircle2, Circle, ExternalLink, Link2, Plus, Zap } from "lucide-vue-next";
+import { getPlatform } from "@/platform";
 import { useMailStore } from "@/stores/mail";
 
 const store = useMailStore();
+const platform = getPlatform();
+
+function openDeskRoute(event: MouseEvent, route: string): void {
+  if (!store.isDesktop) return;
+  event.preventDefault();
+  void platform.openExternal(route);
+}
 </script>
 
 <template>
@@ -41,10 +49,11 @@ const store = useMailStore();
           <div class="flex items-center justify-between gap-2">
             <span class="text-[11px] font-medium text-[#5c5c57]">{{ entity.doctype }}</span>
             <a
-              :href="entity.desk_route"
+              :href="platform.resolveUrl(entity.desk_route)"
               target="_blank"
               rel="noopener"
               class="inline-flex items-center gap-0.5 text-[11px] text-[#1d4ed8] hover:underline"
+              @click="openDeskRoute($event, entity.desk_route)"
             >
               Desk <ExternalLink class="h-3 w-3" />
             </a>

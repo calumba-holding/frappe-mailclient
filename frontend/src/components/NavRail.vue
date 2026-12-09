@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import {
   Archive,
   Check,
@@ -17,18 +17,45 @@ import {
   PanelLeftOpen,
   PenSquare,
   Pin,
+  Server,
   Settings,
   Sparkles,
   Star,
   Trash2,
 } from "lucide-vue-next";
+import { getPlatform } from "@/platform";
 import { useMailStore } from "@/stores/mail";
 import type { ViewFolder } from "@/client/types";
 
 const store = useMailStore();
+const platform = getPlatform();
 const switcherRef = ref<HTMLElement | null>(null);
 const menuOpen = ref<boolean>(false);
 const appsOpen = ref<boolean>(false);
+
+const serverDisplayHost = computed<string>(() => {
+  if (!store.serverUrl) return "";
+  return store.serverUrl.replace("https://", "").replace("http://", "");
+});
+
+function resolveAsset(path: string): string {
+  return platform.resolveUrl(path);
+}
+
+function handleAppRouteClick(event: MouseEvent, route: string, appName?: string): void {
+  closeMenu();
+  if (!store.isDesktop) return;
+  event.preventDefault();
+  if (appName === "mailclient" || route === "/mailclient") {
+    return;
+  }
+  void platform.openExternal(route);
+}
+
+function openSwitchServerFromMenu(): void {
+  closeMenu();
+  store.switchServer();
+}
 
 function toggleMenu(): void {
   menuOpen.value = !menuOpen.value;
@@ -115,10 +142,22 @@ function unreadCountForAccount(accountName: string | null): number {
 <template>
   <aside
     class="flex h-full shrink-0 flex-col border-r border-[#e5e5e0] bg-[#f6f6f3] select-none"
-    :class="store.settings.sidebarCollapsed ? 'w-[56px]' : 'w-[224px]'"
+    :class="
+      store.settings.sidebarCollapsed
+        ? store.isNativeMac
+          ? 'w-[78px]'
+          : 'w-[56px]'
+        : 'w-[224px]'
+    "
     data-testid="nav-rail"
   >
-    <div ref="switcherRef" class="relative px-2 pt-2.5 pb-1">
+    <div
+      v-if="store.isNativeMac"
+      class="h-[36px] w-full shrink-0"
+      data-tauri-drag-region
+      data-testid="macos-traffic-light-spacer"
+    />
+    <div ref="switcherRef" class="relative px-2 pb-1" :class="store.isNativeMac ? 'pt-0.5' : 'pt-2.5'">
       <button
         type="button"
         class="flex w-full items-center rounded-lg border py-1.5 text-left"
@@ -139,7 +178,7 @@ function unreadCountForAccount(accountName: string | null): number {
         >
           <img
             v-if="store.brandLogo"
-            :src="store.brandLogo"
+            :src="resolveAsset(store.brandLogo)"
             :alt="store.brandName"
             class="h-6 w-6 object-contain"
           />
@@ -199,15 +238,15 @@ function unreadCountForAccount(accountName: string | null): number {
               <a
                 v-for="app in store.installedApps"
                 :key="`${app.name}:${app.route}`"
-                :href="app.route"
+                :href="resolveAsset(app.route)"
                 role="menuitem"
                 class="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
                 :class="app.name === 'mailclient' ? 'bg-[#f6f6f3] font-medium' : ''"
                 :data-testid="`app-switch-${app.name}`"
-                @click="closeMenu"
+                @click="handleAppRouteClick($event, app.route, app.name)"
               >
                 <img
-                  :src="app.logo"
+                  :src="resolveAsset(app.logo)"
                   :alt="app.title"
                   class="h-5 w-5 shrink-0 rounded object-contain"
                 />
@@ -219,11 +258,11 @@ function unreadCountForAccount(accountName: string | null): number {
         </div>
 
         <a
-          href="/app"
+          :href="resolveAsset('/app')"
           role="menuitem"
           class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
           data-testid="app-switcher-desk"
-          @click="closeMenu"
+          @click="handleAppRouteClick($event, '/app')"
         >
           <ExternalLink class="h-4 w-4 text-[#5c5c57]" />
           <span>Frappe Desk</span>
@@ -258,6 +297,20 @@ function unreadCountForAccount(accountName: string | null): number {
         </button>
 
         <div class="my-1 border-t border-[#efefe9]" />
+
+        <button
+          v-if="store.isDesktop"
+          type="button"
+          role="menuitem"
+          class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          data-testid="app-switcher-server"
+          @click="openSwitchServerFromMenu"
+        >
+          <span class="flex min-w-0 items-center gap-2.5">
+            <Server class="h-4 w-4 shrink-0 text-[#5c5c57]" />
+            <span class="truncate">{{ serverDisplayHost || "Switch server" }}</span>
+          </span>
+        </button>
 
         <button
           type="button"

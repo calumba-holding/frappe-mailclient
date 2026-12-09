@@ -27,8 +27,14 @@ watch(
       return;
     }
     const draft = store.activeDraft;
+    const prefill = store.composePrefill;
     const conv = store.activeConversation;
-    if (draft && draft.draft_state !== "sent" && draft.draft_state !== "discarded") {
+    if (prefill) {
+      account.value = store.selectedAccount || store.enabledAccounts[0]?.name || "";
+      toField.value = prefill.to;
+      subjectField.value = prefill.subject;
+      bodyField.value = prefill.body;
+    } else if (draft && draft.draft_state !== "sent" && draft.draft_state !== "discarded") {
       account.value =
         draft.email_account ||
         conv?.thread.email_account ||
@@ -73,7 +79,7 @@ async function handleSaveDraft(): Promise<{ name: string; payload_sha256: string
     .join("");
   const saved = await store.saveDraft({
     email_account: account.value,
-    thread_id: store.activeConversation?.thread.thread_id ?? null,
+    thread_id: store.composePrefill ? null : (store.activeConversation?.thread.thread_id ?? null),
     draft_id: store.activeDraft?.name ?? null,
     recipients,
     subject: subjectField.value,
@@ -126,7 +132,13 @@ onUnmounted(clearTimer);
     <div class="flex items-center justify-between border-b border-[#e5e5e0] bg-[#f6f6f3] px-4 py-2.5">
       <div class="flex items-center gap-2">
         <span class="text-[13px] font-semibold text-[#141413]">
-          {{ store.activeDraft?.actor_kind === "mcp_agent" ? "Review agent draft" : "Compose reply" }}
+          {{
+            store.activeDraft?.actor_kind === "mcp_agent"
+              ? "Review agent draft"
+              : store.composePrefill
+                ? "New message"
+                : "Compose reply"
+          }}
         </span>
         <span
           v-if="store.activeDraft?.payload_sha256"

@@ -210,6 +210,18 @@ export interface FrappeAppEntry {
   readonly route: string;
 }
 
+export interface TeammateSummary {
+  readonly name: string;
+  readonly full_name: string;
+  readonly user_image: string;
+}
+
+export interface ComposePrefill {
+  readonly to: string;
+  readonly subject: string;
+  readonly body: string;
+}
+
 export interface BootPayload {
   readonly user: string;
   readonly user_full_name: string;
@@ -217,7 +229,9 @@ export interface BootPayload {
   readonly brand_name: string;
   readonly brand_logo: string;
   readonly apps: readonly FrappeAppEntry[];
+  readonly teammates: readonly TeammateSummary[];
   readonly user_settings: Record<string, unknown>;
   readonly csrf_token: string;
   readonly sitename: string;
+  readonly socketio_url?: string;
 }

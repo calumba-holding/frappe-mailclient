@@ -191,6 +191,7 @@ defineExpose({ focusSearch });
       v-else
       class="border-b border-[#e5e5e0] px-3 py-2"
       :class="isWideLayout ? 'flex flex-wrap items-center justify-between gap-2.5' : ''"
+      :data-tauri-drag-region="store.isNativeMac ? '' : undefined"
     >
       <div
         v-if="store.activeFolder === 'inbox' && store.settings.enableSplitInbox"
