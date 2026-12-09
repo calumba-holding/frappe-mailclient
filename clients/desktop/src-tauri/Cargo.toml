@@ -1,6 +1,6 @@
 [package]
 name = "frappe-mailclient-desktop"
-version = "0.1.0"
+version = "0.1.1"
 description = "Native macOS desktop shell for Frappe Mailclient"
 authors = ["Frappe Mailclient Contributors"]
 edition = "2021"

@@ -6,6 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-09
+
+### Added
+
+- **desk:** ship Frappe v16 Desktop Icon for Frappe Mail (`b0ff6a0`)
+
+### Fixed
+
+- **accounts:** preserve User Email grants when User Permission rows exist (`ca7bff4`)
+- **ci:** update repository guard to calumba-holding/frappe-mailclient after transfer (`3325c7b`)
+
+### Other
+
+- **gp01:** refresh manifest after User Email grant fix (`82598cd`)
+
 ## [0.1.0] - 2026-12-09
 
 ### Added
