@@ -60,6 +60,12 @@ function handleKeydown(event: KeyboardEvent): void {
     return;
   }
 
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "b") {
+    event.preventDefault();
+    store.updateSettings({ sidebarCollapsed: !store.settings.sidebarCollapsed });
+    return;
+  }
+
   if (event.key === "Escape") {
     const hadOverlay =
       store.showCommandPalette ||

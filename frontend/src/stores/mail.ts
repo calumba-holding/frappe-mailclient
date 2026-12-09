@@ -96,6 +96,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   showContextLens: true,
   showKeyboardHints: true,
   splitListPercent: 38,
+  sidebarCollapsed: false,
 };
 
 function settingsStorageKey(user: string): string {
@@ -125,6 +126,10 @@ function loadUserSettings(user: string): AppSettings {
           ? parsed.showKeyboardHints
           : DEFAULT_SETTINGS.showKeyboardHints,
       splitListPercent: Math.min(72, Math.max(22, Math.round(rawSplit))),
+      sidebarCollapsed:
+        typeof parsed.sidebarCollapsed === "boolean"
+          ? parsed.sidebarCollapsed
+          : DEFAULT_SETTINGS.sidebarCollapsed,
     };
   } catch {
     return DEFAULT_SETTINGS;

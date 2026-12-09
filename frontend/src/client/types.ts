@@ -166,6 +166,7 @@ export interface AppSettings {
   readonly showContextLens: boolean;
   readonly showKeyboardHints: boolean;
   readonly splitListPercent: number;
+  readonly sidebarCollapsed: boolean;
 }
 
 export interface FrappeAppEntry {

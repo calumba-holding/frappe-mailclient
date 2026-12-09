@@ -13,6 +13,8 @@ import {
   LayoutGrid,
   LogOut,
   Mail,
+  PanelLeftClose,
+  PanelLeftOpen,
   PenSquare,
   Pin,
   Settings,
@@ -91,6 +93,10 @@ const navItems: readonly NavEntry[] = [
   { id: "trashed", label: "Trash", shortcut: "#" },
 ];
 
+function toggleSidebar(): void {
+  store.updateSettings({ sidebarCollapsed: !store.settings.sidebarCollapsed });
+}
+
 function selectFolder(folder: ViewFolder): void {
   store.activeFolder = folder;
 }
@@ -108,18 +114,21 @@ function unreadCountForAccount(accountName: string | null): number {
 
 <template>
   <aside
-    class="flex h-full w-[224px] shrink-0 flex-col border-r border-[#e5e5e0] bg-[#f6f6f3] select-none"
+    class="flex h-full shrink-0 flex-col border-r border-[#e5e5e0] bg-[#f6f6f3] select-none"
+    :class="store.settings.sidebarCollapsed ? 'w-[56px]' : 'w-[224px]'"
     data-testid="nav-rail"
   >
     <div ref="switcherRef" class="relative px-2 pt-2.5 pb-1">
       <button
         type="button"
-        class="flex w-full items-center gap-2.5 rounded-lg border px-2 py-1.5 text-left"
-        :class="
+        class="flex w-full items-center rounded-lg border py-1.5 text-left"
+        :class="[
+          store.settings.sidebarCollapsed ? 'justify-center px-1' : 'gap-2.5 px-2',
           menuOpen
             ? 'border-[#e5e5e0] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.06)]'
-            : 'border-transparent hover:bg-white/75'
-        "
+            : 'border-transparent hover:bg-white/75',
+        ]"
+        :title="store.settings.sidebarCollapsed ? `${store.brandName} · ${store.currentUserFullName}` : undefined"
         :aria-expanded="menuOpen"
         aria-haspopup="menu"
         data-testid="app-switcher-trigger"
@@ -136,18 +145,20 @@ function unreadCountForAccount(accountName: string | null): number {
           />
           <Mail v-else class="h-4 w-4 text-[#1d4ed8]" />
         </div>
-        <div class="min-w-0 flex-1">
-          <div class="truncate text-[13.5px] font-semibold leading-tight text-[#141413]">
-            {{ store.brandName }}
+        <template v-if="!store.settings.sidebarCollapsed">
+          <div class="min-w-0 flex-1">
+            <div class="truncate text-[13.5px] font-semibold leading-tight text-[#141413]">
+              {{ store.brandName }}
+            </div>
+            <div class="truncate text-[11.5px] leading-tight text-[#5c5c57]">
+              {{ store.currentUserFullName }}
+            </div>
           </div>
-          <div class="truncate text-[11.5px] leading-tight text-[#5c5c57]">
-            {{ store.currentUserFullName }}
-          </div>
-        </div>
-        <ChevronDown
-          class="h-3.5 w-3.5 shrink-0 text-[#5c5c57]"
-          :class="menuOpen ? 'rotate-180' : ''"
-        />
+          <ChevronDown
+            class="h-3.5 w-3.5 shrink-0 text-[#5c5c57]"
+            :class="menuOpen ? 'rotate-180' : ''"
+          />
+        </template>
       </button>
 
       <div
@@ -264,14 +275,18 @@ function unreadCountForAccount(accountName: string | null): number {
     <div class="flex items-center gap-1.5 px-2 pb-2">
       <button
         type="button"
-        class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[#141413] px-2.5 py-1.5 text-[12px] font-medium text-white hover:bg-[#2a2a28]"
+        class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[#141413] py-1.5 text-[12px] font-medium text-white hover:bg-[#2a2a28]"
+        :class="store.settings.sidebarCollapsed ? 'px-0' : 'px-2.5'"
+        :title="store.settings.sidebarCollapsed ? 'Compose (c)' : undefined"
+        aria-label="Compose"
         data-testid="compose-button"
         @click="store.openReplyComposer()"
       >
-        <PenSquare class="h-3.5 w-3.5" />
-        <span>Compose</span>
+        <PenSquare class="h-3.5 w-3.5 shrink-0" />
+        <span v-if="!store.settings.sidebarCollapsed">Compose</span>
       </button>
       <button
+        v-if="!store.settings.sidebarCollapsed"
         type="button"
         class="inline-flex items-center justify-center rounded-md border border-[#e5e5e0] bg-white px-2 py-1.5 text-[11.5px] text-[#5c5c57] hover:border-[#cfcfc8] hover:text-[#141413]"
         title="Command palette (⌘K)"
@@ -288,12 +303,15 @@ function unreadCountForAccount(accountName: string | null): number {
           v-for="item in navItems"
           :key="item.id"
           type="button"
-          class="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-[13px] transition-colors"
-          :class="
+          class="relative flex w-full items-center rounded-md py-1.5 text-left text-[13px] transition-colors"
+          :class="[
+            store.settings.sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-2.5',
             store.activeFolder === item.id
               ? 'bg-white font-medium text-[#141413] shadow-[0_1px_2px_rgba(0,0,0,0.04)]'
-              : 'text-[#444440] hover:bg-[#ecece7]'
-          "
+              : 'text-[#444440] hover:bg-[#ecece7]',
+          ]"
+          :title="store.settings.sidebarCollapsed ? `${item.label} (${item.shortcut})` : undefined"
+          :aria-label="item.label"
           :data-testid="`nav-${item.id}`"
           @click="selectFolder(item.id)"
         >
@@ -306,9 +324,17 @@ function unreadCountForAccount(accountName: string | null): number {
             <Star v-else-if="item.id === 'starred'" class="h-3.5 w-3.5 text-[#5c5c57]" />
             <Archive v-else-if="item.id === 'archived'" class="h-3.5 w-3.5 text-[#5c5c57]" />
             <Trash2 v-else class="h-3.5 w-3.5 text-[#5c5c57]" />
-            <span>{{ item.label }}</span>
+            <span v-if="!store.settings.sidebarCollapsed">{{ item.label }}</span>
           </span>
-          <span class="flex items-center gap-1.5">
+          <span
+            v-if="store.settings.sidebarCollapsed && item.id === 'inbox' && unreadCountForAccount(store.selectedAccount) > 0"
+            class="absolute right-1.5 top-1 h-1.5 w-1.5 rounded-full bg-[#1d4ed8]"
+          />
+          <span
+            v-else-if="store.settings.sidebarCollapsed && item.id === 'proposals' && store.pendingProposalCount > 0"
+            class="absolute right-1.5 top-1 h-1.5 w-1.5 rounded-full bg-[#b45309]"
+          />
+          <span v-else-if="!store.settings.sidebarCollapsed" class="flex items-center gap-1.5">
             <span
               v-if="item.id === 'inbox' && unreadCountForAccount(store.selectedAccount) > 0"
               class="rounded bg-[#1d4ed8] px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-white"
@@ -334,7 +360,7 @@ function unreadCountForAccount(accountName: string | null): number {
         </button>
       </div>
 
-      <div class="mt-5 border-t border-[#e5e5e0] pt-3">
+      <div v-if="!store.settings.sidebarCollapsed" class="mt-5 border-t border-[#e5e5e0] pt-3">
         <div class="flex items-center justify-between px-2.5 pb-1.5">
           <span class="text-[11px] font-medium text-[#5c5c57]">Accounts</span>
           <button
@@ -385,29 +411,36 @@ function unreadCountForAccount(accountName: string | null): number {
       </div>
     </nav>
 
-    <div class="border-t border-[#e5e5e0] px-3 py-2.5 text-[11.5px] text-[#5c5c57]">
-      <div class="flex items-center justify-between gap-2">
+    <div class="border-t border-[#e5e5e0] p-2 text-[11.5px] text-[#5c5c57]">
+      <button
+        type="button"
+        class="flex w-full items-center rounded-md py-1.5 text-[12.5px] text-[#444440] hover:bg-[#ecece7] hover:text-[#141413]"
+        :class="store.settings.sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-2'"
+        :title="store.settings.sidebarCollapsed ? 'Expand sidebar (⌘B)' : 'Collapse sidebar (⌘B)'"
+        :aria-label="store.settings.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'"
+        data-testid="sidebar-collapse-toggle"
+        @click="toggleSidebar"
+      >
+        <span class="flex items-center gap-2">
+          <PanelLeftOpen v-if="store.settings.sidebarCollapsed" class="h-4 w-4 text-[#5c5c57]" />
+          <PanelLeftClose v-else class="h-4 w-4 text-[#5c5c57]" />
+          <span v-if="!store.settings.sidebarCollapsed">Collapse</span>
+        </span>
+        <kbd v-if="!store.settings.sidebarCollapsed && store.settings.showKeyboardHints" class="mc-key">⌘B</kbd>
+      </button>
+
+      <div v-if="!store.settings.sidebarCollapsed" class="mt-1.5 px-2 pt-1.5 border-t border-[#ecece7]">
         <div class="truncate font-medium text-[#141413]" data-testid="current-user">
           {{ store.currentUser }}
         </div>
-        <button
-          type="button"
-          class="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-[11.5px] text-[#5c5c57] hover:bg-[#e8e8e2] hover:text-[#141413]"
-          title="Settings & Feature Flags (,)"
-          data-testid="open-settings-button"
-          @click="store.showSettingsDialog = true"
+        <div
+          v-if="store.settings.showKeyboardHints"
+          class="mt-1.5 flex items-center justify-between whitespace-nowrap text-[11px] text-[#5c5c57]"
         >
-          <Settings class="h-3.5 w-3.5" />
-          <span>Settings</span>
-        </button>
-      </div>
-      <div
-        v-if="store.settings.showKeyboardHints"
-        class="mt-1.5 flex items-center justify-between whitespace-nowrap text-[11px] text-[#5c5c57]"
-      >
-        <span><kbd class="mc-key">j</kbd><kbd class="mc-key ml-0.5">k</kbd> move</span>
-        <span><kbd class="mc-key">e</kbd> archive</span>
-        <span><kbd class="mc-key">h</kbd> snooze</span>
+          <span><kbd class="mc-key">j</kbd><kbd class="mc-key ml-0.5">k</kbd> move</span>
+          <span><kbd class="mc-key">e</kbd> archive</span>
+          <span><kbd class="mc-key">h</kbd> snooze</span>
+        </div>
       </div>
     </div>
   </aside>

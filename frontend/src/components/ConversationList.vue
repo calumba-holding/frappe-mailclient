@@ -6,10 +6,8 @@ import {
   Check,
   Clock,
   MailOpen,
-  PanelBottom,
   Pin,
   Search,
-  SquareStack,
   Star,
   Trash2,
   X,
@@ -227,43 +225,6 @@ defineExpose({ focusSearch });
             class="w-full rounded-md border border-[#e5e5e0] bg-[#f8f8f6] py-1 pl-8 pr-2.5 text-[12.5px] text-[#141413] placeholder:text-[#7a7a74] focus:border-[#1d4ed8] focus:bg-white focus:outline-none"
             data-testid="search-input"
           />
-        </div>
-
-        <div
-          v-if="isWideLayout"
-          class="inline-flex shrink-0 items-center rounded-md border border-[#e5e5e0] bg-[#f8f8f6] p-0.5"
-          aria-label="Quick reading pane toggle"
-        >
-          <button
-            type="button"
-            class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] transition-colors"
-            :class="
-              store.settings.readerLayout === 'bottom'
-                ? 'bg-white font-medium text-[#141413] shadow-[0_1px_1px_rgba(0,0,0,0.06)]'
-                : 'text-[#5c5c57] hover:text-[#141413]'
-            "
-            title="Reading pane at bottom (v)"
-            data-testid="quick-layout-bottom"
-            @click="store.updateSettings({ readerLayout: 'bottom' })"
-          >
-            <PanelBottom class="h-3 w-3" />
-            <span>Bottom</span>
-          </button>
-          <button
-            type="button"
-            class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] transition-colors"
-            :class="
-              store.settings.readerLayout === 'modal'
-                ? 'bg-white font-medium text-[#141413] shadow-[0_1px_1px_rgba(0,0,0,0.06)]'
-                : 'text-[#5c5c57] hover:text-[#141413]'
-            "
-            title="Open conversations as modal (v)"
-            data-testid="quick-layout-modal"
-            @click="store.updateSettings({ readerLayout: 'modal' })"
-          >
-            <SquareStack class="h-3 w-3" />
-            <span>Modal</span>
-          </button>
         </div>
       </div>
     </div>

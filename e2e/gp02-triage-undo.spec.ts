@@ -32,8 +32,18 @@ test("GP-02: keyboard triage, natural-language snooze, undo, and <50ms warm late
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("app-switcher-menu")).toHaveCount(0);
 
+  // Collapse and expand left sidebar
+  await page.getByTestId("sidebar-collapse-toggle").click();
+  const collapsedNav = await page.getByTestId("nav-rail").boundingBox();
+  expect(collapsedNav?.width ?? 999).toBeLessThan(80);
+  await page.screenshot({ path: "proof/ui-audit/13-sidebar-collapsed.png" });
+  await page.getByTestId("sidebar-collapse-toggle").click();
+  const expandedNav = await page.getByTestId("nav-rail").boundingBox();
+  expect(expandedNav?.width ?? 0).toBeGreaterThan(180);
+
   // Open App Settings & Feature Flags -> switch reading pane to Modal mode
-  await page.getByTestId("open-settings-button").click();
+  await page.getByTestId("app-switcher-trigger").click();
+  await page.getByTestId("app-switcher-settings").click();
   await expect(page.getByTestId("settings-dialog")).toBeVisible();
   await page.screenshot({ path: "proof/ui-audit/08-settings-feature-flags.png" });
   await page.getByTestId("setting-layout-modal").click();
@@ -48,8 +58,11 @@ test("GP-02: keyboard triage, natural-language snooze, undo, and <50ms warm late
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("reader-modal")).toHaveCount(0);
 
-  // Switch back to Bottom pane via quick toggle
-  await page.getByTestId("quick-layout-bottom").click();
+  // Switch back to Bottom pane via App Settings
+  await page.keyboard.press(",");
+  await expect(page.getByTestId("settings-dialog")).toBeVisible();
+  await page.getByTestId("setting-layout-bottom").click();
+  await page.getByTestId("settings-close").click();
   await expect(page.getByTestId("bottom-reader-pane")).toBeVisible();
 
   // Multi-select with Shift+ArrowDown / Shift+ArrowUp from top row, then Superhuman bulk Archive (e) + bulk Undo (z)
