@@ -46,12 +46,12 @@ async function confirm(): Promise<void> {
 <template>
   <div
     v-if="store.showSnoozeDialog"
-    class="fixed inset-0 z-50 flex items-start justify-center bg-black/25 pt-28"
+    class="fixed inset-0 z-50 flex items-start justify-center bg-black/25 px-3 pt-20 md:pt-28"
     data-testid="snooze-dialog"
     @click.self="store.showSnoozeDialog = false"
   >
     <form
-      class="w-[420px] rounded-lg border border-[#d6d6d0] bg-white p-4 shadow-2xl"
+      class="w-full max-w-[420px] rounded-lg border border-[#d6d6d0] bg-white p-4 shadow-2xl"
       @submit.prevent="confirm"
     >
       <h2 class="text-[14px] font-semibold text-[#141413]">

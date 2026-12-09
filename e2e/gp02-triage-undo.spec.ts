@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { openMailclient } from "./support";
+import { BASE_URL, loginFrappe, openMailclient } from "./support";
 
 test("GP-02: keyboard triage, natural-language snooze, undo, and <50ms warm latency budget", async ({
   browser,
@@ -194,6 +194,89 @@ test("GP-02: keyboard triage, natural-language snooze, undo, and <50ms warm late
     "proof/perf/latency-budget.json",
     `${JSON.stringify({ gate_ms: 50, measured: perf.summary, sample_count: perf.samples.length }, null, 2)}\n`,
   );
+
+  await ctx.close();
+});
+
+test("GP-02 mobile: responsive inbox, drawer, full-screen reader, context sheet, settings, and composer", async ({
+  browser,
+}) => {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await loginFrappe(ctx.request, "alice@acme.example", "AlicePass123!");
+  const page = await ctx.newPage();
+  await page.goto(`${BASE_URL}/mailclient`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector('[data-testid="mobile-top-bar"]', { timeout: 15_000 });
+  await page.waitForSelector('[data-testid="thread-row-msg-so1042-root@nordwerk.example"]', {
+    timeout: 15_000,
+  });
+
+  // 1. Mobile Inbox: NavRail hidden, zero horizontal overflow
+  await expect(page.getByTestId("mobile-nav-drawer")).toHaveCount(0);
+  await expect(page.getByTestId("nav-rail")).toHaveCount(0);
+  const inboxOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  expect(inboxOverflow).toBeLessThanOrEqual(1);
+  fs.mkdirSync(path.resolve("proof/ui-audit"), { recursive: true });
+  await page.screenshot({ path: "proof/ui-audit/16-mobile-inbox.png" });
+
+  // 2. Mobile Navigation Drawer + inline Apps switcher
+  await page.getByTestId("mobile-menu-button").click();
+  await expect(page.getByTestId("mobile-nav-drawer")).toBeVisible();
+  await page.getByTestId("app-switcher-trigger").click();
+  await page.getByTestId("app-switcher-apps-trigger").click();
+  await expect(page.getByTestId("app-switcher-apps-list")).toBeVisible();
+  const drawerOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  expect(drawerOverflow).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: "proof/ui-audit/17-mobile-drawer.png" });
+  await page.getByTestId("mobile-nav-close").click();
+  await expect(page.getByTestId("mobile-nav-drawer")).toHaveCount(0);
+
+  // 3. Full-screen Mobile Reader (reader spans full viewport width, zero crushed column)
+  await page.getByTestId("thread-row-msg-so1042-root@nordwerk.example").click();
+  await expect(page.getByTestId("conversation-reader")).toBeVisible();
+  await expect(page.getByTestId("mobile-reader-back")).toBeVisible();
+  await expect(page.getByTestId("reader-subject")).toContainText("SO-1042");
+  const readerBox = await page.getByTestId("conversation-reader").boundingBox();
+  expect(readerBox?.width ?? 0).toBeGreaterThanOrEqual(380);
+  const readerOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  expect(readerOverflow).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: "proof/ui-audit/18-mobile-reader.png" });
+
+  // 4. Mobile Frappe Context Bottom Sheet
+  await page.getByTestId("mobile-context-button").click();
+  await expect(page.getByTestId("mobile-context-sheet")).toBeVisible();
+  await expect(page.getByTestId("context-lens-rail")).toBeVisible();
+  await page.screenshot({ path: "proof/ui-audit/19-mobile-context-sheet.png" });
+  await page.getByTestId("mobile-context-close").click();
+  await expect(page.getByTestId("mobile-context-sheet")).toHaveCount(0);
+
+  // Return to Inbox list
+  await page.getByTestId("mobile-reader-back").click();
+  await expect(page.getByTestId("mobile-top-bar")).toBeVisible();
+
+  // 5. Full-screen Mobile Settings Dialog
+  await page.getByTestId("mobile-menu-button").click();
+  await page.getByTestId("mobile-nav-settings").click();
+  await expect(page.getByTestId("settings-dialog")).toBeVisible();
+  const settingsOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  expect(settingsOverflow).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: "proof/ui-audit/20-mobile-settings.png" });
+  await page.getByTestId("settings-close").click();
+
+  // 6. Full-screen Mobile Composer Sheet
+  await page.getByTestId("mobile-compose-button").click();
+  await expect(page.getByTestId("composer-sheet")).toBeVisible();
+  const composerBox = await page.getByTestId("composer-sheet").boundingBox();
+  expect(composerBox?.width ?? 0).toBeGreaterThanOrEqual(380);
+  expect(composerBox?.width ?? 999).toBeLessThanOrEqual(392);
+  await page.screenshot({ path: "proof/ui-audit/21-mobile-composer.png" });
 
   await ctx.close();
 });

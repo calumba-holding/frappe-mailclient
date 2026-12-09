@@ -126,7 +126,12 @@ onUnmounted(clearTimer);
 <template>
   <div
     v-if="store.showComposer"
-    class="fixed bottom-4 right-4 z-40 flex w-[560px] flex-col rounded-lg border border-[#d6d6d0] bg-white shadow-xl"
+    class="fixed flex flex-col bg-white"
+    :class="
+      store.isMobileViewport
+        ? 'inset-0 z-50 h-dvh w-full rounded-none'
+        : 'bottom-4 right-4 z-40 w-[560px] rounded-lg border border-[#d6d6d0] shadow-xl'
+    "
     data-testid="composer-sheet"
   >
     <div class="flex items-center justify-between border-b border-[#e5e5e0] bg-[#f6f6f3] px-4 py-2.5">
@@ -160,12 +165,12 @@ onUnmounted(clearTimer);
 
     <div class="space-y-2 border-b border-[#efefe9] px-4 py-2.5 text-[12.5px]">
       <div class="flex items-center gap-2">
-        <label class="w-16 text-[#7a7a74]" for="mc-from">From</label>
+        <label class="w-14 shrink-0 text-[#7a7a74]" for="mc-from">From</label>
         <select
           id="mc-from"
           v-model="account"
           :disabled="store.enabledAccounts.length === 0"
-          class="flex-1 rounded border border-[#e5e5e0] bg-white px-2 py-1 text-[#141413] disabled:bg-[#f6f6f3] disabled:text-[#7a7a74]"
+          class="min-w-0 flex-1 rounded border border-[#e5e5e0] bg-white px-2 py-1 text-[#141413] disabled:bg-[#f6f6f3] disabled:text-[#7a7a74]"
           data-testid="composer-account"
         >
           <option v-if="store.enabledAccounts.length === 0" value="">
@@ -177,23 +182,23 @@ onUnmounted(clearTimer);
         </select>
       </div>
       <div class="flex items-center gap-2">
-        <label class="w-16 text-[#7a7a74]" for="mc-to">To</label>
+        <label class="w-14 shrink-0 text-[#7a7a74]" for="mc-to">To</label>
         <input
           id="mc-to"
           v-model="toField"
           type="text"
           placeholder="recipient@company.com"
-          class="flex-1 rounded border border-[#e5e5e0] px-2 py-1 text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+          class="min-w-0 flex-1 rounded border border-[#e5e5e0] px-2 py-1 text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
           data-testid="composer-to"
         />
       </div>
       <div class="flex items-center gap-2">
-        <label class="w-16 text-[#7a7a74]" for="mc-subject">Subject</label>
+        <label class="w-14 shrink-0 text-[#7a7a74]" for="mc-subject">Subject</label>
         <input
           id="mc-subject"
           v-model="subjectField"
           type="text"
-          class="flex-1 rounded border border-[#e5e5e0] px-2 py-1 text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+          class="min-w-0 flex-1 rounded border border-[#e5e5e0] px-2 py-1 text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
           data-testid="composer-subject"
         />
       </div>
@@ -202,19 +207,30 @@ onUnmounted(clearTimer);
     <textarea
       v-model="bodyField"
       rows="7"
-      placeholder="Write your message. Press ⌘Enter to create a human Send Seal..."
+      :placeholder="
+        store.isMobileViewport
+          ? 'Write your message...'
+          : 'Write your message. Press ⌘Enter to create a human Send Seal...'
+      "
       class="w-full resize-none px-4 py-3 text-[13.5px] leading-relaxed text-[#141413] focus:outline-none"
+      :class="store.isMobileViewport ? 'min-h-0 flex-1' : ''"
       data-testid="composer-body"
       @keydown.meta.enter.prevent="handleSealAndSend"
       @keydown.ctrl.enter.prevent="handleSealAndSend"
     />
 
-    <div class="flex items-center justify-between border-t border-[#e5e5e0] bg-[#fafaf8] px-4 py-2.5">
+    <div
+      class="flex flex-wrap items-center gap-2 border-t border-[#e5e5e0] bg-[#fafaf8] px-4 py-2.5"
+      :class="[
+        isQueued || !store.isMobileViewport ? 'justify-between' : 'justify-end',
+        store.isMobileViewport ? 'pb-[max(0.75rem,env(safe-area-inset-bottom))]' : '',
+      ]"
+    >
       <div v-if="isQueued" class="flex items-center gap-2 text-[12px] text-[#15803d]" data-testid="undo-send-bar">
-        <Lock class="h-3.5 w-3.5" />
+        <Lock class="h-3.5 w-3.5 shrink-0" />
         <span>Sealed by {{ store.activeDraft?.sealed_by }} · Sending in {{ countdown }}s</span>
       </div>
-      <div v-else class="text-[11.5px] text-[#7a7a74]">
+      <div v-else-if="!store.isMobileViewport" class="text-[11.5px] text-[#7a7a74]">
         Human Send Seal required before outbound delivery
       </div>
 

@@ -44,11 +44,11 @@ async function pick(entity: ContextEntity): Promise<void> {
 <template>
   <div
     v-if="store.showLinkDialog"
-    class="fixed inset-0 z-50 flex items-start justify-center bg-black/25 pt-24"
+    class="fixed inset-0 z-50 flex items-start justify-center bg-black/25 px-3 pt-16 md:pt-24"
     data-testid="doctype-link-dialog"
     @click.self="store.showLinkDialog = false"
   >
-    <div class="w-[460px] overflow-hidden rounded-lg border border-[#d6d6d0] bg-white shadow-2xl">
+    <div class="w-full max-w-[460px] overflow-hidden rounded-lg border border-[#d6d6d0] bg-white shadow-2xl">
       <div class="border-b border-[#e5e5e0] p-3.5">
         <h2 class="text-[13.5px] font-semibold text-[#141413]">Link to Frappe DocType</h2>
         <input

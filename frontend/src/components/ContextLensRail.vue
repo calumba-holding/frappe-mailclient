@@ -24,7 +24,12 @@ function openDeskRoute(event: MouseEvent, route: string): void {
 <template>
   <aside
     v-if="store.activeConversation"
-    class="flex h-full w-[300px] shrink-0 flex-col border-l border-[#e5e5e0] bg-[#fafaf8] overflow-y-auto"
+    class="flex flex-col bg-[#fafaf8] overflow-y-auto"
+    :class="
+      store.isMobileViewport
+        ? 'w-full'
+        : 'h-full w-[300px] shrink-0 border-l border-[#e5e5e0]'
+    "
     data-testid="context-lens-rail"
   >
     <section class="border-b border-[#e5e5e0] p-3.5">
@@ -44,7 +49,12 @@ function openDeskRoute(event: MouseEvent, route: string): void {
         v-if="store.activeConversation.context_lens.linked_entities.length === 0"
         class="mt-2 text-[12px] text-[#7a7a74]"
       >
-        Not linked yet. Press <kbd class="mc-key">l</kbd> to add to a DocType Activity Log.
+        <template v-if="store.isMobileViewport">
+          Not linked yet. Tap + Link to add to a DocType Activity Log.
+        </template>
+        <template v-else>
+          Not linked yet. Press <kbd class="mc-key">l</kbd> to add to a DocType Activity Log.
+        </template>
       </div>
 
       <div v-else class="mt-2 space-y-1.5">
@@ -135,7 +145,12 @@ function openDeskRoute(event: MouseEvent, route: string): void {
         v-if="store.activeConversation.todos.length === 0"
         class="mt-2 text-[12px] text-[#7a7a74]"
       >
-        No tasks on this thread. Press <kbd class="mc-key">t</kbd> to assign a teammate or agent.
+        <template v-if="store.isMobileViewport">
+          No tasks on this thread. Tap + Assign to add a teammate or agent.
+        </template>
+        <template v-else>
+          No tasks on this thread. Press <kbd class="mc-key">t</kbd> to assign a teammate or agent.
+        </template>
       </div>
 
       <div v-else class="mt-2 space-y-1.5">

@@ -89,11 +89,11 @@ function executeSelected(idx?: number): void {
 <template>
   <div
     v-if="store.showCommandPalette"
-    class="fixed inset-0 z-50 flex items-start justify-center bg-black/25 pt-24"
+    class="fixed inset-0 z-50 flex items-start justify-center bg-black/25 px-3 pt-16 md:pt-24"
     data-testid="command-palette"
     @click.self="store.showCommandPalette = false"
   >
-    <div class="w-[520px] overflow-hidden rounded-lg border border-[#d6d6d0] bg-white shadow-2xl">
+    <div class="w-full max-w-[520px] overflow-hidden rounded-lg border border-[#d6d6d0] bg-white shadow-2xl">
       <div class="border-b border-[#e5e5e0] px-3.5 py-2.5">
         <input
           ref="inputRef"

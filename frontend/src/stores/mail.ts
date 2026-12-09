@@ -360,7 +360,22 @@ export const useMailStore = defineStore("mail", () => {
   const composePrefill = ref<ComposePrefill | null>(null);
   const settings = ref<AppSettings>(loadUserSettings(boot.user, boot.user_settings));
   const modalReaderOpen = ref<boolean>(false);
+  const isMobileViewport = ref<boolean>(
+    typeof window !== "undefined" ? window.innerWidth < 768 : false,
+  );
+  const mobileNavOpen = ref<boolean>(false);
+  const mobileReaderOpen = ref<boolean>(false);
+  const mobileContextOpen = ref<boolean>(false);
   let settingsSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function setMobileViewport(mobile: boolean): void {
+    isMobileViewport.value = mobile;
+    if (!mobile) {
+      mobileNavOpen.value = false;
+      mobileReaderOpen.value = false;
+      mobileContextOpen.value = false;
+    }
+  }
 
   function applyBootPayload(nextBoot: BootPayload, activateRustProfile = true): void {
     lastBootForSnapshot = nextBoot;
@@ -403,6 +418,9 @@ export const useMailStore = defineStore("mail", () => {
     activeDraft.value = null;
     composePrefill.value = null;
     modalReaderOpen.value = false;
+    mobileNavOpen.value = false;
+    mobileReaderOpen.value = false;
+    mobileContextOpen.value = false;
     pendingSyncCount.value = 0;
     conflictSyncCount.value = 0;
     isOffline.value = false;
@@ -845,7 +863,10 @@ export const useMailStore = defineStore("mail", () => {
   }
 
   async function openThread(threadId: string, startMs?: number): Promise<void> {
-    if (settings.value.readerLayout === "modal") {
+    if (isMobileViewport.value) {
+      mobileReaderOpen.value = true;
+      mobileContextOpen.value = false;
+    } else if (settings.value.readerLayout === "modal") {
       modalReaderOpen.value = true;
     }
     await selectThread(threadId, startMs);
@@ -1103,6 +1124,8 @@ export const useMailStore = defineStore("mail", () => {
       if (selectedRow && disabledAccountSet.value.has(selectedRow.email_account)) {
         selectedThreadId.value = null;
         modalReaderOpen.value = false;
+        mobileReaderOpen.value = false;
+        mobileContextOpen.value = false;
       }
       if (!selectedThreadId.value && visibleConversations.value.length > 0) {
         const first = visibleConversations.value[0];
@@ -1156,6 +1179,8 @@ export const useMailStore = defineStore("mail", () => {
         selectedThreadId.value = null;
         activeVerbs.value = [];
         modalReaderOpen.value = false;
+        mobileReaderOpen.value = false;
+        mobileContextOpen.value = false;
       }
     }
   }
@@ -1605,6 +1630,13 @@ export const useMailStore = defineStore("mail", () => {
     }
 
     if (selectedThreadId.value === threadId) {
+      if (
+        isMobileViewport.value &&
+        (action === "archive" || action === "trash" || action === "snooze")
+      ) {
+        mobileReaderOpen.value = false;
+        mobileContextOpen.value = false;
+      }
       const remaining = visibleConversations.value;
       const nextIdx =
         visibleIdxBefore >= 0 ? Math.min(visibleIdxBefore, remaining.length - 1) : 0;
@@ -2285,6 +2317,11 @@ export const useMailStore = defineStore("mail", () => {
     openNewComposer,
     settings,
     modalReaderOpen,
+    isMobileViewport,
+    mobileNavOpen,
+    mobileReaderOpen,
+    mobileContextOpen,
+    setMobileViewport,
     updateSettings,
     addCustomSplit,
     updateCustomSplit,

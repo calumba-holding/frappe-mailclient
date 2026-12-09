@@ -31,7 +31,7 @@ function previewDraftBody(args: Record<string, unknown>): string {
   <section
     class="flex h-full flex-col bg-white"
     :class="
-      store.settings.readerLayout === 'right'
+      !store.isMobileViewport && store.settings.readerLayout === 'right'
         ? 'w-[420px] shrink-0 border-r border-[#e5e5e0]'
         : 'w-full min-h-0 flex-1'
     "
@@ -59,7 +59,7 @@ function previewDraftBody(args: Record<string, unknown>): string {
       v-else
       class="flex-1 overflow-y-auto"
       :class="
-        store.settings.readerLayout === 'right'
+        !store.isMobileViewport && store.settings.readerLayout === 'right'
           ? 'divide-y divide-[#efefe9]'
           : 'grid grid-cols-1 gap-3 p-3.5 md:grid-cols-2'
       "
@@ -69,7 +69,7 @@ function previewDraftBody(args: Record<string, unknown>): string {
         :key="proposal.name"
         class="hover:bg-[#fafaf8]"
         :class="
-          store.settings.readerLayout === 'right'
+          !store.isMobileViewport && store.settings.readerLayout === 'right'
             ? 'px-4 py-3'
             : 'rounded-md border border-[#e5e5e0] bg-white p-3.5'
         "

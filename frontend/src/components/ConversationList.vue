@@ -32,8 +32,12 @@ const rows = computed(() => store.visibleConversations);
 const enabledCustomSplits = computed(() =>
   store.settings.customSplits.filter((split) => split.enabled),
 );
-const isWideLayout = computed(() => store.settings.readerLayout !== "right");
-const isCompactRow = computed(() => isWideLayout.value && store.settings.compactListRows);
+const isWideLayout = computed(
+  () => store.isMobileViewport || store.settings.readerLayout !== "right",
+);
+const isCompactRow = computed(
+  () => !store.isMobileViewport && isWideLayout.value && store.settings.compactListRows,
+);
 const selectedCount = computed(() => store.selectedThreadIds.length);
 
 const virtualizer = useVirtualizer(
@@ -113,13 +117,16 @@ defineExpose({ focusSearch });
         <span class="font-semibold text-[#1e3a8a]" data-testid="bulk-selected-count">
           {{ selectedCount }} selected
         </span>
-        <span v-if="store.settings.showKeyboardHints" class="text-[11px] text-[#3b82f6]">
+        <span
+          v-if="store.settings.showKeyboardHints && !store.isMobileViewport"
+          class="text-[11px] text-[#3b82f6]"
+        >
           <kbd class="mc-key">⇧↑</kbd><kbd class="mc-key ml-0.5">⇧↓</kbd> extend ·
           <kbd class="mc-key">e</kbd> archive
         </span>
       </div>
 
-      <div class="flex items-center gap-1">
+      <div class="flex flex-wrap items-center gap-1">
         <button
           type="button"
           class="inline-flex items-center gap-1 rounded bg-[#141413] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#2a2a28]"
@@ -190,13 +197,25 @@ defineExpose({ focusSearch });
     <div
       v-else
       class="border-b border-[#e5e5e0] px-3 py-2"
-      :class="isWideLayout ? 'flex flex-wrap items-center justify-between gap-2.5' : ''"
+      :class="
+        store.isMobileViewport
+          ? 'flex flex-col gap-2'
+          : isWideLayout
+            ? 'flex flex-wrap items-center justify-between gap-2.5'
+            : ''
+      "
       :data-tauri-drag-region="store.isNativeMac ? '' : undefined"
     >
       <div
         v-if="store.activeFolder === 'inbox' && store.settings.enableSplitInbox"
-        class="flex flex-wrap items-center gap-1"
-        :class="isWideLayout ? '' : 'order-2 mt-2'"
+        class="flex items-center gap-1"
+        :class="
+          store.isMobileViewport
+            ? 'flex-nowrap overflow-x-auto no-scrollbar pb-0.5'
+            : isWideLayout
+              ? 'flex-wrap'
+              : 'order-2 mt-2 flex-wrap'
+        "
         role="tablist"
         aria-label="Split inbox categories"
         data-testid="split-inbox-bar"
@@ -207,7 +226,7 @@ defineExpose({ focusSearch });
           type="button"
           role="tab"
           :aria-selected="store.activeSplit === split.id"
-          class="rounded px-2 py-0.5 text-[11.5px]"
+          class="shrink-0 rounded px-2.5 py-1 text-[11.5px] md:px-2 md:py-0.5"
           :class="
             store.activeSplit === split.id
               ? 'bg-[#141413] font-medium text-white'
@@ -225,7 +244,7 @@ defineExpose({ focusSearch });
           type="button"
           role="tab"
           :aria-selected="store.activeSplit === `custom:${customSplit.id}`"
-          class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11.5px]"
+          class="inline-flex shrink-0 items-center gap-1 rounded px-2.5 py-1 text-[11.5px] md:px-2 md:py-0.5"
           :class="
             store.activeSplit === `custom:${customSplit.id}`
               ? 'bg-[#1d4ed8] font-medium text-white'
@@ -245,7 +264,7 @@ defineExpose({ focusSearch });
 
         <button
           type="button"
-          class="rounded p-1 text-[#7a7a74] hover:bg-[#f0f0ec] hover:text-[#141413]"
+          class="shrink-0 rounded p-1 text-[#7a7a74] hover:bg-[#f0f0ec] hover:text-[#141413]"
           title="Manage custom split inboxes"
           aria-label="Manage custom split inboxes"
           data-testid="manage-splits-button"
@@ -255,14 +274,23 @@ defineExpose({ focusSearch });
         </button>
       </div>
 
-      <div class="flex items-center gap-2" :class="isWideLayout ? 'min-w-[260px] flex-1 max-w-md justify-end' : 'w-full'">
+      <div
+        class="flex items-center gap-2"
+        :class="
+          store.isMobileViewport
+            ? 'w-full'
+            : isWideLayout
+              ? 'min-w-[260px] flex-1 max-w-md justify-end'
+              : 'w-full'
+        "
+      >
         <div class="relative flex flex-1 items-center">
           <Search class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#7a7a74]" />
           <input
             ref="searchInputRef"
             v-model="store.searchQuery"
             type="search"
-            placeholder="Search mail (/)"
+            :placeholder="store.isMobileViewport ? 'Search mail...' : 'Search mail (/)'"
             class="w-full rounded-md border border-[#e5e5e0] bg-[#f8f8f6] py-1 pl-8 pr-2.5 text-[12.5px] text-[#141413] placeholder:text-[#7a7a74] focus:border-[#1d4ed8] focus:bg-white focus:outline-none"
             data-testid="search-input"
           />
@@ -316,7 +344,7 @@ defineExpose({ focusSearch });
             :class="
               store.isThreadMultiSelected(rows[vRow.index]!.thread_id)
                 ? 'bg-[#dbeafe]/75 border-l-2 border-l-[#1d4ed8]'
-                : store.selectedThreadId === rows[vRow.index]?.thread_id
+                : !store.isMobileViewport && store.selectedThreadId === rows[vRow.index]?.thread_id
                   ? 'bg-[#eff6ff] border-l-2 border-l-[#1d4ed8]'
                   : 'hover:bg-[#f9f9f7]'
             "
@@ -469,7 +497,7 @@ defineExpose({ focusSearch });
             :class="
               store.isThreadMultiSelected(rows[vRow.index]!.thread_id)
                 ? 'bg-[#dbeafe]/75 border-l-2 border-l-[#1d4ed8]'
-                : store.selectedThreadId === rows[vRow.index]?.thread_id
+                : !store.isMobileViewport && store.selectedThreadId === rows[vRow.index]?.thread_id
                   ? 'bg-[#eff6ff] border-l-2 border-l-[#1d4ed8]'
                   : 'hover:bg-[#f9f9f7]'
             "
@@ -515,6 +543,7 @@ defineExpose({ focusSearch });
                 </div>
                 <div class="flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-[#7a7a74]">
                   <button
+                    v-if="!store.isMobileViewport"
                     type="button"
                     class="hidden rounded p-0.5 text-[#444440] hover:bg-[#e5e5e0] group-hover:inline-flex"
                     title="Archive (e)"

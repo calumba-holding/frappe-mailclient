@@ -26,7 +26,7 @@ function openDeskRoute(event: MouseEvent, route: string): void {
   <section
     class="flex h-full flex-col bg-white"
     :class="
-      store.settings.readerLayout === 'right'
+      !store.isMobileViewport && store.settings.readerLayout === 'right'
         ? 'w-[420px] shrink-0 border-r border-[#e5e5e0]'
         : 'w-full min-h-0 flex-1'
     "

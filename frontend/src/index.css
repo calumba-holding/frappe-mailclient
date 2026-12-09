@@ -44,6 +44,26 @@ kbd.mc-key {
   line-height: 1.6;
   color: #1f1f1d;
   word-break: break-word;
+  overflow-wrap: anywhere;
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.mc-mail-body img,
+.mc-mail-body video,
+.mc-mail-body svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.mc-mail-body table {
+  max-width: 100%;
+  border-collapse: collapse;
+}
+
+.mc-mail-body pre {
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .mc-mail-body p {
@@ -60,4 +80,13 @@ kbd.mc-key {
   padding-left: 0.75rem;
   border-left: 2px solid #d6d6d0;
   color: #5c5c57;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }

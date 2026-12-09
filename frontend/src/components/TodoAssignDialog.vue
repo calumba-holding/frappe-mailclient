@@ -54,12 +54,12 @@ async function submit(): Promise<void> {
 <template>
   <div
     v-if="store.showTodoDialog"
-    class="fixed inset-0 z-50 flex items-start justify-center bg-black/25 pt-24"
+    class="fixed inset-0 z-50 flex items-start justify-center bg-black/25 px-3 pt-16 md:pt-24"
     data-testid="todo-assign-dialog"
     @click.self="store.showTodoDialog = false"
   >
     <form
-      class="w-[440px] rounded-lg border border-[#d6d6d0] bg-white p-4 shadow-2xl"
+      class="w-full max-w-[440px] rounded-lg border border-[#d6d6d0] bg-white p-4 shadow-2xl"
       @submit.prevent="submit"
     >
       <h2 class="text-[14px] font-semibold text-[#141413]">Assign collaborative ToDo</h2>

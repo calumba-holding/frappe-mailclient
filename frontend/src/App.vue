@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from "vue";
-import { Loader2, X } from "lucide-vue-next";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { Loader2, Menu, PenSquare, X } from "lucide-vue-next";
 import NavRail from "@/components/NavRail.vue";
 import ConversationList from "@/components/ConversationList.vue";
 import ProposalLane from "@/components/ProposalLane.vue";
@@ -32,6 +32,26 @@ const pendingMailto = ref<ComposePrefill | null>(null);
 let pendingGoChord = false;
 let chordTimeout: ReturnType<typeof setTimeout> | null = null;
 const cleanupPlatformListeners: (() => void)[] = [];
+let mobileMediaQuery: MediaQueryList | null = null;
+
+function handleMobileMediaChange(event: MediaQueryListEvent): void {
+  store.setMobileViewport(event.matches);
+}
+
+const mobileHeaderTitle = computed<string>(() => {
+  if (store.activeFolder === "proposals") return "Proposals";
+  if (store.activeFolder === "todos") return "Assigned ToDos";
+  if (store.activeFolder === "snoozed") return "Snoozed";
+  if (store.activeFolder === "pinned") return "Pinned";
+  if (store.activeFolder === "starred") return "Starred";
+  if (store.activeFolder === "archived") return "Archive";
+  if (store.activeFolder === "trashed") return "Trash";
+  if (store.selectedAccount) {
+    const match = store.accounts.find((a) => a.name === store.selectedAccount);
+    return match?.label || store.selectedAccount;
+  }
+  return "Inbox";
+});
 
 function handleSplitMove(moveEvent: MouseEvent): void {
   const container = splitContainerRef.value;
@@ -125,13 +145,19 @@ function handleKeydown(event: KeyboardEvent): void {
       store.showSnoozeDialog ||
       store.showLinkDialog ||
       store.showTodoDialog ||
-      store.modalReaderOpen;
+      store.modalReaderOpen ||
+      store.mobileContextOpen ||
+      store.mobileNavOpen ||
+      store.mobileReaderOpen;
     store.showCommandPalette = false;
     store.showSettingsDialog = false;
     store.showSnoozeDialog = false;
     store.showLinkDialog = false;
     store.showTodoDialog = false;
     store.modalReaderOpen = false;
+    store.mobileContextOpen = false;
+    store.mobileNavOpen = false;
+    store.mobileReaderOpen = false;
     if (!hadOverlay && store.selectedThreadIds.length > 0) {
       store.clearMultiSelection();
     } else if (!hadOverlay && store.toast) {
@@ -314,6 +340,9 @@ watch(
 );
 
 onMounted(() => {
+  mobileMediaQuery = window.matchMedia("(max-width: 767px)");
+  store.setMobileViewport(mobileMediaQuery.matches);
+  mobileMediaQuery.addEventListener("change", handleMobileMediaChange);
   if (!store.isDesktop) {
     registerWebMcpTools(store);
   }
@@ -354,6 +383,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  mobileMediaQuery?.removeEventListener("change", handleMobileMediaChange);
   realtime.disconnect();
   window.removeEventListener("keydown", handleKeydown);
   for (const unlisten of cleanupPlatformListeners.splice(0, cleanupPlatformListeners.length)) {
@@ -381,74 +411,167 @@ onUnmounted(() => {
 
   <div
     v-else
-    class="flex h-screen w-screen overflow-hidden bg-white text-[#141413]"
-    :class="isResizingSplit ? 'select-none cursor-row-resize' : ''"
+    class="flex h-dvh w-screen overflow-hidden bg-white text-[#141413]"
+    :class="[
+      isResizingSplit ? 'select-none cursor-row-resize' : '',
+      store.isMobileViewport ? 'flex-col' : '',
+    ]"
   >
-    <NavRail />
-
-    <div
-      v-if="store.settings.readerLayout === 'bottom'"
-      ref="splitContainerRef"
-      class="flex min-w-0 flex-1 flex-col overflow-hidden"
-      data-testid="layout-bottom"
-    >
-      <div
-        class="flex min-h-[160px] shrink-0 flex-col overflow-hidden"
-        :style="{ height: `${store.settings.splitListPercent}%` }"
+    <template v-if="store.isMobileViewport">
+      <header
+        v-if="!store.mobileReaderOpen"
+        class="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[#e5e5e0] bg-[#f6f6f3] px-2.5"
+        data-testid="mobile-top-bar"
       >
-        <ProposalLane v-if="store.activeFolder === 'proposals'" />
+        <div class="flex min-w-0 items-center gap-1.5">
+          <button
+            type="button"
+            class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#141413] hover:bg-[#e8e8e2]"
+            aria-label="Open navigation"
+            data-testid="mobile-menu-button"
+            @click="store.mobileNavOpen = true"
+          >
+            <Menu class="h-5 w-5" />
+          </button>
+          <span class="truncate text-[15px] font-semibold tracking-tight text-[#141413]">
+            {{ mobileHeaderTitle }}
+          </span>
+          <span
+            v-if="store.activeFolder === 'inbox' && store.totalInboxUnread > 0"
+            class="shrink-0 rounded-full bg-[#1d4ed8] px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums text-white"
+          >
+            {{ store.totalInboxUnread }}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          class="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#141413] px-3 text-[12.5px] font-medium text-white hover:bg-[#2a2a28]"
+          aria-label="Compose"
+          data-testid="mobile-compose-button"
+          @click="store.openNewComposer()"
+        >
+          <PenSquare class="h-3.5 w-3.5" />
+          <span>Compose</span>
+        </button>
+      </header>
+
+      <div class="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="layout-mobile">
+        <ConversationReader
+          v-if="store.mobileReaderOpen && store.activeConversation"
+          ref="readerRef"
+        />
+        <ProposalLane v-else-if="store.activeFolder === 'proposals'" />
         <TodoWorkbench v-else-if="store.activeFolder === 'todos'" />
         <ConversationList v-else ref="listRef" />
       </div>
 
       <div
-        role="separator"
-        aria-orientation="horizontal"
-        aria-label="Resize reading pane"
-        class="group relative flex h-1.5 shrink-0 cursor-row-resize items-center justify-center bg-[#efefea] hover:bg-[#dbeafe] transition-colors"
-        data-testid="split-resizer"
-        @mousedown="startSplitResize"
+        v-if="store.mobileNavOpen"
+        class="fixed inset-0 z-40 flex bg-black/40"
+        data-testid="mobile-nav-drawer"
+        @click.self="store.mobileNavOpen = false"
       >
-        <span class="h-0.5 w-10 rounded-full bg-[#cfcfc8] group-hover:bg-[#1d4ed8]" />
+        <div class="h-full w-[280px] max-w-[84vw] shadow-2xl">
+          <NavRail />
+        </div>
       </div>
-
-      <div class="flex min-h-0 flex-1 overflow-hidden" data-testid="bottom-reader-pane">
-        <ConversationReader ref="readerRef" />
-        <ContextLensRail v-if="store.settings.showContextLens" />
-      </div>
-    </div>
-
-    <div
-      v-else-if="store.settings.readerLayout === 'modal'"
-      class="flex min-w-0 flex-1 flex-col overflow-hidden"
-      data-testid="layout-modal"
-    >
-      <ProposalLane v-if="store.activeFolder === 'proposals'" />
-      <TodoWorkbench v-else-if="store.activeFolder === 'todos'" />
-      <ConversationList v-else ref="listRef" />
 
       <div
-        v-if="store.modalReaderOpen && store.activeConversation"
-        class="fixed inset-0 z-40 flex items-center justify-center bg-black/35 p-5"
-        data-testid="reader-modal"
-        @click.self="store.modalReaderOpen = false"
+        v-if="store.mobileContextOpen && store.activeConversation"
+        class="fixed inset-0 z-40 flex items-end bg-black/40"
+        data-testid="mobile-context-sheet"
+        @click.self="store.mobileContextOpen = false"
       >
         <div
-          class="flex h-[88vh] w-full max-w-[1240px] overflow-hidden rounded-xl border border-[#e5e5e0] bg-white shadow-2xl"
+          class="flex max-h-[82dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-[#e5e5e0] bg-[#fafaf8] shadow-2xl"
         >
+          <div class="flex shrink-0 items-center justify-between border-b border-[#e5e5e0] bg-white px-4 py-3">
+            <span class="text-[14px] font-semibold text-[#141413]">Frappe Context</span>
+            <button
+              type="button"
+              class="rounded-md p-1.5 text-[#5c5c57] hover:bg-[#f0f0ec]"
+              aria-label="Close context sheet"
+              data-testid="mobile-context-close"
+              @click="store.mobileContextOpen = false"
+            >
+              <X class="h-4 w-4" />
+            </button>
+          </div>
+          <div class="min-h-0 flex-1 overflow-y-auto pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+            <ContextLensRail />
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <template v-else>
+      <NavRail />
+
+      <div
+        v-if="store.settings.readerLayout === 'bottom'"
+        ref="splitContainerRef"
+        class="flex min-w-0 flex-1 flex-col overflow-hidden"
+        data-testid="layout-bottom"
+      >
+        <div
+          class="flex min-h-[160px] shrink-0 flex-col overflow-hidden"
+          :style="{ height: `${store.settings.splitListPercent}%` }"
+        >
+          <ProposalLane v-if="store.activeFolder === 'proposals'" />
+          <TodoWorkbench v-else-if="store.activeFolder === 'todos'" />
+          <ConversationList v-else ref="listRef" />
+        </div>
+
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize reading pane"
+          class="group relative flex h-1.5 shrink-0 cursor-row-resize items-center justify-center bg-[#efefea] hover:bg-[#dbeafe] transition-colors"
+          data-testid="split-resizer"
+          @mousedown="startSplitResize"
+        >
+          <span class="h-0.5 w-10 rounded-full bg-[#cfcfc8] group-hover:bg-[#1d4ed8]" />
+        </div>
+
+        <div class="flex min-h-0 flex-1 overflow-hidden" data-testid="bottom-reader-pane">
           <ConversationReader ref="readerRef" />
           <ContextLensRail v-if="store.settings.showContextLens" />
         </div>
       </div>
-    </div>
 
-    <template v-else>
-      <ProposalLane v-if="store.activeFolder === 'proposals'" />
-      <TodoWorkbench v-else-if="store.activeFolder === 'todos'" />
-      <ConversationList v-else ref="listRef" />
+      <div
+        v-else-if="store.settings.readerLayout === 'modal'"
+        class="flex min-w-0 flex-1 flex-col overflow-hidden"
+        data-testid="layout-modal"
+      >
+        <ProposalLane v-if="store.activeFolder === 'proposals'" />
+        <TodoWorkbench v-else-if="store.activeFolder === 'todos'" />
+        <ConversationList v-else ref="listRef" />
 
-      <ConversationReader ref="readerRef" />
-      <ContextLensRail v-if="store.settings.showContextLens" />
+        <div
+          v-if="store.modalReaderOpen && store.activeConversation"
+          class="fixed inset-0 z-40 flex items-center justify-center bg-black/35 p-5"
+          data-testid="reader-modal"
+          @click.self="store.modalReaderOpen = false"
+        >
+          <div
+            class="flex h-[88vh] w-full max-w-[1240px] overflow-hidden rounded-xl border border-[#e5e5e0] bg-white shadow-2xl"
+          >
+            <ConversationReader ref="readerRef" />
+            <ContextLensRail v-if="store.settings.showContextLens" />
+          </div>
+        </div>
+      </div>
+
+      <template v-else>
+        <ProposalLane v-if="store.activeFolder === 'proposals'" />
+        <TodoWorkbench v-else-if="store.activeFolder === 'todos'" />
+        <ConversationList v-else ref="listRef" />
+
+        <ConversationReader ref="readerRef" />
+        <ContextLensRail v-if="store.settings.showContextLens" />
+      </template>
     </template>
 
     <ComposerSheet />
@@ -460,7 +583,7 @@ onUnmounted(() => {
 
     <div
       v-if="store.toast"
-      class="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2.5 rounded-md px-3.5 py-2 text-[12.5px] shadow-lg"
+      class="fixed bottom-4 left-1/2 z-50 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2.5 rounded-md px-3.5 py-2 text-[12.5px] shadow-lg"
       :class="
         store.toast.tone === 'error'
           ? 'bg-[#991b1b] text-white'

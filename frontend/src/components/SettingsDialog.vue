@@ -331,18 +331,18 @@ function setTab(tab: SettingsTab): void {
 <template>
   <div
     v-if="store.showSettingsDialog"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 md:p-6"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-0 md:p-6"
     data-testid="settings-dialog"
     @click.self="store.showSettingsDialog = false"
   >
     <div
-      class="flex h-[82vh] max-h-[740px] w-full max-w-[920px] flex-col overflow-hidden rounded-xl border border-[#e5e5e0] bg-white shadow-2xl"
+      class="flex h-dvh w-full flex-col overflow-hidden bg-white md:h-[82vh] md:max-h-[740px] md:max-w-[920px] md:rounded-xl md:border md:border-[#e5e5e0] md:shadow-2xl"
     >
-      <div class="flex shrink-0 items-center justify-between border-b border-[#e5e5e0] px-6 py-4">
-        <div>
+      <div class="flex shrink-0 items-center justify-between border-b border-[#e5e5e0] px-4 py-3 md:px-6 md:py-4">
+        <div class="min-w-0">
           <h2 class="text-[15.5px] font-semibold text-[#141413]">App Settings &amp; Feature Flags</h2>
-          <p class="text-[12px] text-[#5c5c57]">
-            Saved for {{ store.currentUser }} · Shortcut <kbd class="mc-key">,</kbd>
+          <p class="truncate text-[12px] text-[#5c5c57]">
+            Saved for {{ store.currentUser }}<span class="hidden md:inline"> · Shortcut <kbd class="mc-key">,</kbd></span>
           </p>
         </div>
         <button
@@ -356,15 +356,15 @@ function setTab(tab: SettingsTab): void {
         </button>
       </div>
 
-      <div class="flex min-h-0 flex-1 overflow-hidden">
+      <div class="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
         <nav
-          class="w-[216px] shrink-0 border-r border-[#e5e5e0] bg-[#fafaf8] p-3"
+          class="w-full shrink-0 border-b border-[#e5e5e0] bg-[#fafaf8] p-2 md:w-[216px] md:border-b-0 md:border-r md:p-3"
           aria-label="Settings categories"
         >
-          <div class="space-y-1">
+          <div class="flex gap-1 overflow-x-auto no-scrollbar md:block md:space-y-1">
             <button
               type="button"
-              class="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[13px]"
+              class="flex shrink-0 items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-[13px] md:w-full"
               :class="
                 store.settingsTab === 'general'
                   ? 'bg-white font-medium text-[#141413] shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
@@ -373,7 +373,7 @@ function setTab(tab: SettingsTab): void {
               data-testid="settings-tab-general"
               @click="setTab('general')"
             >
-              <span class="flex items-center gap-2.5">
+              <span class="flex items-center gap-2">
                 <SlidersHorizontal class="h-4 w-4 text-[#5c5c57]" />
                 <span>General</span>
               </span>
@@ -381,7 +381,7 @@ function setTab(tab: SettingsTab): void {
 
             <button
               type="button"
-              class="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[13px]"
+              class="flex shrink-0 items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-[13px] md:w-full"
               :class="
                 store.settingsTab === 'accounts'
                   ? 'bg-white font-medium text-[#141413] shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
@@ -390,7 +390,7 @@ function setTab(tab: SettingsTab): void {
               data-testid="settings-tab-accounts"
               @click="setTab('accounts')"
             >
-              <span class="flex items-center gap-2.5">
+              <span class="flex items-center gap-2">
                 <Mail class="h-4 w-4 text-[#5c5c57]" />
                 <span>Email Accounts</span>
               </span>
@@ -401,7 +401,7 @@ function setTab(tab: SettingsTab): void {
 
             <button
               type="button"
-              class="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[13px]"
+              class="flex shrink-0 items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-[13px] md:w-full"
               :class="
                 store.settingsTab === 'splits'
                   ? 'bg-white font-medium text-[#141413] shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
@@ -410,7 +410,7 @@ function setTab(tab: SettingsTab): void {
               data-testid="settings-tab-splits"
               @click="setTab('splits')"
             >
-              <span class="flex items-center gap-2.5">
+              <span class="flex items-center gap-2">
                 <Layers class="h-4 w-4 text-[#5c5c57]" />
                 <span>Split Inboxes</span>
               </span>
@@ -424,17 +424,17 @@ function setTab(tab: SettingsTab): void {
           </div>
         </nav>
 
-        <div class="flex-1 overflow-y-auto px-7 py-6">
+        <div class="flex-1 overflow-y-auto px-4 py-4 md:px-7 md:py-6">
           <div v-if="store.settingsTab === 'general'" class="space-y-6">
             <section>
-              <div class="flex items-center justify-between">
+              <div class="flex items-center justify-between gap-2">
                 <div>
                   <h3 class="text-[13.5px] font-semibold text-[#141413]">Reading pane placement</h3>
-                  <p class="text-[12px] text-[#5c5c57]">Choose where opened conversations are displayed.</p>
+                  <p class="text-[12px] text-[#5c5c57]">Choose where opened conversations are displayed on desktop.</p>
                 </div>
-                <span class="text-[11.5px] text-[#7a7a74]">Shortcut <kbd class="mc-key">v</kbd></span>
+                <span class="hidden shrink-0 text-[11.5px] text-[#7a7a74] md:inline">Shortcut <kbd class="mc-key">v</kbd></span>
               </div>
-              <div class="mt-3 grid grid-cols-3 gap-3">
+              <div class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
                 <button
                   v-for="opt in layoutOptions"
                   :key="opt.id"
@@ -504,7 +504,7 @@ function setTab(tab: SettingsTab): void {
             v-else-if="store.settingsTab === 'accounts'"
             data-testid="settings-accounts-section"
           >
-            <div class="flex items-center justify-between gap-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 class="text-[14px] font-semibold text-[#141413]">Email accounts</h3>
                 <p class="mt-0.5 text-[12px] text-[#5c5c57]">
@@ -588,10 +588,10 @@ function setTab(tab: SettingsTab): void {
                       <FolderSync class="h-3.5 w-3.5 text-[#5c5c57]" />
                       <span>IMAP writeback</span>
                     </div>
-                    <div class="flex items-center gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
                       <select
                         v-model="getImapDraft(acct.name).mode"
-                        class="rounded-md border border-[#d6d6d0] bg-white px-2.5 py-1 text-[12px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+                        class="w-full rounded-md border border-[#d6d6d0] bg-white px-2.5 py-1 text-[12px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none sm:w-auto"
                         :data-testid="`imap-mode-${acct.name}`"
                       >
                         <option value="off">Off (Frappe only)</option>
@@ -635,7 +635,7 @@ function setTab(tab: SettingsTab): void {
                     v-if="getImapDraft(acct.name).mode !== 'off'"
                     class="mt-3 space-y-2.5"
                   >
-                    <div class="grid grid-cols-3 gap-2.5">
+                    <div class="grid grid-cols-1 gap-2.5 md:grid-cols-3">
                       <div>
                         <label class="block text-[11px] font-medium text-[#5c5c57]">Archive folder</label>
                         <input
@@ -673,7 +673,7 @@ function setTab(tab: SettingsTab): void {
 
                     <div
                       v-if="getImapDraft(acct.name).mode === 'full_with_splits'"
-                      class="grid grid-cols-3 gap-2.5 border-t border-[#efefe9] pt-2.5"
+                      class="grid grid-cols-1 gap-2.5 border-t border-[#efefe9] pt-2.5 md:grid-cols-3"
                     >
                       <div>
                         <label class="block text-[11px] font-medium text-[#5c5c57]">
@@ -747,7 +747,7 @@ function setTab(tab: SettingsTab): void {
             </div>
 
             <section>
-              <div class="flex items-center justify-between gap-3">
+              <div class="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 class="text-[13.5px] font-semibold text-[#141413]">Custom Split Inboxes</h3>
                   <p class="mt-0.5 text-[12px] text-[#5c5c57]">
@@ -780,8 +780,8 @@ function setTab(tab: SettingsTab): void {
                   </span>
                 </div>
 
-                <div class="mt-3 grid grid-cols-2 gap-3">
-                  <div class="col-span-2">
+                <div class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div class="md:col-span-2">
                     <label class="block text-[11.5px] font-medium text-[#444440]" for="cs-name">
                       Split name
                     </label>
@@ -823,7 +823,7 @@ function setTab(tab: SettingsTab): void {
                     />
                   </div>
 
-                  <div class="col-span-2">
+                  <div class="md:col-span-2">
                     <label class="block text-[11.5px] font-medium text-[#444440]" for="cs-imap-folder">
                       IMAP folder (optional — syncs with Stalwart / Apple Mail / iPhone)
                     </label>
@@ -970,7 +970,7 @@ function setTab(tab: SettingsTab): void {
 
             <section class="border-t border-[#efefe9] pt-5">
               <h3 class="text-[13px] font-semibold text-[#141413]">Built-in splits</h3>
-              <div class="mt-2.5 grid grid-cols-2 gap-2.5">
+              <div class="mt-2.5 grid grid-cols-1 gap-2.5 md:grid-cols-2">
                 <div
                   v-for="item in builtInSplits"
                   :key="item.id"
@@ -985,7 +985,7 @@ function setTab(tab: SettingsTab): void {
         </div>
       </div>
 
-      <div class="flex shrink-0 items-center justify-between border-t border-[#e5e5e0] bg-[#fafaf8] px-6 py-3">
+      <div class="flex shrink-0 items-center justify-between border-t border-[#e5e5e0] bg-[#fafaf8] px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:px-6 md:pb-3">
         <button
           type="button"
           class="inline-flex items-center gap-1.5 rounded-md border border-[#d6d6d0] bg-white px-3 py-1.5 text-[12px] text-[#444440] hover:bg-[#f0f0ec]"

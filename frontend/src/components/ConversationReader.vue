@@ -3,9 +3,11 @@ import { computed, ref } from "vue";
 import DOMPurify from "dompurify";
 import {
   Archive,
+  ArrowLeft,
   Check,
   CheckSquare,
   Clock,
+  Layers,
   Link2,
   Maximize2,
   MessageSquare,
@@ -25,6 +27,12 @@ const commentInput = ref<string>("");
 const commentFieldRef = ref<HTMLInputElement | null>(null);
 const mentionActiveIdx = ref<number>(0);
 const mentionDismissedAt = ref<number | null>(null);
+
+const contextBadgeCount = computed<number>(() => {
+  const conv = store.activeConversation;
+  if (!conv) return 0;
+  return conv.context_lens.linked_entities.length + conv.todos.length;
+});
 
 interface MentionContext {
   readonly startIdx: number;
@@ -239,29 +247,52 @@ defineExpose({ focusComment });
     </div>
 
     <template v-else>
-      <header class="border-b border-[#e5e5e0] px-5 py-3">
-        <div class="flex items-center justify-between gap-3">
-          <div class="flex min-w-0 items-center gap-2">
-            <span class="shrink-0 rounded bg-[#f0f0ec] px-2 py-0.5 text-[11px] font-medium text-[#5c5c57]">
+      <header
+        class="border-b border-[#e5e5e0]"
+        :class="store.isMobileViewport ? 'px-3 py-2.5' : 'px-5 py-3'"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex min-w-0 items-center gap-1.5">
+            <button
+              v-if="store.isMobileViewport"
+              type="button"
+              class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#141413] hover:bg-[#f0f0ec]"
+              aria-label="Back to inbox"
+              data-testid="mobile-reader-back"
+              @click="
+                store.mobileReaderOpen = false;
+                store.mobileContextOpen = false;
+              "
+            >
+              <ArrowLeft class="h-4 w-4" />
+            </button>
+            <span
+              class="truncate rounded bg-[#f0f0ec] px-2 py-0.5 text-[11px] font-medium text-[#5c5c57]"
+              :class="store.isMobileViewport ? 'max-w-[110px]' : 'shrink-0'"
+            >
               {{ store.activeConversation.thread.email_account }}
             </span>
           </div>
 
-          <div class="flex shrink-0 items-center gap-1">
+          <div class="flex shrink-0 items-center gap-0.5 md:gap-1">
             <button
               type="button"
-              class="inline-flex items-center gap-1 rounded px-2 py-1 text-[12px] text-[#444440] hover:bg-[#f0f0ec]"
+              class="inline-flex items-center gap-1 rounded text-[12px] text-[#444440] hover:bg-[#f0f0ec]"
+              :class="store.isMobileViewport ? 'p-2' : 'px-2 py-1'"
               title="Archive (e)"
+              aria-label="Archive"
               data-testid="action-archive"
               @click="store.runTriage(store.activeConversation.thread.thread_id, 'archive')"
             >
               <Archive class="h-3.5 w-3.5" />
-              <span>Archive</span>
+              <span v-if="!store.isMobileViewport">Archive</span>
             </button>
             <button
               type="button"
-              class="inline-flex items-center gap-1 rounded px-2 py-1 text-[12px] text-[#444440] hover:bg-[#f0f0ec]"
+              class="inline-flex items-center gap-1 rounded text-[12px] text-[#444440] hover:bg-[#f0f0ec]"
+              :class="store.isMobileViewport ? 'p-2' : 'px-2 py-1'"
               title="Snooze (h)"
+              aria-label="Snooze"
               data-testid="action-snooze"
               @click="
                 store.snoozeMode = 'snooze';
@@ -269,9 +300,10 @@ defineExpose({ focusComment });
               "
             >
               <Clock class="h-3.5 w-3.5" />
-              <span>Snooze</span>
+              <span v-if="!store.isMobileViewport">Snooze</span>
             </button>
             <button
+              v-if="!store.isMobileViewport"
               type="button"
               class="inline-flex items-center gap-1 rounded px-2 py-1 text-[12px] text-[#444440] hover:bg-[#f0f0ec]"
               title="Link DocType (l)"
@@ -282,6 +314,7 @@ defineExpose({ focusComment });
               <span>Link</span>
             </button>
             <button
+              v-if="!store.isMobileViewport"
               type="button"
               class="inline-flex items-center gap-1 rounded px-2 py-1 text-[12px] text-[#444440] hover:bg-[#f0f0ec]"
               title="Assign ToDo (t)"
@@ -292,6 +325,7 @@ defineExpose({ focusComment });
               <span>ToDo</span>
             </button>
             <button
+              v-if="!store.isMobileViewport"
               type="button"
               class="rounded p-1.5 text-[#444440] hover:bg-[#f0f0ec]"
               title="Pin (p)"
@@ -306,8 +340,10 @@ defineExpose({ focusComment });
             </button>
             <button
               type="button"
-              class="rounded p-1.5 text-[#444440] hover:bg-[#f0f0ec]"
+              class="rounded text-[#444440] hover:bg-[#f0f0ec]"
+              :class="store.isMobileViewport ? 'p-2' : 'p-1.5'"
               title="Star (s)"
+              aria-label="Star"
               @click="
                 store.toggleFlag(
                   store.activeConversation.thread.thread_id,
@@ -322,61 +358,76 @@ defineExpose({ focusComment });
             </button>
             <button
               type="button"
-              class="rounded p-1.5 text-[#444440] hover:bg-[#f0f0ec]"
+              class="rounded text-[#444440] hover:bg-[#f0f0ec]"
+              :class="store.isMobileViewport ? 'p-2' : 'p-1.5'"
               title="Move to Trash (#)"
+              aria-label="Move to Trash"
               @click="store.runTriage(store.activeConversation.thread.thread_id, 'trash')"
             >
               <Trash2 class="h-3.5 w-3.5" />
             </button>
             <button
+              v-if="store.isMobileViewport && store.settings.showContextLens"
               type="button"
-              class="ml-1 inline-flex items-center gap-1 rounded-md bg-[#1d4ed8] px-2.5 py-1 text-[12px] font-medium text-white hover:bg-[#1e40af]"
+              class="inline-flex items-center gap-1 rounded-md border border-[#e5e5e0] bg-[#fafaf8] px-2 py-1 text-[11.5px] font-medium text-[#141413] hover:bg-[#f0f0ec]"
+              aria-label="Open Frappe Context"
+              data-testid="mobile-context-button"
+              @click="store.mobileContextOpen = true"
+            >
+              <Layers class="h-3.5 w-3.5 text-[#1d4ed8]" />
+              <span v-if="contextBadgeCount > 0" class="tabular-nums">{{ contextBadgeCount }}</span>
+            </button>
+            <button
+              type="button"
+              class="ml-0.5 inline-flex items-center gap-1 rounded-md bg-[#1d4ed8] px-2.5 py-1 text-[12px] font-medium text-white hover:bg-[#1e40af] md:ml-1"
               data-testid="action-reply"
               @click="store.openReplyComposer(store.activeConversation.thread.thread_id)"
             >
               <Reply class="h-3.5 w-3.5" />
               <span>Reply</span>
             </button>
-            <button
-              v-if="store.settings.readerLayout !== 'modal'"
-              type="button"
-              class="rounded p-1.5 text-[#5c5c57] hover:bg-[#f0f0ec] hover:text-[#141413]"
-              title="Open reading pane as modal"
-              data-testid="reader-pop-modal"
-              @click="
-                store.updateSettings({ readerLayout: 'modal' });
-                store.modalReaderOpen = true;
-              "
-            >
-              <Maximize2 class="h-3.5 w-3.5" />
-            </button>
-            <template v-else>
+            <template v-if="!store.isMobileViewport">
               <button
+                v-if="store.settings.readerLayout !== 'modal'"
                 type="button"
                 class="rounded p-1.5 text-[#5c5c57] hover:bg-[#f0f0ec] hover:text-[#141413]"
-                title="Dock reading pane to bottom"
-                data-testid="reader-dock-bottom"
-                @click="store.updateSettings({ readerLayout: 'bottom' })"
+                title="Open reading pane as modal"
+                data-testid="reader-pop-modal"
+                @click="
+                  store.updateSettings({ readerLayout: 'modal' });
+                  store.modalReaderOpen = true;
+                "
               >
-                <PanelBottom class="h-3.5 w-3.5" />
+                <Maximize2 class="h-3.5 w-3.5" />
               </button>
-              <button
-                type="button"
-                class="rounded p-1.5 text-[#5c5c57] hover:bg-[#f0f0ec] hover:text-[#141413]"
-                title="Close modal (Esc)"
-                aria-label="Close modal"
-                data-testid="reader-modal-close"
-                @click="store.modalReaderOpen = false"
-              >
-                <X class="h-4 w-4" />
-              </button>
+              <template v-else>
+                <button
+                  type="button"
+                  class="rounded p-1.5 text-[#5c5c57] hover:bg-[#f0f0ec] hover:text-[#141413]"
+                  title="Dock reading pane to bottom"
+                  data-testid="reader-dock-bottom"
+                  @click="store.updateSettings({ readerLayout: 'bottom' })"
+                >
+                  <PanelBottom class="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  class="rounded p-1.5 text-[#5c5c57] hover:bg-[#f0f0ec] hover:text-[#141413]"
+                  title="Close modal (Esc)"
+                  aria-label="Close modal"
+                  data-testid="reader-modal-close"
+                  @click="store.modalReaderOpen = false"
+                >
+                  <X class="h-4 w-4" />
+                </button>
+              </template>
             </template>
           </div>
         </div>
 
         <div class="mt-2 flex flex-wrap items-baseline justify-between gap-2">
           <h1
-            class="text-[17px] font-semibold leading-snug tracking-tight text-[#141413]"
+            class="min-w-0 break-words text-[16px] font-semibold leading-snug tracking-tight text-[#141413] md:text-[17px]"
             data-testid="reader-subject"
           >
             {{ store.activeConversation.thread.subject }}
@@ -392,7 +443,10 @@ defineExpose({ focusComment });
         </div>
       </header>
 
-      <div class="flex-1 overflow-y-auto px-5 py-4">
+      <div
+        class="flex-1 overflow-y-auto"
+        :class="store.isMobileViewport ? 'px-3.5 py-3' : 'px-5 py-4'"
+      >
         <div
           v-if="store.activeConversation.proposals.length > 0"
           class="mb-4 rounded-md border border-[#fde68a] bg-[#fffbeb] p-3"
@@ -404,7 +458,7 @@ defineExpose({ focusComment });
           <div
             v-for="prop in store.activeConversation.proposals"
             :key="prop.name"
-            class="mt-2 flex items-center justify-between gap-3 border-t border-[#fde68a] pt-2 first:border-t-0 first:pt-0"
+            class="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#fde68a] pt-2 first:border-t-0 first:pt-0"
           >
             <div class="min-w-0 text-[12.5px] text-[#78350f]">
               <span class="font-medium">{{ prop.op_kind }}</span>
@@ -434,7 +488,7 @@ defineExpose({ focusComment });
           class="mb-4 rounded-md border border-[#bfdbfe] bg-[#eff6ff] p-3"
           data-testid="inline-draft-banner"
         >
-          <div class="flex items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="text-[12.5px] font-medium text-[#1e3a8a]">
               Unsealed draft ({{ store.activeConversation.drafts[0]?.actor_kind }} ·
               {{ store.activeConversation.drafts[0]?.draft_state }})
@@ -462,12 +516,12 @@ defineExpose({ focusComment });
             class="border-b border-[#efefe9] pb-4 last:border-b-0"
             :data-testid="`message-${msg.name}`"
           >
-            <div class="flex items-baseline justify-between gap-2">
-              <div class="flex items-baseline gap-2">
+            <div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+              <div class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                 <span class="text-[13px] font-semibold text-[#141413]">
                   {{ msg.sender_full_name || msg.sender }}
                 </span>
-                <span class="text-[11.5px] text-[#7a7a74]">&lt;{{ msg.sender }}&gt;</span>
+                <span class="break-all text-[11.5px] text-[#7a7a74]">&lt;{{ msg.sender }}&gt;</span>
                 <span
                   v-if="msg.sent_or_received === 'Sent'"
                   class="rounded bg-[#f0fdf4] px-1.5 py-0.5 text-[10.5px] text-[#15803d]"
@@ -475,11 +529,11 @@ defineExpose({ focusComment });
                   Sent
                 </span>
               </div>
-              <span class="text-[11.5px] tabular-nums text-[#7a7a74]">
+              <span class="shrink-0 text-[11.5px] tabular-nums text-[#7a7a74]">
                 {{ formatMessageDate(msg.communication_date) }}
               </span>
             </div>
-            <div class="mt-0.5 text-[11.5px] text-[#7a7a74]">
+            <div class="mt-0.5 break-words text-[11.5px] text-[#7a7a74]">
               To: {{ msg.recipients }}<span v-if="msg.cc"> · Cc: {{ msg.cc }}</span>
             </div>
             <iframe
@@ -503,7 +557,7 @@ defineExpose({ focusComment });
           class="mt-6 rounded-md border border-[#e5e5e0] bg-[#f8f8f5] p-3.5"
           data-testid="internal-comments"
         >
-          <div class="flex items-center justify-between">
+          <div class="flex flex-wrap items-center justify-between gap-1">
             <div class="flex items-center gap-1.5 text-[12px] font-semibold text-[#141413]">
               <MessageSquare class="h-3.5 w-3.5 text-[#5c5c57]" />
               <span>Internal team notes</span>
@@ -528,7 +582,7 @@ defineExpose({ focusComment });
           <form class="relative mt-2.5 flex gap-2" @submit.prevent="submitComment">
             <div
               v-if="mentionCandidates.length > 0"
-              class="absolute bottom-full left-0 z-30 mb-1 w-[320px] rounded-lg border border-[#d6d6d0] bg-white p-1 shadow-lg"
+              class="absolute bottom-full left-0 z-30 mb-1 w-full max-w-[320px] rounded-lg border border-[#d6d6d0] bg-white p-1 shadow-lg"
               role="listbox"
               aria-label="Mention teammate"
               data-testid="mention-autocomplete"
@@ -555,14 +609,14 @@ defineExpose({ focusComment });
               ref="commentFieldRef"
               v-model="commentInput"
               type="text"
-              placeholder="Write an internal note with @mentions (m)..."
-              class="flex-1 rounded-md border border-[#d6d6d0] bg-white px-2.5 py-1.5 text-[12.5px] focus:border-[#1d4ed8] focus:outline-none"
+              placeholder="Write an internal note with @mentions..."
+              class="min-w-0 flex-1 rounded-md border border-[#d6d6d0] bg-white px-2.5 py-1.5 text-[12.5px] focus:border-[#1d4ed8] focus:outline-none"
               data-testid="comment-input"
               @keydown="handleCommentKeydown"
             />
             <button
               type="submit"
-              class="rounded-md bg-[#141413] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2a2a28]"
+              class="shrink-0 rounded-md bg-[#141413] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2a2a28]"
               data-testid="comment-submit"
             >
               Post note
