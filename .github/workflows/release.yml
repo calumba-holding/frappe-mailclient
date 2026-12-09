@@ -145,7 +145,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - uses: taiki-e/install-action@cargo-tauri
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: clients/desktop/src-tauri -> target
@@ -174,7 +173,7 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
         run: |
-          cargo tauri build --target "${{ matrix.target }}" --bundles dmg,app -- --locked
+          pnpm dlx @tauri-apps/cli@2.13.0 build --target "${{ matrix.target }}" --bundles dmg,app -- --locked
       - name: Stage normalized release artifacts
         env:
           VERSION: ${{ needs.verify.outputs.version }}
