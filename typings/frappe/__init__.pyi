@@ -12,6 +12,7 @@ class _Local:
     site: str
     request: Any
     response: dict[str, Any]
+    flags: Any
 
 class _DB:
     def commit(self) -> None: ...
@@ -38,6 +39,7 @@ class _Sessions:
 
 class DuplicateEntryError(Exception): ...
 class UniqueValidationError(Exception): ...
+class Redirect(Exception): ...
 
 session: _Session
 local: _Local

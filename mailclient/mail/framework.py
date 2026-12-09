@@ -15,7 +15,10 @@ def on_after_migrate() -> None:
 
 def on_communication_after_insert(doc: Any, method: str | None = None) -> None:
     _ = method
-    sync_communication_to_thread(doc, is_new=True)
+    try:
+        sync_communication_to_thread(doc, is_new=True)
+    except Exception:
+        frappe.log_error(title="Mailclient communication after_insert sync failed")
 
 
 def on_communication_on_update(doc: Any, method: str | None = None) -> None:
@@ -25,7 +28,10 @@ def on_communication_on_update(doc: Any, method: str | None = None) -> None:
     email_account = str(getattr(doc, "email_account", "") or "")
     if not email_account:
         return
-    sync_communication_to_thread(doc, is_new=False)
+    try:
+        sync_communication_to_thread(doc, is_new=False)
+    except Exception:
+        frappe.log_error(title="Mailclient communication on_update sync failed")
 
 
 def on_communication_on_trash(doc: Any, method: str | None = None) -> None:
@@ -33,14 +39,17 @@ def on_communication_on_trash(doc: Any, method: str | None = None) -> None:
     email_account = str(getattr(doc, "email_account", "") or "")
     if not email_account:
         return
-    record_event(
-        email_account=email_account,
-        thread_id="",
-        event_type="triage_updated",
-        actor_user=str(frappe.session.user or "Administrator"),
-        via="system",
-        payload={"action": "communication_trashed", "communication": str(doc.name)},
-    )
+    try:
+        record_event(
+            email_account=email_account,
+            thread_id="",
+            event_type="triage_updated",
+            actor_user=str(frappe.session.user or "Administrator"),
+            via="system",
+            payload={"action": "communication_trashed", "communication": str(doc.name)},
+        )
+    except Exception:
+        frappe.log_error(title="Mailclient communication on_trash sync failed")
 
 
 def on_todo_changed(doc: Any, method: str | None = None) -> None:
@@ -48,21 +57,24 @@ def on_todo_changed(doc: Any, method: str | None = None) -> None:
     todo_name = str(getattr(doc, "name", "") or "")
     if not todo_name or not frappe.db.exists("Mail Handoff", todo_name):
         return
-    handoff = frappe.get_doc("Mail Handoff", todo_name)
-    status = str(getattr(doc, "status", "Open") or "Open")
-    if status == "Closed" and handoff.status != "completed":
-        handoff.status = "completed"
-        handoff.save(ignore_permissions=True)
-    record_event(
-        email_account=str(handoff.email_account),
-        thread_id=str(handoff.thread_id),
-        event_type="todo_updated",
-        actor_user=str(frappe.session.user or "Administrator"),
-        via="system",
-        payload={
-            "todo_name": todo_name,
-            "status": status,
-            "allocated_to": str(getattr(doc, "allocated_to", "") or ""),
-            "handoff_status": str(handoff.status),
-        },
-    )
+    try:
+        handoff = frappe.get_doc("Mail Handoff", todo_name)
+        status = str(getattr(doc, "status", "Open") or "Open")
+        if status == "Closed" and handoff.status != "completed":
+            handoff.status = "completed"
+            handoff.save(ignore_permissions=True)
+        record_event(
+            email_account=str(handoff.email_account),
+            thread_id=str(handoff.thread_id),
+            event_type="todo_updated",
+            actor_user=str(frappe.session.user or "Administrator"),
+            via="system",
+            payload={
+                "todo_name": todo_name,
+                "status": status,
+                "allocated_to": str(getattr(doc, "allocated_to", "") or ""),
+                "handoff_status": str(handoff.status),
+            },
+        )
+    except Exception:
+        frappe.log_error(title="Mailclient ToDo hook sync failed")

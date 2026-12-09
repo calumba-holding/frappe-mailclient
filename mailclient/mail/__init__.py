@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         seal_and_queue_draft,
     )
     from mailclient.mail._core.conversations import (
+        backfill_recent_communications,
         get_conversation_detail,
         list_conversations,
         sync_communication_to_thread,
@@ -82,6 +83,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "seal_and_queue_draft": ("mailclient.mail._core.compose", "seal_and_queue_draft"),
     "cancel_queued_send": ("mailclient.mail._core.compose", "cancel_queued_send"),
     "release_sealed_draft": ("mailclient.mail._core.compose", "release_sealed_draft"),
+    "backfill_recent_communications": ("mailclient.mail._core.conversations", "backfill_recent_communications"),
     "list_conversations": ("mailclient.mail._core.conversations", "list_conversations"),
     "get_conversation_detail": ("mailclient.mail._core.conversations", "get_conversation_detail"),
     "sync_communication_to_thread": ("mailclient.mail._core.conversations", "sync_communication_to_thread"),
@@ -139,6 +141,7 @@ __all__ = [
     "apply_triage",
     "apply_user_flag",
     "assert_account_access",
+    "backfill_recent_communications",
     "cancel_queued_send",
     "claim_handoff",
     "create_or_update_draft",

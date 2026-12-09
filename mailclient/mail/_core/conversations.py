@@ -102,7 +102,12 @@ def upsert_user_flag(
     return {"seen": bool(doc.seen), "starred": bool(doc.starred), "pinned": bool(doc.pinned)}
 
 
-def sync_communication_to_thread(comm: Any, *, is_new: bool = True) -> dict[str, Any] | None:
+def sync_communication_to_thread(
+    comm: Any,
+    *,
+    is_new: bool = True,
+    emit_event: bool = True,
+) -> dict[str, Any] | None:
     if getattr(comm, "communication_medium", None) not in ("Email", None, ""):
         return None
     email_account = str(getattr(comm, "email_account", "") or "")
@@ -247,22 +252,52 @@ def sync_communication_to_thread(comm: Any, *, is_new: bool = True) -> dict[str,
         },
     )
 
-    record_event(
-        email_account=email_account,
-        thread_id=thread_id,
-        event_type="message_inserted",
-        actor_user=str(getattr(comm, "owner", None) or frappe.session.user or "Administrator"),
-        via="system",
-        op_id=op_id,
-        payload={
-            "communication": str(comm.name),
-            "sent_or_received": sent_or_received,
-            "folder_state": str(doc.folder_state),
-            "thread_rev": int(doc.thread_rev),
-            "inbound_rev": int(doc.inbound_rev),
-        },
-    )
+    if emit_event:
+        record_event(
+            email_account=email_account,
+            thread_id=thread_id,
+            event_type="message_inserted",
+            actor_user=str(getattr(comm, "owner", None) or frappe.session.user or "Administrator"),
+            via="system",
+            op_id=op_id,
+            payload={
+                "communication": str(comm.name),
+                "sent_or_received": sent_or_received,
+                "folder_state": str(doc.folder_state),
+                "thread_rev": int(doc.thread_rev),
+                "inbound_rev": int(doc.inbound_rev),
+            },
+        )
     return {"thread_id": thread_id, "thread_rev": int(doc.thread_rev), "inbound_rev": int(doc.inbound_rev)}
+
+
+def backfill_recent_communications(limit: int = 500) -> dict[str, int]:
+    """Idempotently index recent existing Frappe Email Communication rows into Mail Thread State."""
+    names = frappe.get_all(
+        "Communication",
+        filters={
+            "communication_medium": "Email",
+            "email_account": ["is", "set"],
+        },
+        pluck="name",
+        order_by="communication_date desc, creation desc",
+        limit_page_length=max(1, min(int(limit), 5000)),
+        ignore_permissions=True,
+    )
+    synced = 0
+    failed = 0
+    # Process oldest-first within the window so thread root and latest snippet land in chronological order.
+    for comm_name in reversed(names):
+        try:
+            comm = frappe.get_doc("Communication", str(comm_name))
+            res = sync_communication_to_thread(comm, is_new=True, emit_event=False)
+            if res:
+                synced += 1
+        except Exception:
+            failed += 1
+            frappe.log_error(title=f"Mailclient backfill failed for {comm_name}")
+    frappe.db.commit()
+    return {"scanned": len(names), "synced": synced, "failed": failed}
 
 
 def get_thread_communications(thread_id: str, email_account: str) -> list[dict[str, Any]]:

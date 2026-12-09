@@ -9,7 +9,7 @@
   "packageManager": "pnpm@12.5.1",
   "scripts": {
     "dev": "pnpm --dir frontend dev",
-    "build": "pnpm --dir frontend build",
+    "build": "npm --prefix frontend run build",
     "typecheck": "pnpm --dir frontend typecheck",
     "lint": "oxlint --config .oxlintrc.json frontend/src realtime e2e",
     "knip": "knip --config knip.json",
