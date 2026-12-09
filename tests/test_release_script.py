@@ -55,6 +55,7 @@ def test_version_sync_check_bump_and_tag_validation(tmp_path: Path) -> None:
     assert compute_next_version("0.1.0", "v0.2.0-rc.1") == "0.2.0-rc.1"
 
     write_version("0.2.0-rc.1", tmp_path)
+    assert (tmp_path / "mailclient/__init__.py").read_text(encoding="utf-8").endswith("\n")
     assert check_versions(tmp_path, expected_tag="v0.2.0-rc.1") == "0.2.0-rc.1"
 
     with pytest.raises(RuntimeError, match="does not match manifest version"):

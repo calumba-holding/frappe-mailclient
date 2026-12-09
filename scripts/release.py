@@ -18,7 +18,7 @@ SEMVER_RE = re.compile(
     r"(?:-(?P<prerelease>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$"
 )
 
-PY_VERSION_RE = re.compile(r'^__version__\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
+PY_VERSION_RE = re.compile(r'^__version__\s*=\s*"([^"]+)"[ \t]*$', re.MULTILINE)
 CARGO_VERSION_RE = re.compile(
     r'(\[package\][\s\S]*?^version\s*=\s*")([^"]+)(")', re.MULTILINE
 )
@@ -129,6 +129,8 @@ def write_version(new_version: str, root: Path = REPO_ROOT) -> None:
     updated_py, py_count = PY_VERSION_RE.subn(f'__version__ = "{new_version}"', py_text, count=1)
     if py_count != 1:
         raise RuntimeError(f"Failed to update {PY_VERSION_FILE}")
+    if not updated_py.endswith("\n"):
+        updated_py += "\n"
     py_path.write_text(updated_py, encoding="utf-8")
 
     for rel in JSON_VERSION_FILES:
