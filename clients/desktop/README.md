@@ -17,12 +17,31 @@ pnpm --dir clients/desktop dev
 # Build macOS .app and .dmg bundles
 pnpm --dir clients/desktop build
 
-# Run Rust unit tests
+# Run Rust unit tests (config, cookie jar, local MCP server, SQLite FTS5/outbox)
 pnpm --dir clients/desktop test
 ```
 
-## Architecture Notes
+## Local Agent Control (MCP + CLI)
 
-- **Human UI Auth (`via="human_ui"`):** Uses native Frappe cookie sessions (`sid`) persisted via macOS Keychain (with `0600` file fallback) and `X-Frappe-CSRF-Token` from `get_boot_context`. Never sends `Authorization` headers.
-- **Native macOS Integration:** Overlay titlebar with traffic light spacing, native menu bar (`⌘,`, `⌘N`, `⌘K`, `⌘B`, `⌘W` hide-to-tray), Dock unread badge, template menu bar tray icon, and `mailto:` URL scheme handling.
-- **ERP Collaboration:** Supports `@mention` teammate tagging, collaborative Frappe ToDos, DocType linking/actions, and opens Frappe Desk routes directly in the default browser on the connected server.
+While `Frappe Mail.app` is running, Rust exposes a loopback-only, bearer-token-authenticated MCP server on `http://127.0.0.1:18421/mcp` (discovery file with `0600` permissions at `~/Library/Application Support/at.cyberheld.frappe-mailclient/agent-bridge.json`).
+
+- **Stdio MCP Server** (for Claude Desktop, Cursor, Codex, T3 Code, Antigravity):
+  ```bash
+  node clients/desktop/bin/frappe-mail-mcp.mjs stdio
+  ```
+- **Direct CLI**:
+  ```bash
+  node clients/desktop/bin/frappe-mail-mcp.mjs status
+  node clients/desktop/bin/frappe-mail-mcp.mjs tools
+  node clients/desktop/bin/frappe-mail-mcp.mjs call mail.ui.get_active_context '{}'
+  node clients/desktop/bin/frappe-mail-mcp.mjs call mail.ui.navigate '{"folder":"todos"}'
+  node clients/desktop/bin/frappe-mail-mcp.mjs call mail.ui.search_offline_fts '{"query":"SO-1042"}'
+  ```
+- Every local agent mutation routes through `via="webmcp"` policy enforcement. Outbound sending (`seal_and_send` / `release_send`) always requires a human Send Seal (`GP-03`).
+
+## Offline SQLite Cache & Async Sync
+
+- Local SQLite database (WAL mode + FTS5 full-text search) stored at `~/Library/Application Support/at.cyberheld.frappe-mailclient/mailbox.sqlite3` (`0600` permissions), scoped per `(server_url, user)`.
+- Startup hydrates immediately from SQLite even without internet access.
+- Offline reversible mutations (`triage`, `toggle_flag`, `add_comment`, `create_todo`, `update_todo`, `link_doctype`, `upsert_draft`) are persisted in `outbox_ops` and asynchronously replayed FIFO on reconnect.
+- `seal_and_send` / `release_send` are never queued offline; drafts remain safely stored locally until online human sealing.
