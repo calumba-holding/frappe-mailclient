@@ -329,7 +329,7 @@ function unreadCountForAccount(accountName: string | null): number {
         :title="store.settings.sidebarCollapsed ? 'Compose (c)' : undefined"
         aria-label="Compose"
         data-testid="compose-button"
-        @click="store.openReplyComposer()"
+        @click="store.isDesktop ? store.openNewComposer() : store.openReplyComposer()"
       >
         <PenSquare class="h-3.5 w-3.5 shrink-0" />
         <span v-if="!store.settings.sidebarCollapsed">Compose</span>
@@ -466,26 +466,52 @@ function unreadCountForAccount(accountName: string | null): number {
       class="relative border-t border-[#e5e5e0] p-2 text-[11.5px] text-[#5c5c57]"
     >
       <button
-        v-if="!store.settings.sidebarCollapsed && (store.isOffline || store.pendingSyncCount > 0 || store.syncingOutbox)"
+        v-if="
+          store.isOffline ||
+          store.pendingSyncCount > 0 ||
+          store.conflictSyncCount > 0 ||
+          store.syncingOutbox
+        "
         type="button"
-        class="mb-1.5 flex w-full items-center justify-between rounded-md border px-2 py-1 text-[11px] font-medium"
-        :class="
-          store.isOffline
-            ? 'border-[#fde68a] bg-[#fffbeb] text-[#92400e]'
-            : 'border-[#bfdbfe] bg-[#eff6ff] text-[#1e3a8a]'
+        class="mb-1.5 flex w-full items-center rounded-md border text-[11px] font-medium"
+        :class="[
+          store.settings.sidebarCollapsed ? 'justify-center px-1 py-1' : 'justify-between px-2 py-1',
+          store.conflictSyncCount > 0
+            ? 'border-[#fecaca] bg-[#fef2f2] text-[#991b1b]'
+            : store.isOffline
+              ? 'border-[#fde68a] bg-[#fffbeb] text-[#92400e]'
+              : 'border-[#bfdbfe] bg-[#eff6ff] text-[#1e3a8a]',
+        ]"
+        :title="
+          store.conflictSyncCount > 0
+            ? `${store.conflictSyncCount} sync conflict(s) preserved locally`
+            : store.isOffline
+              ? `Offline (${store.pendingSyncCount} queued)`
+              : `${store.pendingSyncCount} pending sync`
         "
         data-testid="desktop-sync-status"
         @click="store.flushOutbox()"
       >
-        <span>
+        <span v-if="store.settings.sidebarCollapsed" class="tabular-nums">
+          {{
+            store.conflictSyncCount > 0
+              ? `!${store.conflictSyncCount}`
+              : store.pendingSyncCount > 0
+                ? store.pendingSyncCount
+                : "•"
+          }}
+        </span>
+        <span v-else>
           {{
             store.syncingOutbox
               ? "Syncing…"
-              : store.isOffline
-                ? store.pendingSyncCount > 0
-                  ? `Offline · ${store.pendingSyncCount} queued`
-                  : "Offline"
-                : `${store.pendingSyncCount} pending sync`
+              : store.conflictSyncCount > 0
+                ? `${store.conflictSyncCount} conflict${store.conflictSyncCount === 1 ? "" : "s"}`
+                : store.isOffline
+                  ? store.pendingSyncCount > 0
+                    ? `Offline · ${store.pendingSyncCount} queued`
+                    : "Offline"
+                  : `${store.pendingSyncCount} pending sync`
           }}
         </span>
       </button>
@@ -550,27 +576,37 @@ function unreadCountForAccount(accountName: string | null): number {
         :class="store.settings.sidebarCollapsed ? 'flex-col' : 'justify-between'"
       >
         <button
-          v-if="!store.settings.sidebarCollapsed"
           type="button"
-          class="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-[#ecece7]"
-          :class="menuOpen ? 'bg-white shadow-[0_1px_2px_rgba(0,0,0,0.05)]' : ''"
+          class="flex items-center rounded-md hover:bg-[#ecece7]"
+          :class="[
+            store.settings.sidebarCollapsed
+              ? 'h-7 w-7 justify-center text-[11px] font-semibold text-[#141413]'
+              : 'min-w-0 flex-1 gap-2 px-2 py-1.5 text-left',
+            menuOpen ? 'bg-white shadow-[0_1px_2px_rgba(0,0,0,0.05)]' : '',
+          ]"
+          :title="store.settings.sidebarCollapsed ? `${store.currentUserFullName} (${serverDisplayHost || 'Account'})` : undefined"
           :aria-expanded="menuOpen"
           aria-haspopup="menu"
           data-testid="app-switcher-trigger"
           @click="toggleMenu"
         >
-          <div class="min-w-0 flex-1">
-            <div class="truncate text-[12px] font-medium leading-tight text-[#141413]" data-testid="current-user">
-              {{ store.currentUserFullName }}
+          <span v-if="store.settings.sidebarCollapsed" class="uppercase">
+            {{ (store.currentUserFullName || store.currentUser || "U").slice(0, 1) }}
+          </span>
+          <template v-else>
+            <div class="min-w-0 flex-1">
+              <div class="truncate text-[12px] font-medium leading-tight text-[#141413]" data-testid="current-user">
+                {{ store.currentUserFullName }}
+              </div>
+              <div v-if="serverDisplayHost" class="truncate text-[10.5px] leading-tight text-[#7a7a74]">
+                {{ serverDisplayHost }}
+              </div>
             </div>
-            <div v-if="serverDisplayHost" class="truncate text-[10.5px] leading-tight text-[#7a7a74]">
-              {{ serverDisplayHost }}
-            </div>
-          </div>
-          <ChevronDown
-            class="h-3.5 w-3.5 shrink-0 text-[#5c5c57]"
-            :class="menuOpen ? 'rotate-180' : ''"
-          />
+            <ChevronDown
+              class="h-3.5 w-3.5 shrink-0 text-[#5c5c57]"
+              :class="menuOpen ? 'rotate-180' : ''"
+            />
+          </template>
         </button>
 
         <button

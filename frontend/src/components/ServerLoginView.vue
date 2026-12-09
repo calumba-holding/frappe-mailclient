@@ -7,7 +7,7 @@ import { useMailStore } from "@/stores/mail";
 
 const store = useMailStore();
 
-const serverInput = ref<string>(store.serverUrl || "https://erp.cyberheld.at");
+const serverInput = ref<string>(store.serverUrl || "");
 const username = ref<string>("");
 const password = ref<string>("");
 const otpCode = ref<string>("");
@@ -54,7 +54,7 @@ async function handleSubmit(): Promise<void> {
   errorMessage.value = "";
   const normalized = normalizeServerUrl(serverInput.value);
   if (!normalized) {
-    errorMessage.value = "Enter a valid Frappe server URL, such as https://erp.cyberheld.at.";
+    errorMessage.value = "Enter a valid HTTPS Frappe server URL (or http://localhost for local dev).";
     return;
   }
 
@@ -145,7 +145,7 @@ async function handleSubmit(): Promise<void> {
               autocomplete="url"
               spellcheck="false"
               :disabled="submitting || isTwoFactorStep"
-              placeholder="https://erp.cyberheld.at"
+              placeholder="https://erp.example.com"
               class="w-full rounded-md border border-[#d6d6d0] bg-white px-3 py-2 text-[13px] text-[#141413] placeholder:text-[#9a9a94] focus:border-[#1d4ed8] focus:outline-none disabled:bg-[#f6f6f3] disabled:text-[#7a7a74]"
               data-testid="desktop-server-input"
             />

@@ -1,10 +1,18 @@
 <script setup lang="ts">
+import DOMPurify from "dompurify";
 import { CheckCircle2, Circle, ExternalLink, Link2, Plus, Zap } from "lucide-vue-next";
 import { getPlatform } from "@/platform";
 import { useMailStore } from "@/stores/mail";
 
 const store = useMailStore();
 const platform = getPlatform();
+
+function sanitizeTodoHtml(raw: string): string {
+  return DOMPurify.sanitize(raw, {
+    ALLOWED_TAGS: ["b", "strong", "i", "em", "code", "br", "span", "p"],
+    ALLOWED_ATTR: [],
+  });
+}
 
 function openDeskRoute(event: MouseEvent, route: string): void {
   if (!store.isDesktop) return;
@@ -149,7 +157,7 @@ function openDeskRoute(event: MouseEvent, route: string): void {
             <div
               class="text-[12px]"
               :class="todo.status === 'Closed' ? 'line-through text-[#7a7a74]' : 'text-[#141413]'"
-              v-html="todo.description"
+              v-html="sanitizeTodoHtml(todo.description)"
             />
             <div class="mt-0.5 text-[11px] text-[#7a7a74]">
               {{ todo.allocated_to }} · {{ todo.priority }} · {{ todo.handoff_status }}

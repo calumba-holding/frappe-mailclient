@@ -36,6 +36,7 @@ import type {
   ViewFolder,
 } from "@/client/types";
 import { getPlatform, isDesktopPlatform } from "@/platform";
+import type { OfflineSnapshotData, SyncStatusEvent } from "@/platform/types";
 import {
   applyFlagOp,
   applyRevisionAwareUndo,
@@ -284,6 +285,15 @@ function extractPlainBodyText(detail: ConversationDetail): string {
   return chunks.join("\n").slice(0, 32_768);
 }
 
+function isProposalOutcome(value: unknown): value is { status: "proposed" } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "status" in value &&
+    (value as { status?: unknown }).status === "proposed"
+  );
+}
+
 export const useMailStore = defineStore("mail", () => {
   const platform = getPlatform();
   const boot = getBootPayload();
@@ -297,9 +307,11 @@ export const useMailStore = defineStore("mail", () => {
   const isAuthenticated = computed<boolean>(() => authState.value === "authenticated");
   const isOffline = ref<boolean>(false);
   const pendingSyncCount = ref<number>(0);
+  const conflictSyncCount = ref<number>(0);
   const syncingOutbox = ref<boolean>(false);
   const offlineFtsHitSet = ref<ReadonlySet<string> | null>(null);
   let lastBootForSnapshot: BootPayload | null = boot.user !== "Guest" ? boot : null;
+  let pendingOfflineDraftOpId: string | null = null;
 
   const currentUser = ref<string>(boot.user);
   const currentUserFullName = ref<string>(boot.user_full_name);
@@ -349,7 +361,7 @@ export const useMailStore = defineStore("mail", () => {
   const modalReaderOpen = ref<boolean>(false);
   let settingsSyncTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function applyBootPayload(nextBoot: BootPayload): void {
+  function applyBootPayload(nextBoot: BootPayload, activateRustProfile = true): void {
     lastBootForSnapshot = nextBoot;
     setRuntimeBootPayload(nextBoot);
     currentUser.value = nextBoot.user;
@@ -360,6 +372,15 @@ export const useMailStore = defineStore("mail", () => {
     teammates.value = nextBoot.teammates;
     settings.value = loadUserSettings(nextBoot.user, nextBoot.user_settings);
     authState.value = "authenticated";
+    if (
+      activateRustProfile &&
+      isDesktop.value &&
+      serverUrl.value &&
+      nextBoot.user &&
+      nextBoot.user !== "Guest"
+    ) {
+      void platform.setActiveProfile(serverUrl.value, nextBoot.user, nextBoot.csrf_token);
+    }
   }
 
   function resetMailboxState(): void {
@@ -382,30 +403,69 @@ export const useMailStore = defineStore("mail", () => {
     composePrefill.value = null;
     modalReaderOpen.value = false;
     pendingSyncCount.value = 0;
+    conflictSyncCount.value = 0;
     isOffline.value = false;
     offlineFtsHitSet.value = null;
+    pendingOfflineDraftOpId = null;
   }
 
-  async function hydrateFromOfflineSqlite(targetServerUrl: string): Promise<boolean> {
-    const sqlite = platform.offlineStore;
-    if (!sqlite || !targetServerUrl) return false;
-    const snap = await sqlite.loadSnapshot(targetServerUrl);
-    if (!snap || !snap.boot) return false;
-    const cachedBoot = snap.boot as unknown as BootPayload;
-    if (!cachedBoot.user || cachedBoot.user === "Guest") return false;
-    applyBootPayload(cachedBoot);
+  function applyOfflineSnapshot(snap: OfflineSnapshotData): void {
     accounts.value = snap.accounts as EmailAccountSummary[];
     conversations.value = snap.conversations as ConversationRow[];
-    detailCache.value = snap.details as Record<string, ConversationDetail>;
+    detailCache.value = { ...detailCache.value, ...(snap.details as Record<string, ConversationDetail>) };
     proposals.value = snap.proposals as ProposalItem[];
     todos.value = snap.todos as TodoItem[];
     imapSyncConfigs.value = snap.imap_configs as Record<string, ImapSyncConfig>;
-    latestSeq.value = snap.latest_seq;
+    latestSeq.value = Math.max(latestSeq.value, snap.latest_seq);
     pendingSyncCount.value = snap.pending_outbox_count;
+    conflictSyncCount.value = snap.conflict_outbox_count ?? 0;
     if (!selectedThreadId.value && visibleConversations.value[0]) {
       selectedThreadId.value = visibleConversations.value[0].thread_id;
     }
-    return true;
+  }
+
+  function applySyncStatus(evt: SyncStatusEvent): void {
+    isOffline.value = evt.is_offline;
+    syncingOutbox.value = evt.syncing;
+    pendingSyncCount.value = evt.pending_outbox_count;
+    conflictSyncCount.value = evt.conflict_outbox_count;
+    if (evt.latest_seq > latestSeq.value) {
+      latestSeq.value = evt.latest_seq;
+    }
+  }
+
+  async function reloadFromSqlite(): Promise<void> {
+    const sqlite = platform.offlineStore;
+    if (!sqlite || !serverUrl.value || !currentUser.value || currentUser.value === "Guest") {
+      return;
+    }
+    const snap = await sqlite.loadSnapshot(serverUrl.value, currentUser.value);
+    if (!snap) return;
+    applyOfflineSnapshot(snap);
+    if (selectedThreadId.value) {
+      const freshDetail = await sqlite.getDetail(
+        serverUrl.value,
+        currentUser.value,
+        selectedThreadId.value,
+      );
+      if (freshDetail) {
+        detailCache.value = {
+          ...detailCache.value,
+          [selectedThreadId.value]: freshDetail as unknown as ConversationDetail,
+        };
+      }
+    }
+  }
+
+  function handleSessionExpired(): void {
+    if (!isDesktop.value) return;
+    void platform.clearActiveProfile();
+    resetMailboxState();
+    lastBootForSnapshot = null;
+    currentUser.value = "Guest";
+    currentUserFullName.value = "Guest";
+    authState.value = "login_required";
+    showToast({ message: "Session expired — please sign in again.", tone: "amber" });
   }
 
   async function enqueueOfflineMutation(
@@ -436,9 +496,8 @@ export const useMailStore = defineStore("mail", () => {
   }
 
   async function flushOutbox(): Promise<{ synced: number; remaining: number }> {
-    const sqlite = platform.offlineStore;
     if (
-      !sqlite ||
+      !platform.offlineStore ||
       syncingOutbox.value ||
       !isAuthenticated.value ||
       !serverUrl.value ||
@@ -447,10 +506,28 @@ export const useMailStore = defineStore("mail", () => {
     ) {
       return { synced: 0, remaining: pendingSyncCount.value };
     }
-    const queue = await sqlite.listOutbox(serverUrl.value, currentUser.value);
-    pendingSyncCount.value = queue.length;
-    if (queue.length === 0) {
-      if (isOffline.value) {
+
+    syncingOutbox.value = true;
+    try {
+      const res = await platform.triggerSyncOutbox(true);
+      isOffline.value = res.is_offline;
+      pendingSyncCount.value = res.pending;
+      conflictSyncCount.value = res.conflicts;
+      if (res.synced > 0) {
+        isOffline.value = false;
+        pendingOfflineDraftOpId = null;
+        await reloadFromSqlite();
+        showToast({
+          message:
+            res.synced === 1 ? "Synced 1 offline change." : `Synced ${res.synced} offline changes.`,
+          tone: "success",
+        });
+      } else if (res.conflicts > 0) {
+        showToast({
+          message: `${res.conflicts} offline change${res.conflicts === 1 ? "" : "s"} hit a conflict and were preserved locally.`,
+          tone: "amber",
+        });
+      } else if (isOffline.value && res.pending === 0) {
         try {
           await fetchBootContext();
           isOffline.value = false;
@@ -459,49 +536,7 @@ export const useMailStore = defineStore("mail", () => {
           // Still offline.
         }
       }
-      return { synced: 0, remaining: 0 };
-    }
-
-    syncingOutbox.value = true;
-    let synced = 0;
-    try {
-      for (const item of queue) {
-        try {
-          await callMailApi(
-            item.op_name as MailOperationName,
-            item.params,
-            "POST",
-            item.via === "webmcp" || item.via === "mcp" ? item.via : "human_ui",
-          );
-          await sqlite.removeOutboxOp(item.op_id);
-          synced += 1;
-          isOffline.value = false;
-        } catch (err) {
-          if (isNetworkError(err)) {
-            isOffline.value = true;
-            await sqlite.markOutboxError(item.op_id, err instanceof Error ? err.message : "Offline");
-            break;
-          }
-          if (err instanceof MailApiError && err.code === "UNAUTHENTICATED") {
-            authState.value = "login_required";
-            break;
-          }
-          // Non-retryable 4xx server rejection (e.g. stale rev or policy denial): drop so queue doesn't wedge.
-          await sqlite.removeOutboxOp(item.op_id);
-          const msg = err instanceof MailApiError ? err.message : `Skipped offline ${item.op_name}.`;
-          showToast({ message: `Sync conflict: ${msg}`, tone: "amber" });
-        }
-      }
-      const remainingList = await sqlite.listOutbox(serverUrl.value, currentUser.value);
-      pendingSyncCount.value = remainingList.length;
-      if (synced > 0) {
-        await bootstrap();
-        showToast({
-          message: synced === 1 ? "Synced 1 offline change." : `Synced ${synced} offline changes.`,
-          tone: "success",
-        });
-      }
-      return { synced, remaining: remainingList.length };
+      return { synced: res.synced, remaining: res.pending };
     } finally {
       syncingOutbox.value = false;
     }
@@ -542,21 +577,36 @@ export const useMailStore = defineStore("mail", () => {
     serverUrl.value = saved;
     recentServerUrls.value = await platform.getRecentServerUrls();
     if (!saved) {
+      void platform.clearActiveProfile();
       authState.value = "login_required";
       return;
     }
 
-    const hadOfflineCache = await hydrateFromOfflineSqlite(saved);
+    const sqlite = platform.offlineStore;
+    const cachedSnap = sqlite ? await sqlite.loadSnapshot(saved) : null;
+    const cachedBoot =
+      cachedSnap?.boot && typeof cachedSnap.boot === "object"
+        ? (cachedSnap.boot as unknown as BootPayload)
+        : null;
+    const cachedUser = cachedBoot?.user && cachedBoot.user !== "Guest" ? cachedBoot.user : null;
+
     try {
       const remoteBoot = await fetchBootContext();
       isOffline.value = false;
-      applyBootPayload(remoteBoot);
+      if (cachedSnap && cachedUser && cachedUser === remoteBoot.user) {
+        applyOfflineSnapshot(cachedSnap);
+      } else {
+        resetMailboxState();
+      }
+      applyBootPayload(remoteBoot, true);
       if (pendingSyncCount.value > 0) {
         await flushOutbox();
       }
       await bootstrap();
     } catch (err) {
-      if (hadOfflineCache && isNetworkError(err)) {
+      if (cachedSnap && cachedBoot && cachedUser && isNetworkError(err)) {
+        applyOfflineSnapshot(cachedSnap);
+        applyBootPayload(cachedBoot, true);
         isOffline.value = true;
         showToast({
           message: "Offline mode — using local SQLite mailbox cache.",
@@ -564,6 +614,8 @@ export const useMailStore = defineStore("mail", () => {
         });
         return;
       }
+      resetMailboxState();
+      void platform.clearActiveProfile();
       authState.value = "login_required";
     }
   }
@@ -578,7 +630,7 @@ export const useMailStore = defineStore("mail", () => {
     const outcome = await loginWithFrappeCredentials(credentials);
     if (outcome.status === "authenticated") {
       resetMailboxState();
-      applyBootPayload(outcome.boot);
+      applyBootPayload(outcome.boot, true);
       await bootstrap();
     }
     return outcome;
@@ -586,20 +638,26 @@ export const useMailStore = defineStore("mail", () => {
 
   function switchServer(): void {
     if (!isDesktop.value) return;
+    void platform.clearActiveProfile();
     authState.value = "login_required";
   }
 
   async function logout(): Promise<void> {
     const prevServer = serverUrl.value;
     const prevUser = currentUser.value;
+    const preserveOfflineOutbox = isOffline.value || pendingSyncCount.value > 0 || conflictSyncCount.value > 0;
     try {
       await logoutFrappe();
     } catch {
       // Allow logout even if offline.
     }
     if (isDesktop.value) {
+      await platform.clearActiveProfile();
+      if (prevServer) {
+        await platform.clearServerSession(prevServer);
+      }
       if (platform.offlineStore && prevServer && prevUser && prevUser !== "Guest") {
-        await platform.offlineStore.clearScope(prevServer, prevUser);
+        await platform.offlineStore.clearScope(prevServer, prevUser, preserveOfflineOutbox);
       }
       resetMailboxState();
       lastBootForSnapshot = null;
@@ -628,7 +686,7 @@ export const useMailStore = defineStore("mail", () => {
     }, 180);
   }
 
-  function updateSettings(patch: Partial<AppSettings>): void {
+  function updateSettings(patch: Partial<AppSettings>, syncToServer = true): void {
     const next: AppSettings = {
       ...settings.value,
       ...patch,
@@ -659,7 +717,9 @@ export const useMailStore = defineStore("mail", () => {
     } catch {
       // Ignore storage quota errors in restricted browsing contexts.
     }
-    scheduleServerSettingsSync(next);
+    if (syncToServer) {
+      scheduleServerSettingsSync(next);
+    }
   }
 
   function addCustomSplit(input: Omit<CustomSplitInbox, "id">): CustomSplitInbox {
@@ -900,6 +960,8 @@ export const useMailStore = defineStore("mail", () => {
 
   async function hydrateFromCache(): Promise<void> {
     if (!currentUser.value || currentUser.value === "Guest") return;
+    // Desktop/mobile use profile-scoped SQLite exclusively to avoid dual-cache writes and cross-server collisions.
+    if (platform.offlineStore) return;
     const keys = cacheKeysForUser(currentUser.value);
     try {
       const cachedRows = await idbGet<ConversationRow[]>(keys.conversations);
@@ -917,18 +979,21 @@ export const useMailStore = defineStore("mail", () => {
 
   async function persistCache(): Promise<void> {
     if (!currentUser.value || currentUser.value === "Guest") return;
-    if (platform.offlineStore && serverUrl.value) {
-      void platform.offlineStore.saveSnapshot(serverUrl.value, currentUser.value, {
-        boot: lastBootForSnapshot
-          ? (clonePlain(lastBootForSnapshot) as unknown as Record<string, unknown>)
-          : null,
-        accounts: clonePlain(accounts.value),
-        conversations: clonePlain(conversations.value),
-        proposals: clonePlain(proposals.value),
-        todos: clonePlain(todos.value),
-        imap_configs: clonePlain(imapSyncConfigs.value) as unknown as Record<string, unknown>,
-        latest_seq: latestSeq.value,
-      });
+    if (platform.offlineStore) {
+      if (serverUrl.value) {
+        void platform.offlineStore.saveSnapshot(serverUrl.value, currentUser.value, {
+          boot: lastBootForSnapshot
+            ? (clonePlain(lastBootForSnapshot) as unknown as Record<string, unknown>)
+            : null,
+          accounts: clonePlain(accounts.value),
+          conversations: clonePlain(conversations.value),
+          proposals: clonePlain(proposals.value),
+          todos: clonePlain(todos.value),
+          imap_configs: clonePlain(imapSyncConfigs.value) as unknown as Record<string, unknown>,
+          latest_seq: latestSeq.value,
+        });
+      }
+      return;
     }
     const keys = cacheKeysForUser(currentUser.value);
     try {
@@ -1156,20 +1221,36 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
-  async function selectThread(threadId: string, startMs?: number, markRead = true): Promise<void> {
+  async function selectThread(
+    threadId: string,
+    startMs?: number,
+    markRead = true,
+    via: ActorVia = "human_ui",
+  ): Promise<void> {
     const t0 = startMs ?? performance.now();
     if (selectedThreadId.value !== threadId) {
       activeVerbs.value = [];
     }
     selectedThreadId.value = threadId;
-    const cached = detailCache.value[threadId];
+    let cached = detailCache.value[threadId];
+    if (!cached && platform.offlineStore && serverUrl.value && currentUser.value !== "Guest") {
+      const sqliteDetail = await platform.offlineStore.getDetail(
+        serverUrl.value,
+        currentUser.value,
+        threadId,
+      );
+      if (sqliteDetail) {
+        cached = sqliteDetail as unknown as ConversationDetail;
+        detailCache.value = { ...detailCache.value, [threadId]: cached };
+      }
+    }
     if (cached) {
       recordLocalLatency("select_cached_thread", t0);
     }
 
     const row = conversations.value.find((c) => c.thread_id === threadId);
     if (markRead && row && !row.seen) {
-      void toggleFlag(threadId, "mark_read");
+      void toggleFlag(threadId, "mark_read", via);
     }
 
     try {
@@ -1199,7 +1280,9 @@ export const useMailStore = defineStore("mail", () => {
         activeVerbs.value = [];
       }
       void prefetchNeighbors(threadId);
-      void persistCache();
+      if (!platform.offlineStore) {
+        void persistCache();
+      }
     } catch (err) {
       if (isDesktop.value && isNetworkError(err)) {
         isOffline.value = true;
@@ -1567,6 +1650,15 @@ export const useMailStore = defineStore("mail", () => {
       );
       return true;
     } catch (err) {
+      if (isDesktop.value && isNetworkError(err)) {
+        const queued = await enqueueOfflineMutation(
+          "undo_triage",
+          { thread_id: threadId, target_op_id: token.op_id, op_id: undoOpId },
+          via,
+          undoOpId,
+        );
+        if (queued) return true;
+      }
       const rollbackIdx = conversations.value.findIndex((c) => c.thread_id === threadId);
       if (rollbackIdx >= 0) {
         conversations.value.splice(rollbackIdx, 1, row);
@@ -1716,7 +1808,7 @@ export const useMailStore = defineStore("mail", () => {
     via: ActorVia = "human_ui",
   ): Promise<void> {
     try {
-      await callMailApi(
+      const result = await callMailApi<unknown>(
         "execute_doctype_verb",
         {
           thread_id: threadId,
@@ -1729,7 +1821,12 @@ export const useMailStore = defineStore("mail", () => {
         "POST",
         via,
       );
-      await selectThread(threadId);
+      if (isProposalOutcome(result)) {
+        await refreshProposals();
+        showToast({ message: `Proposed action: ${verb.label}`, tone: "amber" });
+        return;
+      }
+      await selectThread(threadId, undefined, false);
       showToast({ message: `Executed: ${verb.label}`, tone: "success" });
     } catch (err) {
       const msg = err instanceof MailApiError ? err.message : "DocType action failed.";
@@ -1748,14 +1845,44 @@ export const useMailStore = defineStore("mail", () => {
     via: ActorVia = "human_ui",
   ): Promise<void> {
     try {
-      await callMailApi("create_todo", payload, "POST", via);
+      const result = await callMailApi<unknown>("create_todo", payload, "POST", via);
+      if (isProposalOutcome(result)) {
+        await refreshProposals();
+        showToast({ message: "ToDo proposed for human approval.", tone: "amber" });
+        return;
+      }
       todos.value = await callMailApi<TodoItem[]>("list_todos", { scope: "team", include_closed: true }, "GET");
-      await selectThread(payload.thread_id);
+      await selectThread(payload.thread_id, undefined, false);
       showToast({ message: `Assigned ToDo to ${payload.allocated_to}.`, tone: "success" });
     } catch (err) {
       if (isDesktop.value && isNetworkError(err)) {
-        const queued = await enqueueOfflineMutation("create_todo", payload, via);
+        const opId = makeOpId();
+        const queued = await enqueueOfflineMutation("create_todo", payload, via, opId);
         if (queued) {
+          const pendingTodo: TodoItem = {
+            name: `pending:${opId}`,
+            status: "Open",
+            priority: payload.priority,
+            allocated_to: payload.allocated_to,
+            assigned_by: currentUser.value,
+            description: `${payload.description} (pending sync)`,
+            date: payload.due_date ?? null,
+            thread_id: payload.thread_id,
+            handoff_status: "pending_sync",
+            lease_generation: 0,
+            lease_holder: null,
+          };
+          todos.value = [pendingTodo, ...todos.value];
+          const existingDetail = detailCache.value[payload.thread_id];
+          if (existingDetail) {
+            detailCache.value = {
+              ...detailCache.value,
+              [payload.thread_id]: {
+                ...existingDetail,
+                todos: [pendingTodo, ...existingDetail.todos],
+              },
+            };
+          }
           showToast({ message: "ToDo queued offline — will sync when connected.", tone: "neutral" });
           return;
         }
@@ -1771,10 +1898,15 @@ export const useMailStore = defineStore("mail", () => {
     via: ActorVia = "human_ui",
   ): Promise<void> {
     try {
-      await callMailApi("update_todo", { todo_name: todoName, status }, "POST", via);
+      const result = await callMailApi<unknown>("update_todo", { todo_name: todoName, status }, "POST", via);
+      if (isProposalOutcome(result)) {
+        await refreshProposals();
+        showToast({ message: "ToDo update proposed for human approval.", tone: "amber" });
+        return;
+      }
       todos.value = await callMailApi<TodoItem[]>("list_todos", { scope: "team", include_closed: true }, "GET");
       if (selectedThreadId.value) {
-        await selectThread(selectedThreadId.value);
+        await selectThread(selectedThreadId.value, undefined, false);
       }
       showToast({ message: `ToDo marked ${status}.`, tone: "success" });
     } catch (err) {
@@ -1801,7 +1933,7 @@ export const useMailStore = defineStore("mail", () => {
     via: ActorVia = "human_ui",
   ): Promise<void> {
     try {
-      await callMailApi(
+      const result = await callMailApi<unknown>(
         "add_comment",
         {
           thread_id: threadId,
@@ -1811,10 +1943,16 @@ export const useMailStore = defineStore("mail", () => {
         "POST",
         via,
       );
-      await selectThread(threadId);
+      if (isProposalOutcome(result)) {
+        await refreshProposals();
+        showToast({ message: "Internal note proposed for review.", tone: "amber" });
+        return;
+      }
+      await selectThread(threadId, undefined, false);
       showToast({ message: "Posted internal team note.", tone: "success" });
     } catch (err) {
       if (isDesktop.value && isNetworkError(err)) {
+        const opId = makeOpId();
         const queued = await enqueueOfflineMutation(
           "add_comment",
           {
@@ -1823,8 +1961,28 @@ export const useMailStore = defineStore("mail", () => {
             ...(mentions.length > 0 ? { mentions: [...mentions] } : {}),
           },
           via,
+          opId,
         );
         if (queued) {
+          const existingDetail = detailCache.value[threadId];
+          if (existingDetail) {
+            detailCache.value = {
+              ...detailCache.value,
+              [threadId]: {
+                ...existingDetail,
+                comments: [
+                  ...existingDetail.comments,
+                  {
+                    name: `pending:${opId}`,
+                    author: currentUser.value,
+                    author_name: `${currentUserFullName.value} (pending sync)`,
+                    content,
+                    creation: new Date().toISOString(),
+                  },
+                ],
+              },
+            };
+          }
           showToast({ message: "Internal note queued offline.", tone: "neutral" });
           return;
         }
@@ -1836,12 +1994,14 @@ export const useMailStore = defineStore("mail", () => {
 
   function openNewComposer(prefill: ComposePrefill | null = null): void {
     activeDraft.value = null;
+    pendingOfflineDraftOpId = null;
     composePrefill.value = prefill ?? { to: "", subject: "", body: "" };
     showComposer.value = true;
   }
 
-  async function openReplyComposer(threadId?: string): Promise<void> {
+  async function openReplyComposer(threadId?: string, via: ActorVia = "human_ui"): Promise<void> {
     composePrefill.value = null;
+    pendingOfflineDraftOpId = null;
     const targetId = threadId ?? selectedThreadId.value;
     const detail = targetId ? detailCache.value[targetId] : null;
     if (detail && detail.drafts.length > 0 && detail.drafts[0]) {
@@ -1850,9 +2010,9 @@ export const useMailStore = defineStore("mail", () => {
       activeDraft.value = null;
     }
     showComposer.value = true;
-    if (targetId) {
+    if (targetId && via === "human_ui") {
       try {
-        await callMailApi("acquire_claim", { thread_id: targetId, kind: "drafting" }, "POST");
+        await callMailApi("acquire_claim", { thread_id: targetId, kind: "drafting" }, "POST", "human_ui");
       } catch (err) {
         if (err instanceof MailApiError) {
           showToast({ message: err.message, tone: "amber" });
@@ -1874,18 +2034,32 @@ export const useMailStore = defineStore("mail", () => {
     via: ActorVia = "human_ui",
   ): Promise<DraftItem | null> {
     try {
-      const draft = await callMailApi<DraftItem>("upsert_draft", payload, "POST", via);
-      activeDraft.value = draft;
-      if (payload.thread_id) {
-        await selectThread(payload.thread_id);
+      const result = await callMailApi<DraftItem | { status: "proposed" }>(
+        "upsert_draft",
+        payload,
+        "POST",
+        via,
+      );
+      if (isProposalOutcome(result)) {
+        await refreshProposals();
+        showToast({ message: "Draft proposed for human review.", tone: "amber" });
+        return null;
       }
-      return draft;
+      pendingOfflineDraftOpId = null;
+      activeDraft.value = result;
+      if (payload.thread_id) {
+        await selectThread(payload.thread_id, undefined, false);
+      }
+      return result;
     } catch (err) {
       if (isDesktop.value && isNetworkError(err)) {
+        const opId = pendingOfflineDraftOpId ?? makeOpId();
+        pendingOfflineDraftOpId = opId;
         const queued = await enqueueOfflineMutation(
           "upsert_draft",
           payload as unknown as Record<string, unknown>,
           via,
+          opId,
         );
         if (queued) {
           showToast({
@@ -1975,7 +2149,11 @@ export const useMailStore = defineStore("mail", () => {
     isAuthenticated,
     isOffline,
     pendingSyncCount,
+    conflictSyncCount,
     syncingOutbox,
+    applySyncStatus,
+    reloadFromSqlite,
+    handleSessionExpired,
     flushOutbox,
     searchOfflineFts,
     initializeDesktopSession,

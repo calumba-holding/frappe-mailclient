@@ -17,7 +17,7 @@ import {
   Trash2,
   X,
 } from "lucide-vue-next";
-import { getPlatform } from "@/platform";
+import { getPlatform, parseMailtoUri } from "@/platform";
 import type { TeammateSummary } from "@/client/types";
 import { useMailStore } from "@/stores/mail";
 
@@ -26,6 +26,7 @@ const platform = getPlatform();
 const commentInput = ref<string>("");
 const commentFieldRef = ref<HTMLInputElement | null>(null);
 const mentionActiveIdx = ref<number>(0);
+const mentionDismissedAt = ref<number | null>(null);
 
 interface MentionContext {
   readonly startIdx: number;
@@ -36,6 +37,7 @@ const activeMention = computed<MentionContext | null>(() => {
   const text = commentInput.value;
   const atIdx = text.lastIndexOf("@");
   if (atIdx < 0) return null;
+  if (mentionDismissedAt.value === atIdx) return null;
   if (atIdx > 0 && text[atIdx - 1] !== " " && text[atIdx - 1] !== "\n") {
     return null;
   }
@@ -83,6 +85,8 @@ function handleCommentKeydown(event: KeyboardEvent): void {
       insertMention(picked);
     }
   } else if (event.key === "Escape") {
+    event.preventDefault();
+    mentionDismissedAt.value = activeMention.value?.startIdx ?? null;
     mentionActiveIdx.value = 0;
   }
 }
@@ -91,8 +95,30 @@ function extractMentionsFromText(text: string): string[] {
   const lower = text.toLowerCase();
   const found: string[] = [];
   for (const user of store.teammates) {
-    if (lower.includes(`@${user.name.toLowerCase()}`)) {
-      found.push(user.name);
+    const token = `@${user.name.toLowerCase()}`;
+    let searchFrom = 0;
+    while (searchFrom < lower.length) {
+      const idx = lower.indexOf(token, searchFrom);
+      if (idx < 0) break;
+      const before = idx > 0 ? lower[idx - 1] : " ";
+      const after = idx + token.length < lower.length ? lower[idx + token.length] : " ";
+      const validBefore = before === " " || before === "\n" || before === "\t" || before === "(";
+      const validAfter =
+        after === " " ||
+        after === "\n" ||
+        after === "\t" ||
+        after === "," ||
+        after === "." ||
+        after === ":" ||
+        after === ";" ||
+        after === ")" ||
+        after === "!" ||
+        after === "?";
+      if (validBefore && validAfter) {
+        found.push(user.name);
+        break;
+      }
+      searchFrom = idx + token.length;
     }
   }
   return found;
@@ -108,8 +134,7 @@ function handleMailBodyClick(event: MouseEvent): void {
   if (href.startsWith("http://") || href.startsWith("https://") || href.startsWith("mailto:")) {
     event.preventDefault();
     if (href.startsWith("mailto:")) {
-      const addr = href.slice("mailto:".length).split("?")[0] ?? "";
-      store.openNewComposer({ to: decodeURIComponent(addr), subject: "", body: "" });
+      store.openNewComposer(parseMailtoUri(href));
     } else {
       void platform.openExternal(href);
     }
@@ -119,8 +144,71 @@ function handleMailBodyClick(event: MouseEvent): void {
 function sanitizeHtml(raw: string): string {
   return DOMPurify.sanitize(raw, {
     USE_PROFILES: { html: true },
-    FORBID_TAGS: ["script", "iframe", "object", "embed", "style"],
+    FORBID_TAGS: [
+      "script",
+      "iframe",
+      "object",
+      "embed",
+      "style",
+      "form",
+      "input",
+      "button",
+      "textarea",
+      "select",
+      "meta",
+      "link",
+      "base",
+    ],
+    FORBID_ATTR: ["style", "formaction", "action"],
   });
+}
+
+function buildSandboxedEmailDoc(rawHtml: string): string {
+  const fragment = DOMPurify.sanitize(rawHtml, {
+    USE_PROFILES: { html: true },
+    RETURN_DOM_FRAGMENT: true,
+    FORBID_TAGS: [
+      "script",
+      "iframe",
+      "object",
+      "embed",
+      "style",
+      "form",
+      "input",
+      "button",
+      "textarea",
+      "select",
+      "meta",
+      "link",
+      "base",
+    ],
+    FORBID_ATTR: ["style", "formaction", "action"],
+  });
+  const container = document.createElement("div");
+  if (fragment) {
+    container.appendChild(fragment);
+  }
+  for (const anchor of container.querySelectorAll("a[href]")) {
+    anchor.setAttribute("target", "_blank");
+    anchor.setAttribute("rel", "noopener noreferrer");
+  }
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+    html,body{margin:0;padding:0;background:#ffffff;color:#242422;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:13.5px;line-height:1.55;word-break:break-word;}
+    a{color:#1d4ed8;text-decoration:underline;}
+    p{margin:0 0 0.65em 0;} p:last-child{margin-bottom:0;}
+    blockquote{margin:0.5em 0;padding-left:0.75em;border-left:2px solid #d6d6d0;color:#5c5c57;}
+    pre,code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;}
+    img{max-width:100%;height:auto;}
+    table{max-width:100%;border-collapse:collapse;}
+  </style></head><body>${container.innerHTML}</body></html>`;
+}
+
+function estimateEmailFrameHeight(rawHtml: string): number {
+  const clean = sanitizeHtml(rawHtml);
+  const blockCount = (clean.match(/<(?:p|div|br|li|tr|blockquote|h[1-6])\b/gi) ?? []).length;
+  const plainLen = clean.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().length;
+  const estLines = Math.max(2, Math.ceil(plainLen / 72) + Math.ceil(blockCount * 0.7));
+  return Math.min(640, Math.max(88, estLines * 24 + 24));
 }
 
 function formatMessageDate(raw: string): string {
@@ -410,7 +498,17 @@ defineExpose({ focusComment });
             <div class="mt-0.5 text-[11.5px] text-[#7a7a74]">
               To: {{ msg.recipients }}<span v-if="msg.cc"> · Cc: {{ msg.cc }}</span>
             </div>
+            <iframe
+              v-if="store.isDesktop"
+              class="mt-3 block w-full border-0 bg-white"
+              :style="{ height: `${estimateEmailFrameHeight(msg.body_html)}px` }"
+              sandbox="allow-popups allow-popups-to-escape-sandbox"
+              referrerpolicy="no-referrer"
+              title="Email message content"
+              :srcdoc="buildSandboxedEmailDoc(msg.body_html)"
+            />
             <div
+              v-else
               class="mc-mail-body mt-3"
               @click="handleMailBodyClick"
               v-html="sanitizeHtml(msg.body_html)"

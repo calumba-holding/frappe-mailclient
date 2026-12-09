@@ -16,6 +16,7 @@ import SettingsDialog from "@/components/SettingsDialog.vue";
 import ServerLoginView from "@/components/ServerLoginView.vue";
 import { MailRealtimeClient } from "@/client/realtime";
 import { getPlatform, type DesktopMenuAction } from "@/platform";
+import type { ComposePrefill } from "@/client/types";
 import { registerDesktopAgentBridge } from "@/platform/agentBridge";
 import { useMailStore } from "@/stores/mail";
 import { registerWebMcpTools } from "@/webmcp/bridge";
@@ -27,6 +28,7 @@ const listRef = ref<InstanceType<typeof ConversationList> | null>(null);
 const readerRef = ref<InstanceType<typeof ConversationReader> | null>(null);
 const splitContainerRef = ref<HTMLElement | null>(null);
 const isResizingSplit = ref<boolean>(false);
+const pendingMailto = ref<ComposePrefill | null>(null);
 let pendingGoChord = false;
 let chordTimeout: ReturnType<typeof setTimeout> | null = null;
 const cleanupPlatformListeners: (() => void)[] = [];
@@ -260,16 +262,27 @@ watch(
   (folder) => {
     store.clearMultiSelection();
     if (folder === "proposals" && store.visibleProposals[0]) {
-      void store.selectThread(store.visibleProposals[0].thread_id);
+      void store.selectThread(store.visibleProposals[0].thread_id, undefined, false);
     } else if (folder === "todos" && store.visibleTodos[0]?.thread_id) {
-      void store.selectThread(store.visibleTodos[0].thread_id);
+      void store.selectThread(store.visibleTodos[0].thread_id, undefined, false);
     } else if (store.visibleConversations[0]) {
       const currentVisible = store.visibleConversations.some(
         (c) => c.thread_id === store.selectedThreadId,
       );
       if (!currentVisible) {
-        void store.selectThread(store.visibleConversations[0].thread_id);
+        void store.selectThread(store.visibleConversations[0].thread_id, undefined, false);
       }
+    }
+  },
+);
+
+watch(
+  () => store.isAuthenticated,
+  (authed) => {
+    if (authed && pendingMailto.value) {
+      const next = pendingMailto.value;
+      pendingMailto.value = null;
+      store.openNewComposer(next);
     }
   },
 );
@@ -310,12 +323,25 @@ onMounted(() => {
     platform.onMailto((payload) => {
       if (store.isAuthenticated) {
         store.openNewComposer(payload);
+      } else {
+        pendingMailto.value = payload;
       }
     }),
     platform.onNotificationClick((threadId) => {
       if (store.isAuthenticated && threadId) {
         void store.openThread(threadId);
       }
+    }),
+    platform.onSyncStatus((evt) => {
+      store.applySyncStatus(evt);
+    }),
+    platform.onMailboxUpdated(() => {
+      if (store.isAuthenticated) {
+        void store.reloadFromSqlite();
+      }
+    }),
+    platform.onSessionExpired(() => {
+      store.handleSessionExpired();
     }),
   );
   if (store.isDesktop) {

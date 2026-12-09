@@ -15,4 +15,4 @@ export function isDesktopPlatform(): boolean {
   return getPlatform().kind === "desktop";
 }
 
-export { normalizeServerUrl, type DesktopMenuAction } from "@/platform/types";
+export { normalizeServerUrl, parseMailtoUri, type DesktopMenuAction } from "@/platform/types";

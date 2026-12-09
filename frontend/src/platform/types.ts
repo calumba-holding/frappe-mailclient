@@ -48,6 +48,30 @@ export interface AgentRpcReplyPayload {
   readonly error?: string;
 }
 
+export interface SyncStatusEvent {
+  readonly authenticated: boolean;
+  readonly server_url: string;
+  readonly user: string;
+  readonly is_offline: boolean;
+  readonly syncing: boolean;
+  readonly pending_outbox_count: number;
+  readonly conflict_outbox_count: number;
+  readonly latest_seq: number;
+}
+
+export interface MailboxUpdatedEvent {
+  readonly touched_threads: readonly string[];
+  readonly latest_seq: number;
+  readonly reason: string;
+}
+
+export interface FlushOutboxResult {
+  readonly synced: number;
+  readonly pending: number;
+  readonly conflicts: number;
+  readonly is_offline: boolean;
+}
+
 export interface OfflineSnapshotData {
   readonly server_url: string;
   readonly user: string;
@@ -60,6 +84,7 @@ export interface OfflineSnapshotData {
   readonly imap_configs: Record<string, unknown>;
   readonly latest_seq: number;
   readonly pending_outbox_count: number;
+  readonly conflict_outbox_count: number;
   readonly updated_at: number;
 }
 
@@ -82,8 +107,10 @@ export interface OfflineOutboxOpInput {
 }
 
 export interface OfflineOutboxOpRecord extends OfflineOutboxOpInput {
+  readonly status: "pending" | "conflict";
   readonly created_at: number;
   readonly attempts: number;
+  readonly next_retry_at: number;
   readonly last_error: string;
 }
 
@@ -97,12 +124,12 @@ export interface OfflineStore {
     detail: unknown,
     bodyText: string,
   ): Promise<void>;
+  getDetail(serverUrl: string, user: string, threadId: string): Promise<unknown | null>;
   searchFts(serverUrl: string, user: string, query: string, limit?: number): Promise<readonly string[]>;
   enqueueOp(serverUrl: string, user: string, op: OfflineOutboxOpInput): Promise<number>;
   listOutbox(serverUrl: string, user: string): Promise<readonly OfflineOutboxOpRecord[]>;
   removeOutboxOp(opId: string): Promise<void>;
-  markOutboxError(opId: string, errorMsg: string): Promise<void>;
-  clearScope(serverUrl: string, user: string): Promise<void>;
+  clearScope(serverUrl: string, user: string, preserveOutbox?: boolean): Promise<void>;
 }
 
 export interface PlatformBridge {
@@ -113,7 +140,11 @@ export interface PlatformBridge {
   getSavedServerUrl(): Promise<string>;
   getRecentServerUrls(): Promise<readonly string[]>;
   setServerUrl(url: string): Promise<string>;
-  clearServerSession(): Promise<void>;
+  setActiveProfile(serverUrl: string, user: string, csrfToken: string): Promise<void>;
+  clearActiveProfile(): Promise<void>;
+  clearServerSession(origin?: string): Promise<void>;
+  setWebviewReady(ready: boolean): Promise<void>;
+  triggerSyncOutbox(ignoreBackoff?: boolean): Promise<FlushOutboxResult>;
   resolveUrl(pathOrUrl: string): string;
   httpFetch(req: HttpFetchRequest): Promise<HttpFetchResponse>;
   setUnreadBadge(count: number): Promise<void>;
@@ -124,6 +155,20 @@ export interface PlatformBridge {
   onNotificationClick(handler: (threadId: string) => void): () => void;
   onAgentRpc(handler: (req: AgentRpcRequest) => void): () => void;
   replyAgentRpc(reply: AgentRpcReplyPayload): Promise<void>;
+  onSyncStatus(handler: (status: SyncStatusEvent) => void): () => void;
+  onMailboxUpdated(handler: (event: MailboxUpdatedEvent) => void): () => void;
+  onSessionExpired(handler: () => void): () => void;
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  return (
+    lower === "localhost" ||
+    lower === "127.0.0.1" ||
+    lower === "::1" ||
+    lower === "[::1]" ||
+    lower.endsWith(".localhost")
+  );
 }
 
 export function normalizeServerUrl(raw: string): string {
@@ -147,6 +192,9 @@ export function normalizeServerUrl(raw: string): string {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return "";
   }
+  if (parsed.protocol === "http:" && !isLoopbackHostname(parsed.hostname)) {
+    return "";
+  }
   return parsed.origin;
 }
 
@@ -160,7 +208,12 @@ export function parseMailtoUri(raw: string): MailtoPayload {
   const rawQuery = qIdx >= 0 ? withoutScheme.slice(qIdx + 1) : "";
   const params = new URLSearchParams(rawQuery);
   const toParam = params.get("to") || "";
-  const decodedRecipients = decodeURIComponent(rawRecipients).trim();
+  let decodedRecipients = rawRecipients.trim();
+  try {
+    decodedRecipients = decodeURIComponent(rawRecipients).trim();
+  } catch {
+    // Keep raw value if malformed percent-encoding.
+  }
   const to = [decodedRecipients, toParam.trim()].filter(Boolean).join(", ");
   return {
     to,

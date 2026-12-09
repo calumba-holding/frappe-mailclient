@@ -1,11 +1,15 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   normalizeServerUrl,
   parseMailtoUri,
   type AgentRpcReplyPayload,
   type AgentRpcRequest,
   type DesktopMenuAction,
+  type FlushOutboxResult,
   type HttpFetchRequest,
   type HttpFetchResponse,
+  type MailboxUpdatedEvent,
   type MailtoPayload,
   type OfflineOutboxOpInput,
   type OfflineOutboxOpRecord,
@@ -13,29 +17,9 @@ import {
   type OfflineSnapshotSaveInput,
   type OfflineStore,
   type PlatformBridge,
+  type PlatformKind,
+  type SyncStatusEvent,
 } from "@/platform/types";
-
-type TauriUnlistenFn = () => void;
-
-interface TauriEvent<T> {
-  readonly payload: T;
-}
-
-interface TauriGlobal {
-  readonly core?: {
-    invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
-  };
-  readonly event?: {
-    listen: <T>(
-      event: string,
-      handler: (event: TauriEvent<T>) => void,
-    ) => Promise<TauriUnlistenFn>;
-  };
-}
-
-interface TauriInternals {
-  invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
-}
 
 interface RustHttpResponse {
   readonly status: number;
@@ -65,53 +49,28 @@ const VALID_MENU_ACTIONS: ReadonlySet<string> = new Set<DesktopMenuAction>([
   "logout",
 ]);
 
-const TAURI_GLOBAL_KEY = "__TAURI__";
-const TAURI_INTERNALS_KEY = "__TAURI_INTERNALS__";
-
-function getTauriGlobal(): TauriGlobal | undefined {
-  const host = window as unknown as Record<string, unknown>;
-  return host[TAURI_GLOBAL_KEY] as TauriGlobal | undefined;
-}
-
-function getTauriInternals(): TauriInternals | undefined {
-  const host = window as unknown as Record<string, unknown>;
-  return host[TAURI_INTERNALS_KEY] as TauriInternals | undefined;
-}
-
 export function isTauriRuntime(): boolean {
   if (typeof window === "undefined") return false;
-  return Boolean(getTauriInternals() || getTauriGlobal()?.core);
-}
-
-async function invokeTauri<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
-  const tauriGlobal = getTauriGlobal();
-  if (tauriGlobal?.core?.invoke) {
-    return tauriGlobal.core.invoke<T>(cmd, args);
-  }
-  const internals = getTauriInternals();
-  if (internals?.invoke) {
-    return internals.invoke<T>(cmd, args);
-  }
-  throw new Error(`Tauri IPC unavailable for command '${cmd}'.`);
+  return isTauri();
 }
 
 function listenTauriEvent<T>(eventName: string, handler: (payload: T) => void): () => void {
-  const listen = getTauriGlobal()?.event?.listen;
-  if (!listen) {
-    return () => undefined;
-  }
   let active = true;
-  let unlisten: TauriUnlistenFn | null = null;
+  let unlisten: UnlistenFn | null = null;
   void (async () => {
-    const fn = await listen<T>(eventName, (evt) => {
+    try {
+      const fn = await listen<T>(eventName, (evt) => {
+        if (active) {
+          handler(evt.payload);
+        }
+      });
       if (active) {
-        handler(evt.payload);
+        unlisten = fn;
+      } else {
+        fn();
       }
-    });
-    if (active) {
-      unlisten = fn;
-    } else {
-      fn();
+    } catch {
+      // Event channel unavailable in test/mocked runtimes.
     }
   })();
   return () => {
@@ -123,10 +82,19 @@ function listenTauriEvent<T>(eventName: string, handler: (payload: T) => void): 
   };
 }
 
+function detectPlatformKind(): PlatformKind {
+  if (typeof navigator === "undefined") return "desktop";
+  const ua = (navigator.userAgent || "").toLowerCase();
+  if (ua.includes("iphone") || ua.includes("ipad") || ua.includes("android")) {
+    return "mobile";
+  }
+  return "desktop";
+}
+
 function detectMacPlatform(): boolean {
   if (typeof navigator === "undefined") return false;
   const platformStr = (navigator.platform || navigator.userAgent || "").toLowerCase();
-  return platformStr.includes("mac");
+  return platformStr.includes("mac") && detectPlatformKind() === "desktop";
 }
 
 export function createTauriPlatformBridge(): PlatformBridge {
@@ -136,7 +104,7 @@ export function createTauriPlatformBridge(): PlatformBridge {
   const offlineStore: OfflineStore = {
     async loadSnapshot(serverUrl: string, user?: string | null): Promise<OfflineSnapshotData | null> {
       try {
-        return await invokeTauri<OfflineSnapshotData | null>("offline_load_snapshot", {
+        return await invoke<OfflineSnapshotData | null>("offline_load_snapshot", {
           serverUrl,
           user: user ?? null,
         });
@@ -151,7 +119,7 @@ export function createTauriPlatformBridge(): PlatformBridge {
       snapshot: OfflineSnapshotSaveInput,
     ): Promise<void> {
       try {
-        await invokeTauri<void>("offline_save_snapshot", { serverUrl, user, snapshot });
+        await invoke<void>("offline_save_snapshot", { serverUrl, user, snapshot });
       } catch {
         // Non-fatal offline cache write failure.
       }
@@ -165,7 +133,7 @@ export function createTauriPlatformBridge(): PlatformBridge {
       bodyText: string,
     ): Promise<void> {
       try {
-        await invokeTauri<void>("offline_save_detail", {
+        await invoke<void>("offline_save_detail", {
           serverUrl,
           user,
           threadId,
@@ -177,6 +145,14 @@ export function createTauriPlatformBridge(): PlatformBridge {
       }
     },
 
+    async getDetail(serverUrl: string, user: string, threadId: string): Promise<unknown | null> {
+      try {
+        return await invoke<unknown | null>("offline_get_detail", { serverUrl, user, threadId });
+      } catch {
+        return null;
+      }
+    },
+
     async searchFts(
       serverUrl: string,
       user: string,
@@ -184,38 +160,35 @@ export function createTauriPlatformBridge(): PlatformBridge {
       limit = 50,
     ): Promise<readonly string[]> {
       try {
-        return await invokeTauri<string[]>("offline_search", { serverUrl, user, query, limit });
+        return await invoke<string[]>("offline_search", { serverUrl, user, query, limit });
       } catch {
         return [];
       }
     },
 
     async enqueueOp(serverUrl: string, user: string, op: OfflineOutboxOpInput): Promise<number> {
-      return invokeTauri<number>("offline_enqueue_op", { serverUrl, user, op });
+      return invoke<number>("offline_enqueue_op", { serverUrl, user, op });
     },
 
     async listOutbox(serverUrl: string, user: string): Promise<readonly OfflineOutboxOpRecord[]> {
       try {
-        return await invokeTauri<OfflineOutboxOpRecord[]>("offline_list_outbox", {
-          serverUrl,
-          user,
-        });
+        return await invoke<OfflineOutboxOpRecord[]>("offline_list_outbox", { serverUrl, user });
       } catch {
         return [];
       }
     },
 
     async removeOutboxOp(opId: string): Promise<void> {
-      await invokeTauri<void>("offline_remove_outbox_op", { opId });
+      await invoke<void>("offline_remove_outbox_op", { opId });
     },
 
-    async markOutboxError(opId: string, errorMsg: string): Promise<void> {
-      await invokeTauri<void>("offline_mark_outbox_error", { opId, errorMsg });
-    },
-
-    async clearScope(serverUrl: string, user: string): Promise<void> {
+    async clearScope(
+      serverUrl: string,
+      user: string,
+      preserveOutbox = false,
+    ): Promise<void> {
       try {
-        await invokeTauri<void>("offline_clear_scope", { serverUrl, user });
+        await invoke<void>("offline_clear_scope", { serverUrl, user, preserveOutbox });
       } catch {
         // Best-effort local SQLite cleanup on logout.
       }
@@ -223,7 +196,7 @@ export function createTauriPlatformBridge(): PlatformBridge {
   };
 
   return {
-    kind: "desktop",
+    kind: detectPlatformKind(),
     isNativeMac: detectMacPlatform(),
     offlineStore,
 
@@ -233,7 +206,7 @@ export function createTauriPlatformBridge(): PlatformBridge {
 
     async getSavedServerUrl(): Promise<string> {
       try {
-        const cfg = await invokeTauri<SavedServerConfig>("get_server_config");
+        const cfg = await invoke<SavedServerConfig>("get_server_config");
         currentBaseUrl = normalizeServerUrl(cfg.server_url || "");
         cachedRecentUrls = Array.isArray(cfg.recent_urls)
           ? cfg.recent_urls.map((u) => normalizeServerUrl(u)).filter(Boolean)
@@ -253,9 +226,11 @@ export function createTauriPlatformBridge(): PlatformBridge {
     async setServerUrl(url: string): Promise<string> {
       const normalized = normalizeServerUrl(url);
       if (!normalized) {
-        throw new Error("Please enter a valid Frappe server URL (for example https://erp.example.com).");
+        throw new Error(
+          "Enter a valid https:// Frappe server URL (http:// is allowed only for localhost).",
+        );
       }
-      const cfg = await invokeTauri<SavedServerConfig>("set_server_url", { url: normalized });
+      const cfg = await invoke<SavedServerConfig>("set_server_url", { url: normalized });
       currentBaseUrl = normalizeServerUrl(cfg.server_url || normalized);
       cachedRecentUrls = Array.isArray(cfg.recent_urls)
         ? cfg.recent_urls.map((u) => normalizeServerUrl(u)).filter(Boolean)
@@ -263,11 +238,43 @@ export function createTauriPlatformBridge(): PlatformBridge {
       return currentBaseUrl;
     },
 
-    async clearServerSession(): Promise<void> {
+    async setActiveProfile(serverUrl: string, user: string, csrfToken: string): Promise<void> {
       try {
-        await invokeTauri<void>("clear_session_cookies");
+        await invoke<number>("set_active_profile", { serverUrl, user, csrfToken });
+      } catch {
+        // Non-fatal in mocked runtimes.
+      }
+    },
+
+    async clearActiveProfile(): Promise<void> {
+      try {
+        await invoke<void>("clear_active_profile");
+      } catch {
+        // Non-fatal in mocked runtimes.
+      }
+    },
+
+    async clearServerSession(origin?: string): Promise<void> {
+      try {
+        await invoke<void>("clear_session_cookies", { origin: origin ?? null });
       } catch {
         // Best-effort cookie clear on logout.
+      }
+    },
+
+    async setWebviewReady(ready: boolean): Promise<void> {
+      try {
+        await invoke<void>("set_webview_ready", { ready });
+      } catch {
+        // Non-fatal on mobile or non-desktop targets.
+      }
+    },
+
+    async triggerSyncOutbox(ignoreBackoff = true): Promise<FlushOutboxResult> {
+      try {
+        return await invoke<FlushOutboxResult>("trigger_sync_outbox", { ignoreBackoff });
+      } catch {
+        return { synced: 0, pending: 0, conflicts: 0, is_offline: true };
       }
     },
 
@@ -283,7 +290,7 @@ export function createTauriPlatformBridge(): PlatformBridge {
 
     async httpFetch(req: HttpFetchRequest): Promise<HttpFetchResponse> {
       const resolvedUrl = this.resolveUrl(req.url);
-      const res = await invokeTauri<RustHttpResponse>("frappe_http_request", {
+      const res = await invoke<RustHttpResponse>("frappe_http_request", {
         request: {
           url: resolvedUrl,
           method: req.method,
@@ -301,19 +308,15 @@ export function createTauriPlatformBridge(): PlatformBridge {
 
     async setUnreadBadge(count: number): Promise<void> {
       try {
-        await invokeTauri<void>("set_unread_badge", { count: Math.max(0, Math.floor(count)) });
+        await invoke<void>("set_unread_badge", { count: Math.max(0, Math.floor(count)) });
       } catch {
         // Non-fatal if OS badge API is unavailable.
       }
     },
 
-    async notify(title: string, body: string, threadId?: string): Promise<void> {
+    async notify(title: string, body: string): Promise<void> {
       try {
-        await invokeTauri<void>("send_native_notification", {
-          title,
-          body,
-          threadId: threadId ?? null,
-        });
+        await invoke<void>("send_native_notification", { title, body });
       } catch {
         // Non-fatal if notification permission has not been granted.
       }
@@ -323,7 +326,7 @@ export function createTauriPlatformBridge(): PlatformBridge {
       const resolved = this.resolveUrl(url);
       if (!resolved) return;
       try {
-        await invokeTauri<void>("open_external_url", { url: resolved });
+        await invoke<void>("open_external_url", { url: resolved });
       } catch {
         window.open(resolved, "_blank", "noopener");
       }
@@ -345,7 +348,7 @@ export function createTauriPlatformBridge(): PlatformBridge {
       });
       void (async () => {
         try {
-          const pending = await invokeTauri<string | null>("take_pending_mailto");
+          const pending = await invoke<string | null>("take_pending_mailto");
           if (pending) {
             handler(parseMailtoUri(pending));
           }
@@ -373,13 +376,35 @@ export function createTauriPlatformBridge(): PlatformBridge {
     },
 
     async replyAgentRpc(reply: AgentRpcReplyPayload): Promise<void> {
-      await invokeTauri<void>("agent_rpc_reply", {
+      await invoke<void>("agent_rpc_reply", {
         reply: {
           id: reply.id,
           ok: reply.ok,
           result: reply.result ?? null,
           error: reply.error ?? null,
         },
+      });
+    },
+
+    onSyncStatus(handler: (status: SyncStatusEvent) => void): () => void {
+      return listenTauriEvent<SyncStatusEvent>("mailclient://sync-status", (status) => {
+        if (status && typeof status.authenticated === "boolean") {
+          handler(status);
+        }
+      });
+    },
+
+    onMailboxUpdated(handler: (event: MailboxUpdatedEvent) => void): () => void {
+      return listenTauriEvent<MailboxUpdatedEvent>("mailclient://mailbox-updated", (evt) => {
+        if (evt) {
+          handler(evt);
+        }
+      });
+    },
+
+    onSessionExpired(handler: () => void): () => void {
+      return listenTauriEvent<unknown>("mailclient://session-expired", () => {
+        handler();
       });
     },
   };

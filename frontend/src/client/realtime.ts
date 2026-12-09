@@ -1,5 +1,4 @@
 import { io, type Socket } from "socket.io-client";
-import { callMailApi } from "@/client/api";
 import { getPlatform } from "@/platform";
 import type { useMailStore } from "@/stores/mail";
 
@@ -21,19 +20,10 @@ interface DeltaPayload {
   readonly thread_id: string;
 }
 
-interface DeltasResponse {
-  readonly events: readonly DeltaPayload[];
-  readonly latest_seq: number;
-}
-
-const DESKTOP_POLL_INTERVAL_MS = 12_000;
-
 export class MailRealtimeClient {
   private socket: Socket | null = null;
   private joinedThread: string | null = null;
-  private pollTimer: ReturnType<typeof setInterval> | null = null;
   private onlineHandler: (() => void) | null = null;
-  private pollingInFlight = false;
   private readonly seenOpIds = new Set<string>();
   private readonly store: ReturnType<typeof useMailStore>;
 
@@ -43,7 +33,7 @@ export class MailRealtimeClient {
 
   connect(): void {
     const platform = getPlatform();
-    if (!this.socket) {
+    if (!this.socket && platform.kind === "web") {
       const win = window as unknown as { mailclientBoot?: { socketio_url?: string } };
       const url = win.mailclientBoot?.socketio_url;
       if (url) {
@@ -82,16 +72,13 @@ export class MailRealtimeClient {
       }
     }
 
-    if (platform.kind === "desktop" && !this.pollTimer) {
-      this.pollTimer = setInterval(() => {
-        void this.pollDeltas();
-      }, DESKTOP_POLL_INTERVAL_MS);
-      if (!this.onlineHandler && typeof window !== "undefined") {
-        this.onlineHandler = () => {
-          void this.store.flushOutbox();
-        };
-        window.addEventListener("online", this.onlineHandler);
-      }
+    // Desktop background delta polling and outbox replay run headlessly in Rust (`SyncEngine`).
+    // Trigger an immediate outbox flush when macOS regains network connectivity.
+    if (platform.kind !== "web" && !this.onlineHandler && typeof window !== "undefined") {
+      this.onlineHandler = () => {
+        void this.store.flushOutbox();
+      };
+      window.addEventListener("online", this.onlineHandler);
     }
   }
 
@@ -111,53 +98,6 @@ export class MailRealtimeClient {
     }
   }
 
-  private async pollDeltas(): Promise<void> {
-    if (this.pollingInFlight || !this.store.isAuthenticated) return;
-    this.pollingInFlight = true;
-    try {
-      if (this.store.pendingSyncCount > 0 || this.store.isOffline) {
-        await this.store.flushOutbox();
-      }
-      const res = await callMailApi<DeltasResponse>(
-        "get_deltas",
-        { since_seq: this.store.latestSeq },
-        "GET",
-      );
-      if (res.events.length > 0) {
-        const previousSeq = this.store.latestSeq;
-        this.store.latestSeq = Math.max(this.store.latestSeq, res.latest_seq);
-        await this.store.bootstrap();
-        if (this.store.selectedThreadId) {
-          const touchedActive = res.events.some((e) => e.thread_id === this.store.selectedThreadId);
-          if (touchedActive) {
-            await this.store.selectThread(this.store.selectedThreadId, undefined, false);
-          }
-        }
-        if (previousSeq > 0) {
-          const inbound = res.events.find(
-            (e) => e.event_type === "inbound_message" || e.event_type === "comment_added",
-          );
-          if (inbound) {
-            const row = this.store.conversations.find((c) => c.thread_id === inbound.thread_id);
-            const title =
-              inbound.event_type === "comment_added"
-                ? "New team note"
-                : row?.subject || "New message";
-            const body =
-              inbound.event_type === "comment_added"
-                ? row?.subject || "A teammate commented on a conversation."
-                : row?.snippet || "You have a new message.";
-            void getPlatform().notify(title, body, inbound.thread_id);
-          }
-        }
-      }
-    } catch {
-      // Transient network errors should not disrupt desktop usage.
-    } finally {
-      this.pollingInFlight = false;
-    }
-  }
-
   joinAccount(emailAccount: string): void {
     this.socket?.emit("mailclient:join_account", emailAccount);
   }
@@ -171,10 +111,6 @@ export class MailRealtimeClient {
   }
 
   disconnect(): void {
-    if (this.pollTimer !== null) {
-      clearInterval(this.pollTimer);
-      this.pollTimer = null;
-    }
     if (this.onlineHandler && typeof window !== "undefined") {
       window.removeEventListener("online", this.onlineHandler);
       this.onlineHandler = null;

@@ -2,10 +2,13 @@ import type {
   AgentRpcReplyPayload,
   AgentRpcRequest,
   DesktopMenuAction,
+  FlushOutboxResult,
   HttpFetchRequest,
   HttpFetchResponse,
+  MailboxUpdatedEvent,
   MailtoPayload,
   PlatformBridge,
+  SyncStatusEvent,
 } from "@/platform/types";
 
 const BASE_DOCUMENT_TITLE = "Frappe Mailclient";
@@ -32,8 +35,24 @@ export function createWebPlatformBridge(): PlatformBridge {
       return "";
     },
 
+    async setActiveProfile(): Promise<void> {
+      // Browser manages Frappe session directly.
+    },
+
+    async clearActiveProfile(): Promise<void> {
+      // Browser manages Frappe session directly.
+    },
+
     async clearServerSession(): Promise<void> {
       // Browser manages Frappe session cookies directly.
+    },
+
+    async setWebviewReady(): Promise<void> {
+      // Desktop-only readiness signal.
+    },
+
+    async triggerSyncOutbox(): Promise<FlushOutboxResult> {
+      return { synced: 0, pending: 0, conflicts: 0, is_offline: false };
     },
 
     resolveUrl(pathOrUrl: string): string {
@@ -96,6 +115,18 @@ export function createWebPlatformBridge(): PlatformBridge {
 
     async replyAgentRpc(_reply: AgentRpcReplyPayload): Promise<void> {
       // Desktop-only local MCP control bridge.
+    },
+
+    onSyncStatus(_handler: (status: SyncStatusEvent) => void): () => void {
+      return () => undefined;
+    },
+
+    onMailboxUpdated(_handler: (event: MailboxUpdatedEvent) => void): () => void {
+      return () => undefined;
+    },
+
+    onSessionExpired(_handler: () => void): () => void {
+      return () => undefined;
     },
   };
 }
