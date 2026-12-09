@@ -651,6 +651,7 @@ def release_sealed_draft(
                 "communication": str(comm.name),
                 "reference_doctype": "Communication",
                 "reference_name": str(comm.name),
+                "add_unsubscribe_link": 0,
                 "status": "Not Sent",
                 "message": mime_msg.as_string(),
                 "recipients": [{"recipient": r, "status": "Not Sent"} for r in all_envelope_recipients],
