@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from "vue";
+import { X } from "lucide-vue-next";
 import NavRail from "@/components/NavRail.vue";
 import ConversationList from "@/components/ConversationList.vue";
 import ProposalLane from "@/components/ProposalLane.vue";
@@ -75,6 +76,8 @@ function handleKeydown(event: KeyboardEvent): void {
     store.modalReaderOpen = false;
     if (!hadOverlay && store.selectedThreadIds.length > 0) {
       store.clearMultiSelection();
+    } else if (!hadOverlay && store.toast) {
+      store.dismissToast();
     }
     return;
   }
@@ -328,7 +331,7 @@ onUnmounted(() => {
 
     <div
       v-if="store.toast"
-      class="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-md px-4 py-2 text-[12.5px] shadow-lg"
+      class="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2.5 rounded-md px-3.5 py-2 text-[12.5px] shadow-lg"
       :class="
         store.toast.tone === 'error'
           ? 'bg-[#991b1b] text-white'
@@ -340,6 +343,8 @@ onUnmounted(() => {
       "
       role="status"
       data-testid="toast-notice"
+      @mouseenter="store.pauseToastTimer()"
+      @mouseleave="store.resumeToastTimer()"
     >
       <span>{{ store.toast.message }}</span>
       <button
@@ -350,6 +355,15 @@ onUnmounted(() => {
         @click="store.undoLastTriage()"
       >
         Undo (z)
+      </button>
+      <button
+        type="button"
+        class="ml-0.5 rounded p-0.5 text-white/70 hover:bg-white/15 hover:text-white"
+        aria-label="Dismiss notification"
+        data-testid="toast-close-button"
+        @click="store.dismissToast()"
+      >
+        <X class="h-3.5 w-3.5" />
       </button>
     </div>
   </div>

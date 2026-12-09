@@ -158,8 +158,12 @@ export const useMailStore = defineStore("mail", () => {
   const latestSeq = ref<number>(0);
   const loading = ref<boolean>(false);
   const toast = ref<ToastNotice | null>(null);
+  const lastUndoable = ref<readonly UndoableItem[] | null>(null);
   const perfSamples = ref<PerfSample[]>([]);
   const pendingOpPromises = new Map<string, Promise<void>>();
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  let toastRemainingMs = 0;
+  let toastStartedAt = 0;
 
   const showCommandPalette = ref<boolean>(false);
   const showSettingsDialog = ref<boolean>(false);
@@ -231,8 +235,55 @@ export const useMailStore = defineStore("mail", () => {
     });
   }
 
-  function showToast(notice: Omit<ToastNotice, "id">): void {
-    toast.value = { ...notice, id: makeOpId() };
+  function clearToastTimer(): void {
+    if (toastTimer !== null) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+  }
+
+  function dismissToast(): void {
+    clearToastTimer();
+    toastRemainingMs = 0;
+    toast.value = null;
+  }
+
+  function scheduleToastDismiss(delayMs: number): void {
+    clearToastTimer();
+    toastRemainingMs = delayMs;
+    toastStartedAt = Date.now();
+    toastTimer = setTimeout(() => {
+      toastTimer = null;
+      toastRemainingMs = 0;
+      toast.value = null;
+    }, delayMs);
+  }
+
+  function pauseToastTimer(): void {
+    if (toastTimer === null) return;
+    clearToastTimer();
+    const elapsed = Date.now() - toastStartedAt;
+    toastRemainingMs = Math.max(1000, toastRemainingMs - elapsed);
+  }
+
+  function resumeToastTimer(): void {
+    if (!toast.value || toastTimer !== null || toastRemainingMs <= 0) return;
+    scheduleToastDismiss(toastRemainingMs);
+  }
+
+  function showToast(notice: Omit<ToastNotice, "id"> & { durationMs?: number }): void {
+    const { durationMs, ...rest } = notice;
+    toast.value = { ...rest, id: makeOpId() };
+    if (rest.undoable && rest.undoable.length > 0) {
+      lastUndoable.value = rest.undoable;
+    }
+    const defaultMs =
+      rest.undoable && rest.undoable.length > 0
+        ? 5000
+        : rest.tone === "error" || rest.tone === "amber"
+          ? 5500
+          : 3200;
+    scheduleToastDismiss(durationMs ?? defaultMs);
   }
 
   const enabledAccounts = computed<EmailAccountSummary[]>(() =>
@@ -838,9 +889,10 @@ export const useMailStore = defineStore("mail", () => {
   }
 
   async function undoLastTriage(via: ActorVia = "human_ui"): Promise<void> {
-    const currentToast = toast.value;
-    if (!currentToast?.undoable || currentToast.undoable.length === 0) return;
-    const items = [...currentToast.undoable];
+    const undoItems = toast.value?.undoable ?? lastUndoable.value;
+    if (!undoItems || undoItems.length === 0) return;
+    const items = [...undoItems];
+    lastUndoable.value = null;
     const outcomes = await Promise.all(items.map((item) => undoSingleItem(item, via)));
     const succeeded = outcomes.filter(Boolean).length;
     if (succeeded > 0) {
@@ -1204,5 +1256,8 @@ export const useMailStore = defineStore("mail", () => {
     releaseSealedDraftNow,
     cancelSealedSend,
     showToast,
+    dismissToast,
+    pauseToastTimer,
+    resumeToastTimer,
   };
 });

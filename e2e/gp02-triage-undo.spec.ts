@@ -102,6 +102,9 @@ test("GP-02: keyboard triage, natural-language snooze, undo, and <50ms warm late
   await page.keyboard.press("z");
   await expect(page.getByTestId("toast-notice")).toContainText("Undid");
 
+  // Verify toast auto-dismisses cleanly instead of sticking forever
+  await expect(page.getByTestId("toast-notice")).toHaveCount(0, { timeout: 6000 });
+
   await page.waitForTimeout(200);
   const perf = await page.evaluate(() => {
     const win = window as unknown as {
