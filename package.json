@@ -6,7 +6,6 @@
   "engines": {
     "node": ">=22.0.0"
   },
-  "packageManager": "pnpm@12.5.1",
   "scripts": {
     "dev": "pnpm --dir frontend dev",
     "build": "npm --prefix frontend run build",
