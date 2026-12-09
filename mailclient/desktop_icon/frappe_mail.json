@@ -1,0 +1,21 @@
+{
+ "app": "mailclient",
+ "bg_color": "gray",
+ "creation": "2026-12-09 19:13:13.577745",
+ "docstatus": 0,
+ "doctype": "Desktop Icon",
+ "hidden": 0,
+ "icon_type": "App",
+ "idx": 0,
+ "label": "Frappe Mail",
+ "link": "/mailclient",
+ "link_type": "External",
+ "logo_url": "/assets/mailclient/frontend/favicon.svg",
+ "modified": "2026-12-09 19:13:13.577745",
+ "modified_by": "Administrator",
+ "name": "Frappe Mail",
+ "owner": "Administrator",
+ "restrict_removal": 0,
+ "roles": [],
+ "standard": 1
+}
