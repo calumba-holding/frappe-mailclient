@@ -1,4 +1,6 @@
 import type {
+  AgentRpcReplyPayload,
+  AgentRpcRequest,
   DesktopMenuAction,
   HttpFetchRequest,
   HttpFetchResponse,
@@ -12,6 +14,7 @@ export function createWebPlatformBridge(): PlatformBridge {
   return {
     kind: "web",
     isNativeMac: false,
+    offlineStore: null,
 
     getBaseUrl(): string {
       return "";
@@ -85,6 +88,14 @@ export function createWebPlatformBridge(): PlatformBridge {
 
     onNotificationClick(_handler: (threadId: string) => void): () => void {
       return () => undefined;
+    },
+
+    onAgentRpc(_handler: (req: AgentRpcRequest) => void): () => void {
+      return () => undefined;
+    },
+
+    async replyAgentRpc(_reply: AgentRpcReplyPayload): Promise<void> {
+      // Desktop-only local MCP control bridge.
     },
   };
 }

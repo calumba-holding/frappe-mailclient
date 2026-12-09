@@ -35,9 +35,80 @@ export type DesktopMenuAction =
   | "switch_server"
   | "logout";
 
+export interface AgentRpcRequest {
+  readonly id: string;
+  readonly method: string;
+  readonly params: Record<string, unknown>;
+}
+
+export interface AgentRpcReplyPayload {
+  readonly id: string;
+  readonly ok: boolean;
+  readonly result?: unknown;
+  readonly error?: string;
+}
+
+export interface OfflineSnapshotData {
+  readonly server_url: string;
+  readonly user: string;
+  readonly boot: Record<string, unknown> | null;
+  readonly accounts: readonly unknown[];
+  readonly conversations: readonly unknown[];
+  readonly details: Record<string, unknown>;
+  readonly proposals: readonly unknown[];
+  readonly todos: readonly unknown[];
+  readonly imap_configs: Record<string, unknown>;
+  readonly latest_seq: number;
+  readonly pending_outbox_count: number;
+  readonly updated_at: number;
+}
+
+export interface OfflineSnapshotSaveInput {
+  readonly boot: Record<string, unknown> | null;
+  readonly accounts: readonly unknown[];
+  readonly conversations: readonly unknown[];
+  readonly proposals: readonly unknown[];
+  readonly todos: readonly unknown[];
+  readonly imap_configs: Record<string, unknown>;
+  readonly latest_seq: number;
+}
+
+export interface OfflineOutboxOpInput {
+  readonly op_id: string;
+  readonly op_name: string;
+  readonly method: "POST";
+  readonly params: Record<string, unknown>;
+  readonly via: string;
+}
+
+export interface OfflineOutboxOpRecord extends OfflineOutboxOpInput {
+  readonly created_at: number;
+  readonly attempts: number;
+  readonly last_error: string;
+}
+
+export interface OfflineStore {
+  loadSnapshot(serverUrl: string, user?: string | null): Promise<OfflineSnapshotData | null>;
+  saveSnapshot(serverUrl: string, user: string, snapshot: OfflineSnapshotSaveInput): Promise<void>;
+  saveDetail(
+    serverUrl: string,
+    user: string,
+    threadId: string,
+    detail: unknown,
+    bodyText: string,
+  ): Promise<void>;
+  searchFts(serverUrl: string, user: string, query: string, limit?: number): Promise<readonly string[]>;
+  enqueueOp(serverUrl: string, user: string, op: OfflineOutboxOpInput): Promise<number>;
+  listOutbox(serverUrl: string, user: string): Promise<readonly OfflineOutboxOpRecord[]>;
+  removeOutboxOp(opId: string): Promise<void>;
+  markOutboxError(opId: string, errorMsg: string): Promise<void>;
+  clearScope(serverUrl: string, user: string): Promise<void>;
+}
+
 export interface PlatformBridge {
   readonly kind: PlatformKind;
   readonly isNativeMac: boolean;
+  readonly offlineStore: OfflineStore | null;
   getBaseUrl(): string;
   getSavedServerUrl(): Promise<string>;
   getRecentServerUrls(): Promise<readonly string[]>;
@@ -51,6 +122,8 @@ export interface PlatformBridge {
   onMenuAction(handler: (action: DesktopMenuAction) => void): () => void;
   onMailto(handler: (payload: MailtoPayload) => void): () => void;
   onNotificationClick(handler: (threadId: string) => void): () => void;
+  onAgentRpc(handler: (req: AgentRpcRequest) => void): () => void;
+  replyAgentRpc(reply: AgentRpcReplyPayload): Promise<void>;
 }
 
 export function normalizeServerUrl(raw: string): string {

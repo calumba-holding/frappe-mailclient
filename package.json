@@ -9,6 +9,9 @@
   "scripts": {
     "dev": "pnpm --dir frontend dev",
     "build": "npm --prefix frontend run build",
+    "desktop:dev": "pnpm --dir clients/desktop dev",
+    "desktop:build": "pnpm --dir clients/desktop build",
+    "desktop:mcp": "node clients/desktop/bin/frappe-mail-mcp.mjs",
     "typecheck": "pnpm --dir frontend typecheck",
     "lint": "oxlint --config .oxlintrc.json frontend/src realtime e2e",
     "knip": "knip --config knip.json",

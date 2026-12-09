@@ -99,7 +99,11 @@ function normalizeBootPayload(raw: Partial<BootPayload> | undefined | null): Boo
   };
 }
 
-function setRuntimeBootPayload(boot: BootPayload | null): void {
+export function isNetworkError(err: unknown): boolean {
+  return err instanceof MailApiError && err.code === "NETWORK_ERROR";
+}
+
+export function setRuntimeBootPayload(boot: BootPayload | null): void {
   runtimeBootOverride = boot ? normalizeBootPayload(boot) : null;
   if (typeof window !== "undefined") {
     const win = window as unknown as { mailclientBoot?: BootPayload };
@@ -258,12 +262,18 @@ export async function callMailApi<T>(
     body = JSON.stringify(params);
   }
 
-  const response = await platform.httpFetch({
-    url,
-    method,
-    headers,
-    ...(body !== undefined ? { body } : {}),
-  });
+  let response;
+  try {
+    response = await platform.httpFetch({
+      url,
+      method,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Network request failed.";
+    throw new MailApiError("NETWORK_ERROR", msg);
+  }
 
   const payload = parseJsonSafe<FrappeEnvelope<T>>(response.bodyText);
   const inner = payload?.message;

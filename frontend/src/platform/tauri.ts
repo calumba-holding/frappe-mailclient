@@ -1,10 +1,17 @@
 import {
   normalizeServerUrl,
   parseMailtoUri,
+  type AgentRpcReplyPayload,
+  type AgentRpcRequest,
   type DesktopMenuAction,
   type HttpFetchRequest,
   type HttpFetchResponse,
   type MailtoPayload,
+  type OfflineOutboxOpInput,
+  type OfflineOutboxOpRecord,
+  type OfflineSnapshotData,
+  type OfflineSnapshotSaveInput,
+  type OfflineStore,
   type PlatformBridge,
 } from "@/platform/types";
 
@@ -126,9 +133,99 @@ export function createTauriPlatformBridge(): PlatformBridge {
   let currentBaseUrl = "";
   let cachedRecentUrls: readonly string[] = [];
 
+  const offlineStore: OfflineStore = {
+    async loadSnapshot(serverUrl: string, user?: string | null): Promise<OfflineSnapshotData | null> {
+      try {
+        return await invokeTauri<OfflineSnapshotData | null>("offline_load_snapshot", {
+          serverUrl,
+          user: user ?? null,
+        });
+      } catch {
+        return null;
+      }
+    },
+
+    async saveSnapshot(
+      serverUrl: string,
+      user: string,
+      snapshot: OfflineSnapshotSaveInput,
+    ): Promise<void> {
+      try {
+        await invokeTauri<void>("offline_save_snapshot", { serverUrl, user, snapshot });
+      } catch {
+        // Non-fatal offline cache write failure.
+      }
+    },
+
+    async saveDetail(
+      serverUrl: string,
+      user: string,
+      threadId: string,
+      detail: unknown,
+      bodyText: string,
+    ): Promise<void> {
+      try {
+        await invokeTauri<void>("offline_save_detail", {
+          serverUrl,
+          user,
+          threadId,
+          detail,
+          bodyText,
+        });
+      } catch {
+        // Non-fatal offline cache write failure.
+      }
+    },
+
+    async searchFts(
+      serverUrl: string,
+      user: string,
+      query: string,
+      limit = 50,
+    ): Promise<readonly string[]> {
+      try {
+        return await invokeTauri<string[]>("offline_search", { serverUrl, user, query, limit });
+      } catch {
+        return [];
+      }
+    },
+
+    async enqueueOp(serverUrl: string, user: string, op: OfflineOutboxOpInput): Promise<number> {
+      return invokeTauri<number>("offline_enqueue_op", { serverUrl, user, op });
+    },
+
+    async listOutbox(serverUrl: string, user: string): Promise<readonly OfflineOutboxOpRecord[]> {
+      try {
+        return await invokeTauri<OfflineOutboxOpRecord[]>("offline_list_outbox", {
+          serverUrl,
+          user,
+        });
+      } catch {
+        return [];
+      }
+    },
+
+    async removeOutboxOp(opId: string): Promise<void> {
+      await invokeTauri<void>("offline_remove_outbox_op", { opId });
+    },
+
+    async markOutboxError(opId: string, errorMsg: string): Promise<void> {
+      await invokeTauri<void>("offline_mark_outbox_error", { opId, errorMsg });
+    },
+
+    async clearScope(serverUrl: string, user: string): Promise<void> {
+      try {
+        await invokeTauri<void>("offline_clear_scope", { serverUrl, user });
+      } catch {
+        // Best-effort local SQLite cleanup on logout.
+      }
+    },
+  };
+
   return {
     kind: "desktop",
     isNativeMac: detectMacPlatform(),
+    offlineStore,
 
     getBaseUrl(): string {
       return currentBaseUrl;
@@ -264,6 +361,25 @@ export function createTauriPlatformBridge(): PlatformBridge {
         if (threadId) {
           handler(threadId);
         }
+      });
+    },
+
+    onAgentRpc(handler: (req: AgentRpcRequest) => void): () => void {
+      return listenTauriEvent<AgentRpcRequest>("mailclient://agent-rpc", (req) => {
+        if (req && typeof req.id === "string" && typeof req.method === "string") {
+          handler(req);
+        }
+      });
+    },
+
+    async replyAgentRpc(reply: AgentRpcReplyPayload): Promise<void> {
+      await invokeTauri<void>("agent_rpc_reply", {
+        reply: {
+          id: reply.id,
+          ok: reply.ok,
+          result: reply.result ?? null,
+          error: reply.error ?? null,
+        },
       });
     },
   };

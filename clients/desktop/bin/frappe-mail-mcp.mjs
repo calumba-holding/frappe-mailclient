@@ -1,0 +1,160 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import readline from "node:readline";
+
+const APP_IDENTIFIER = "at.cyberheld.frappe-mailclient";
+
+function resolveDiscoveryPath() {
+  if (process.env.FRAPPE_MAIL_BRIDGE_FILE) {
+    return process.env.FRAPPE_MAIL_BRIDGE_FILE;
+  }
+  const home = os.homedir();
+  if (process.platform === "darwin") {
+    return path.join(home, "Library", "Application Support", APP_IDENTIFIER, "agent-bridge.json");
+  }
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
+    return path.join(appData, APP_IDENTIFIER, "agent-bridge.json");
+  }
+  const xdg = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
+  return path.join(xdg, APP_IDENTIFIER, "agent-bridge.json");
+}
+
+function loadBridgeInfo() {
+  const file = resolveDiscoveryPath();
+  if (!fs.existsSync(file)) {
+    throw new Error(
+      `Frappe Mail desktop app does not appear to be running (missing ${file}). Start Frappe Mail.app first.`,
+    );
+  }
+  const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
+  if (!parsed || typeof parsed.url !== "string" || typeof parsed.token !== "string") {
+    throw new Error(`Invalid agent bridge discovery file at ${file}.`);
+  }
+  return parsed;
+}
+
+async function sendRpc(payload) {
+  const info = loadBridgeInfo();
+  const res = await fetch(info.url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${info.token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (res.status === 202) {
+    return null;
+  }
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`Desktop agent bridge HTTP ${res.status}: ${text}`);
+  }
+  return text ? JSON.parse(text) : null;
+}
+
+async function runStdioProxy() {
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  for await (const rawLine of rl) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      process.stdout.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32700, message: "Parse error" },
+        })}\n`,
+      );
+      continue;
+    }
+
+    try {
+      const reply = await sendRpc(msg);
+      if (reply !== null && msg.id !== undefined) {
+        process.stdout.write(`${JSON.stringify(reply)}\n`);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (msg.id !== undefined) {
+        process.stdout.write(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32000, message },
+          })}\n`,
+        );
+      }
+    }
+  }
+}
+
+async function main() {
+  const [cmd, ...rest] = process.argv.slice(2);
+  if (!cmd || cmd === "stdio") {
+    await runStdioProxy();
+    return;
+  }
+
+  if (cmd === "status") {
+    const info = loadBridgeInfo();
+    const res = await fetch(info.health_url, {
+      headers: { Authorization: `Bearer ${info.token}` },
+    });
+    const health = await res.json();
+    const serverStatus = await sendRpc({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "mail.ui.get_server_status", arguments: {} },
+    });
+    process.stdout.write(
+      `${JSON.stringify({ bridge: { url: info.url, pid: info.pid }, health, app: serverStatus?.result?.structuredContent ?? null }, null, 2)}\n`,
+    );
+    return;
+  }
+
+  if (cmd === "tools") {
+    const reply = await sendRpc({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+    process.stdout.write(`${JSON.stringify(reply?.result?.tools ?? [], null, 2)}\n`);
+    return;
+  }
+
+  if (cmd === "call") {
+    const toolName = rest[0];
+    if (!toolName) {
+      throw new Error("Usage: frappe-mail-mcp call <tool_name> [json_args]");
+    }
+    const rawArgs = rest[1] ? JSON.parse(rest[1]) : {};
+    const reply = await sendRpc({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: toolName, arguments: rawArgs },
+    });
+    if (reply?.error) {
+      throw new Error(reply.error.message || "RPC error");
+    }
+    const content = reply?.result?.structuredContent ?? reply?.result ?? reply;
+    process.stdout.write(`${JSON.stringify(content, null, 2)}\n`);
+    if (reply?.result?.isError) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  throw new Error(
+    "Usage: frappe-mail-mcp [stdio | status | tools | call <tool_name> [json_args]]",
+  );
+}
+
+main().catch((err) => {
+  process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+  process.exit(1);
+});

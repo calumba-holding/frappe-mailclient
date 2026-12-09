@@ -465,6 +465,30 @@ function unreadCountForAccount(accountName: string | null): number {
       ref="switcherRef"
       class="relative border-t border-[#e5e5e0] p-2 text-[11.5px] text-[#5c5c57]"
     >
+      <button
+        v-if="!store.settings.sidebarCollapsed && (store.isOffline || store.pendingSyncCount > 0 || store.syncingOutbox)"
+        type="button"
+        class="mb-1.5 flex w-full items-center justify-between rounded-md border px-2 py-1 text-[11px] font-medium"
+        :class="
+          store.isOffline
+            ? 'border-[#fde68a] bg-[#fffbeb] text-[#92400e]'
+            : 'border-[#bfdbfe] bg-[#eff6ff] text-[#1e3a8a]'
+        "
+        data-testid="desktop-sync-status"
+        @click="store.flushOutbox()"
+      >
+        <span>
+          {{
+            store.syncingOutbox
+              ? "Syncing…"
+              : store.isOffline
+                ? store.pendingSyncCount > 0
+                  ? `Offline · ${store.pendingSyncCount} queued`
+                  : "Offline"
+                : `${store.pendingSyncCount} pending sync`
+          }}
+        </span>
+      </button>
       <div
         v-if="menuOpen"
         role="menu"

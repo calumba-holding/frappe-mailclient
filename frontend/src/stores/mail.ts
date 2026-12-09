@@ -1,15 +1,18 @@
 import { defineStore } from "pinia";
 import { get as idbGet, set as idbSet } from "idb-keyval";
-import { ref, computed } from "vue";
+import { ref, computed, watch } from "vue";
 import {
   callMailApi,
   fetchBootContext,
   getBootPayload,
+  isNetworkError,
   loginWithFrappeCredentials,
   logoutFrappe,
   MailApiError,
+  setRuntimeBootPayload,
   type FrappeLoginOutcome,
 } from "@/client/api";
+import type { MailOperationName } from "@/client/generated";
 import type {
   ActiveSplitSelection,
   ActorVia,
@@ -257,6 +260,30 @@ function makeOpId(): string {
   return `op_${Date.now().toString(16)}_${rand}`;
 }
 
+function extractPlainBodyText(detail: ConversationDetail): string {
+  const chunks: string[] = [];
+  for (const msg of detail.messages) {
+    let text = "";
+    let inTag = false;
+    for (const ch of msg.body_html) {
+      if (ch === "<") {
+        inTag = true;
+        text += " ";
+      } else if (ch === ">") {
+        inTag = false;
+      } else if (!inTag) {
+        text += ch;
+      }
+    }
+    const clean = text.split(/\s+/).join(" ").trim();
+    if (clean) chunks.push(clean);
+  }
+  for (const comment of detail.comments) {
+    if (comment.content) chunks.push(comment.content);
+  }
+  return chunks.join("\n").slice(0, 32_768);
+}
+
 export const useMailStore = defineStore("mail", () => {
   const platform = getPlatform();
   const boot = getBootPayload();
@@ -268,6 +295,11 @@ export const useMailStore = defineStore("mail", () => {
     isDesktopPlatform() ? "checking" : "authenticated",
   );
   const isAuthenticated = computed<boolean>(() => authState.value === "authenticated");
+  const isOffline = ref<boolean>(false);
+  const pendingSyncCount = ref<number>(0);
+  const syncingOutbox = ref<boolean>(false);
+  const offlineFtsHitSet = ref<ReadonlySet<string> | null>(null);
+  let lastBootForSnapshot: BootPayload | null = boot.user !== "Guest" ? boot : null;
 
   const currentUser = ref<string>(boot.user);
   const currentUserFullName = ref<string>(boot.user_full_name);
@@ -318,6 +350,8 @@ export const useMailStore = defineStore("mail", () => {
   let settingsSyncTimer: ReturnType<typeof setTimeout> | null = null;
 
   function applyBootPayload(nextBoot: BootPayload): void {
+    lastBootForSnapshot = nextBoot;
+    setRuntimeBootPayload(nextBoot);
     currentUser.value = nextBoot.user;
     currentUserFullName.value = nextBoot.user_full_name;
     brandName.value = nextBoot.brand_name;
@@ -347,7 +381,159 @@ export const useMailStore = defineStore("mail", () => {
     activeDraft.value = null;
     composePrefill.value = null;
     modalReaderOpen.value = false;
+    pendingSyncCount.value = 0;
+    isOffline.value = false;
+    offlineFtsHitSet.value = null;
   }
+
+  async function hydrateFromOfflineSqlite(targetServerUrl: string): Promise<boolean> {
+    const sqlite = platform.offlineStore;
+    if (!sqlite || !targetServerUrl) return false;
+    const snap = await sqlite.loadSnapshot(targetServerUrl);
+    if (!snap || !snap.boot) return false;
+    const cachedBoot = snap.boot as unknown as BootPayload;
+    if (!cachedBoot.user || cachedBoot.user === "Guest") return false;
+    applyBootPayload(cachedBoot);
+    accounts.value = snap.accounts as EmailAccountSummary[];
+    conversations.value = snap.conversations as ConversationRow[];
+    detailCache.value = snap.details as Record<string, ConversationDetail>;
+    proposals.value = snap.proposals as ProposalItem[];
+    todos.value = snap.todos as TodoItem[];
+    imapSyncConfigs.value = snap.imap_configs as Record<string, ImapSyncConfig>;
+    latestSeq.value = snap.latest_seq;
+    pendingSyncCount.value = snap.pending_outbox_count;
+    if (!selectedThreadId.value && visibleConversations.value[0]) {
+      selectedThreadId.value = visibleConversations.value[0].thread_id;
+    }
+    return true;
+  }
+
+  async function enqueueOfflineMutation(
+    opName: MailOperationName,
+    params: Record<string, unknown>,
+    via: ActorVia,
+    opId: string = makeOpId(),
+  ): Promise<boolean> {
+    const sqlite = platform.offlineStore;
+    if (!sqlite || !serverUrl.value || !currentUser.value || currentUser.value === "Guest") {
+      return false;
+    }
+    try {
+      const nextCount = await sqlite.enqueueOp(serverUrl.value, currentUser.value, {
+        op_id: opId,
+        op_name: opName,
+        method: "POST",
+        params,
+        via,
+      });
+      pendingSyncCount.value = nextCount;
+      isOffline.value = true;
+      void persistCache();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function flushOutbox(): Promise<{ synced: number; remaining: number }> {
+    const sqlite = platform.offlineStore;
+    if (
+      !sqlite ||
+      syncingOutbox.value ||
+      !isAuthenticated.value ||
+      !serverUrl.value ||
+      !currentUser.value ||
+      currentUser.value === "Guest"
+    ) {
+      return { synced: 0, remaining: pendingSyncCount.value };
+    }
+    const queue = await sqlite.listOutbox(serverUrl.value, currentUser.value);
+    pendingSyncCount.value = queue.length;
+    if (queue.length === 0) {
+      if (isOffline.value) {
+        try {
+          await fetchBootContext();
+          isOffline.value = false;
+          await bootstrap();
+        } catch {
+          // Still offline.
+        }
+      }
+      return { synced: 0, remaining: 0 };
+    }
+
+    syncingOutbox.value = true;
+    let synced = 0;
+    try {
+      for (const item of queue) {
+        try {
+          await callMailApi(
+            item.op_name as MailOperationName,
+            item.params,
+            "POST",
+            item.via === "webmcp" || item.via === "mcp" ? item.via : "human_ui",
+          );
+          await sqlite.removeOutboxOp(item.op_id);
+          synced += 1;
+          isOffline.value = false;
+        } catch (err) {
+          if (isNetworkError(err)) {
+            isOffline.value = true;
+            await sqlite.markOutboxError(item.op_id, err instanceof Error ? err.message : "Offline");
+            break;
+          }
+          if (err instanceof MailApiError && err.code === "UNAUTHENTICATED") {
+            authState.value = "login_required";
+            break;
+          }
+          // Non-retryable 4xx server rejection (e.g. stale rev or policy denial): drop so queue doesn't wedge.
+          await sqlite.removeOutboxOp(item.op_id);
+          const msg = err instanceof MailApiError ? err.message : `Skipped offline ${item.op_name}.`;
+          showToast({ message: `Sync conflict: ${msg}`, tone: "amber" });
+        }
+      }
+      const remainingList = await sqlite.listOutbox(serverUrl.value, currentUser.value);
+      pendingSyncCount.value = remainingList.length;
+      if (synced > 0) {
+        await bootstrap();
+        showToast({
+          message: synced === 1 ? "Synced 1 offline change." : `Synced ${synced} offline changes.`,
+          tone: "success",
+        });
+      }
+      return { synced, remaining: remainingList.length };
+    } finally {
+      syncingOutbox.value = false;
+    }
+  }
+
+  async function searchOfflineFts(rawQuery: string, limit = 50): Promise<readonly string[]> {
+    const sqlite = platform.offlineStore;
+    if (!sqlite || !serverUrl.value || !currentUser.value || currentUser.value === "Guest") {
+      return [];
+    }
+    const trimmed = rawQuery.trim();
+    if (!trimmed) return [];
+    return sqlite.searchFts(serverUrl.value, currentUser.value, trimmed, limit);
+  }
+
+  watch(searchQuery, (q) => {
+    if (!platform.offlineStore || !serverUrl.value || currentUser.value === "Guest") {
+      offlineFtsHitSet.value = null;
+      return;
+    }
+    const trimmed = q.trim();
+    if (trimmed.length < 2) {
+      offlineFtsHitSet.value = null;
+      return;
+    }
+    void (async () => {
+      const ids = await searchOfflineFts(trimmed, 100);
+      if (searchQuery.value.trim() === trimmed) {
+        offlineFtsHitSet.value = new Set(ids);
+      }
+    })();
+  });
 
   async function initializeDesktopSession(): Promise<void> {
     if (!isDesktop.value) return;
@@ -359,11 +545,25 @@ export const useMailStore = defineStore("mail", () => {
       authState.value = "login_required";
       return;
     }
+
+    const hadOfflineCache = await hydrateFromOfflineSqlite(saved);
     try {
       const remoteBoot = await fetchBootContext();
+      isOffline.value = false;
       applyBootPayload(remoteBoot);
+      if (pendingSyncCount.value > 0) {
+        await flushOutbox();
+      }
       await bootstrap();
-    } catch {
+    } catch (err) {
+      if (hadOfflineCache && isNetworkError(err)) {
+        isOffline.value = true;
+        showToast({
+          message: "Offline mode — using local SQLite mailbox cache.",
+          tone: "neutral",
+        });
+        return;
+      }
       authState.value = "login_required";
     }
   }
@@ -390,9 +590,19 @@ export const useMailStore = defineStore("mail", () => {
   }
 
   async function logout(): Promise<void> {
-    await logoutFrappe();
+    const prevServer = serverUrl.value;
+    const prevUser = currentUser.value;
+    try {
+      await logoutFrappe();
+    } catch {
+      // Allow logout even if offline.
+    }
     if (isDesktop.value) {
+      if (platform.offlineStore && prevServer && prevUser && prevUser !== "Guest") {
+        await platform.offlineStore.clearScope(prevServer, prevUser);
+      }
       resetMailboxState();
+      lastBootForSnapshot = null;
       currentUser.value = "Guest";
       currentUserFullName.value = "Guest";
       authState.value = "login_required";
@@ -644,7 +854,8 @@ export const useMailStore = defineStore("mail", () => {
       }
       if (query) {
         const hay = `${row.subject} ${row.snippet} ${row.participants.join(" ")}`.toLowerCase();
-        if (!hay.includes(query)) return false;
+        const ftsHit = offlineFtsHitSet.value?.has(row.thread_id) ?? false;
+        if (!hay.includes(query) && !ftsHit) return false;
       }
       return true;
     });
@@ -706,6 +917,19 @@ export const useMailStore = defineStore("mail", () => {
 
   async function persistCache(): Promise<void> {
     if (!currentUser.value || currentUser.value === "Guest") return;
+    if (platform.offlineStore && serverUrl.value) {
+      void platform.offlineStore.saveSnapshot(serverUrl.value, currentUser.value, {
+        boot: lastBootForSnapshot
+          ? (clonePlain(lastBootForSnapshot) as unknown as Record<string, unknown>)
+          : null,
+        accounts: clonePlain(accounts.value),
+        conversations: clonePlain(conversations.value),
+        proposals: clonePlain(proposals.value),
+        todos: clonePlain(todos.value),
+        imap_configs: clonePlain(imapSyncConfigs.value) as unknown as Record<string, unknown>,
+        latest_seq: latestSeq.value,
+      });
+    }
     const keys = cacheKeysForUser(currentUser.value);
     try {
       const plainRows = clonePlain(conversations.value.slice(0, 200));
@@ -739,6 +963,7 @@ export const useMailStore = defineStore("mail", () => {
           () => ({}) as Record<string, ImapSyncConfig>,
         ),
       ]);
+      isOffline.value = false;
       accounts.value = acctList;
       imapSyncConfigs.value = imapConfigs;
       conversations.value = convRes.conversations;
@@ -764,6 +989,13 @@ export const useMailStore = defineStore("mail", () => {
     } catch (err) {
       if (isDesktop.value && err instanceof MailApiError && err.code === "UNAUTHENTICATED") {
         authState.value = "login_required";
+        return;
+      }
+      if (isDesktop.value && isNetworkError(err)) {
+        isOffline.value = true;
+        if (conversations.value.length === 0) {
+          showToast({ message: "Offline — server unreachable.", tone: "amber" });
+        }
         return;
       }
       const msg = err instanceof MailApiError ? err.message : "Failed to load mailbox.";
@@ -946,7 +1178,17 @@ export const useMailStore = defineStore("mail", () => {
         { thread_id: threadId, include_linked_context: true },
         "GET",
       );
+      isOffline.value = false;
       detailCache.value = { ...detailCache.value, [threadId]: detail };
+      if (platform.offlineStore && serverUrl.value && currentUser.value !== "Guest") {
+        void platform.offlineStore.saveDetail(
+          serverUrl.value,
+          currentUser.value,
+          threadId,
+          clonePlain(detail),
+          extractPlainBodyText(detail),
+        );
+      }
       if (!cached) {
         recordLocalLatency("select_cold_thread", t0);
       }
@@ -959,6 +1201,10 @@ export const useMailStore = defineStore("mail", () => {
       void prefetchNeighbors(threadId);
       void persistCache();
     } catch (err) {
+      if (isDesktop.value && isNetworkError(err)) {
+        isOffline.value = true;
+        if (cached) return;
+      }
       const msg = err instanceof MailApiError ? err.message : "Failed to load conversation.";
       showToast({ message: msg, tone: "error" });
     }
@@ -978,6 +1224,15 @@ export const useMailStore = defineStore("mail", () => {
           "GET",
         );
         detailCache.value = { ...detailCache.value, [row.thread_id]: detail };
+        if (platform.offlineStore && serverUrl.value && currentUser.value !== "Guest") {
+          void platform.offlineStore.saveDetail(
+            serverUrl.value,
+            currentUser.value,
+            row.thread_id,
+            clonePlain(detail),
+            extractPlainBodyText(detail),
+          );
+        }
       } catch {
         // Prefetch failures are non-fatal.
       }
@@ -1237,6 +1492,28 @@ export const useMailStore = defineStore("mail", () => {
         }
         void persistCache();
       } catch (err) {
+        if (isDesktop.value && isNetworkError(err)) {
+          const queued = await enqueueOfflineMutation(
+            "triage",
+            {
+              thread_id: threadId,
+              action,
+              op_id: opId,
+              snooze_until: options.snooze_until,
+              reply_reminder_at: options.reply_reminder_at,
+              split_category: options.split_category,
+              expected_thread_rev: current.thread_rev,
+            },
+            options.via ?? "human_ui",
+            opId,
+          );
+          if (queued) {
+            if (!options.suppressToast) {
+              showToast({ message: "Saved offline — will sync when connected.", tone: "neutral" });
+            }
+            return;
+          }
+        }
         const revertIdx = conversations.value.findIndex((c) => c.thread_id === threadId);
         if (revertIdx >= 0) conversations.value.splice(revertIdx, 1, current);
         const msg = err instanceof MailApiError ? err.message : "Triage failed.";
@@ -1344,6 +1621,14 @@ export const useMailStore = defineStore("mail", () => {
     try {
       await callMailApi("toggle_flag", { thread_id: threadId, action }, "POST", via);
     } catch (err) {
+      if (isDesktop.value && isNetworkError(err)) {
+        const queued = await enqueueOfflineMutation(
+          "toggle_flag",
+          { thread_id: threadId, action },
+          via,
+        );
+        if (queued) return;
+      }
       const rollbackIdx = conversations.value.findIndex((c) => c.thread_id === threadId);
       if (rollbackIdx >= 0) {
         conversations.value.splice(rollbackIdx, 1, row);
@@ -1396,6 +1681,17 @@ export const useMailStore = defineStore("mail", () => {
       await selectThread(threadId);
       showToast({ message: `Linked ${linkDoctype} ${linkName} to Activity Log.`, tone: "success" });
     } catch (err) {
+      if (isDesktop.value && isNetworkError(err)) {
+        const queued = await enqueueOfflineMutation(
+          "link_doctype",
+          { thread_id: threadId, link_doctype: linkDoctype, link_name: linkName },
+          via,
+        );
+        if (queued) {
+          showToast({ message: "DocType link queued offline.", tone: "neutral" });
+          return;
+        }
+      }
       const msg = err instanceof MailApiError ? err.message : "Failed to link DocType.";
       showToast({ message: msg, tone: "error" });
     }
@@ -1457,6 +1753,13 @@ export const useMailStore = defineStore("mail", () => {
       await selectThread(payload.thread_id);
       showToast({ message: `Assigned ToDo to ${payload.allocated_to}.`, tone: "success" });
     } catch (err) {
+      if (isDesktop.value && isNetworkError(err)) {
+        const queued = await enqueueOfflineMutation("create_todo", payload, via);
+        if (queued) {
+          showToast({ message: "ToDo queued offline — will sync when connected.", tone: "neutral" });
+          return;
+        }
+      }
       const msg = err instanceof MailApiError ? err.message : "Failed to assign ToDo.";
       showToast({ message: msg, tone: "error" });
     }
@@ -1475,6 +1778,17 @@ export const useMailStore = defineStore("mail", () => {
       }
       showToast({ message: `ToDo marked ${status}.`, tone: "success" });
     } catch (err) {
+      if (isDesktop.value && isNetworkError(err)) {
+        const queued = await enqueueOfflineMutation(
+          "update_todo",
+          { todo_name: todoName, status },
+          via,
+        );
+        if (queued) {
+          showToast({ message: "ToDo update queued offline.", tone: "neutral" });
+          return;
+        }
+      }
       const msg = err instanceof MailApiError ? err.message : "Failed to update ToDo.";
       showToast({ message: msg, tone: "error" });
     }
@@ -1500,6 +1814,21 @@ export const useMailStore = defineStore("mail", () => {
       await selectThread(threadId);
       showToast({ message: "Posted internal team note.", tone: "success" });
     } catch (err) {
+      if (isDesktop.value && isNetworkError(err)) {
+        const queued = await enqueueOfflineMutation(
+          "add_comment",
+          {
+            thread_id: threadId,
+            content,
+            ...(mentions.length > 0 ? { mentions: [...mentions] } : {}),
+          },
+          via,
+        );
+        if (queued) {
+          showToast({ message: "Internal note queued offline.", tone: "neutral" });
+          return;
+        }
+      }
       const msg = err instanceof MailApiError ? err.message : "Failed to post note.";
       showToast({ message: msg, tone: "error" });
     }
@@ -1552,6 +1881,20 @@ export const useMailStore = defineStore("mail", () => {
       }
       return draft;
     } catch (err) {
+      if (isDesktop.value && isNetworkError(err)) {
+        const queued = await enqueueOfflineMutation(
+          "upsert_draft",
+          payload as unknown as Record<string, unknown>,
+          via,
+        );
+        if (queued) {
+          showToast({
+            message: "Draft saved offline — connect to seal and send.",
+            tone: "neutral",
+          });
+          return null;
+        }
+      }
       const msg = err instanceof MailApiError ? err.message : "Failed to save draft.";
       showToast({ message: msg, tone: "error" });
       return null;
@@ -1581,6 +1924,13 @@ export const useMailStore = defineStore("mail", () => {
       });
       return sealed;
     } catch (err) {
+      if (isDesktop.value && isNetworkError(err)) {
+        showToast({
+          message: "Offline — draft saved locally. Connect to send with human Send Seal.",
+          tone: "amber",
+        });
+        return null;
+      }
       const msg = err instanceof MailApiError ? err.message : "Send blocked.";
       showToast({ message: msg, tone: "error" });
       return null;
@@ -1623,6 +1973,11 @@ export const useMailStore = defineStore("mail", () => {
     recentServerUrls,
     authState,
     isAuthenticated,
+    isOffline,
+    pendingSyncCount,
+    syncingOutbox,
+    flushOutbox,
+    searchOfflineFts,
     initializeDesktopSession,
     connectAndLogin,
     switchServer,

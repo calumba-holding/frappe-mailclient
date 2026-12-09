@@ -16,6 +16,7 @@ import SettingsDialog from "@/components/SettingsDialog.vue";
 import ServerLoginView from "@/components/ServerLoginView.vue";
 import { MailRealtimeClient } from "@/client/realtime";
 import { getPlatform, type DesktopMenuAction } from "@/platform";
+import { registerDesktopAgentBridge } from "@/platform/agentBridge";
 import { useMailStore } from "@/stores/mail";
 import { registerWebMcpTools } from "@/webmcp/bridge";
 
@@ -304,6 +305,7 @@ onMounted(() => {
   realtime.connect();
   window.addEventListener("keydown", handleKeydown);
   cleanupPlatformListeners.push(
+    registerDesktopAgentBridge(store),
     platform.onMenuAction(handleDesktopMenuAction),
     platform.onMailto((payload) => {
       if (store.isAuthenticated) {

@@ -32,6 +32,7 @@ export class MailRealtimeClient {
   private socket: Socket | null = null;
   private joinedThread: string | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private onlineHandler: (() => void) | null = null;
   private pollingInFlight = false;
   private readonly seenOpIds = new Set<string>();
   private readonly store: ReturnType<typeof useMailStore>;
@@ -85,6 +86,12 @@ export class MailRealtimeClient {
       this.pollTimer = setInterval(() => {
         void this.pollDeltas();
       }, DESKTOP_POLL_INTERVAL_MS);
+      if (!this.onlineHandler && typeof window !== "undefined") {
+        this.onlineHandler = () => {
+          void this.store.flushOutbox();
+        };
+        window.addEventListener("online", this.onlineHandler);
+      }
     }
   }
 
@@ -108,6 +115,9 @@ export class MailRealtimeClient {
     if (this.pollingInFlight || !this.store.isAuthenticated) return;
     this.pollingInFlight = true;
     try {
+      if (this.store.pendingSyncCount > 0 || this.store.isOffline) {
+        await this.store.flushOutbox();
+      }
       const res = await callMailApi<DeltasResponse>(
         "get_deltas",
         { since_seq: this.store.latestSeq },
@@ -164,6 +174,10 @@ export class MailRealtimeClient {
     if (this.pollTimer !== null) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
+    }
+    if (this.onlineHandler && typeof window !== "undefined") {
+      window.removeEventListener("online", this.onlineHandler);
+      this.onlineHandler = null;
     }
     if (this.joinedThread) {
       this.socket?.emit("mailclient:leave_thread", this.joinedThread);
