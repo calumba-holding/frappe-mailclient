@@ -117,12 +117,12 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 1263,
+                  "duration": 1412,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-09T07:37:50.384Z",
+                  "startTime": "2026-12-09T07:40:30.489Z",
                   "annotations": [],
                   "attachments": [
                     {
@@ -175,12 +175,12 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 2406,
+                  "duration": 5730,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-09T07:37:51.933Z",
+                  "startTime": "2026-12-09T07:40:32.211Z",
                   "annotations": [],
                   "attachments": [
                     {
@@ -228,12 +228,12 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 1032,
+                  "duration": 1049,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-09T07:37:54.428Z",
+                  "startTime": "2026-12-09T07:40:38.053Z",
                   "annotations": [],
                   "attachments": [
                     {
@@ -281,23 +281,23 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 1171,
+                  "duration": 1162,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-09T07:37:55.518Z",
+                  "startTime": "2026-12-09T07:40:39.160Z",
                   "annotations": [],
                   "attachments": [
                     {
                       "name": "screenshot",
                       "contentType": "image/png",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp04-multiplayer-comments--a350e-m-comments-across-two-users/test-finished-2.png"
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp04-multiplayer-comments--a350e-m-comments-across-two-users/test-finished-1.png"
                     },
                     {
                       "name": "screenshot",
                       "contentType": "image/png",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp04-multiplayer-comments--a350e-m-comments-across-two-users/test-finished-1.png"
+                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp04-multiplayer-comments--a350e-m-comments-across-two-users/test-finished-2.png"
                     },
                     {
                       "name": "trace",
@@ -339,12 +339,12 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 2550,
+                  "duration": 2557,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-09T07:37:56.743Z",
+                  "startTime": "2026-12-09T07:40:40.375Z",
                   "annotations": [],
                   "attachments": [
                     {
@@ -392,12 +392,12 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 1953,
+                  "duration": 1927,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-09T07:37:59.419Z",
+                  "startTime": "2026-12-09T07:40:43.051Z",
                   "annotations": [],
                   "attachments": [
                     {
@@ -445,12 +445,12 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 960,
+                  "duration": 966,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-09T07:38:01.480Z",
+                  "startTime": "2026-12-09T07:40:45.080Z",
                   "annotations": [],
                   "attachments": [
                     {
@@ -479,8 +479,8 @@
   ],
   "errors": [],
   "stats": {
-    "startTime": "2026-12-09T07:37:50.142Z",
-    "duration": 12398.107,
+    "startTime": "2026-12-09T07:40:30.175Z",
+    "duration": 15958.868,
     "expected": 7,
     "skipped": 0,
     "unexpected": 0,
