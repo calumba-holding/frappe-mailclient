@@ -7,7 +7,12 @@ const store = useMailStore();
 
 <template>
   <section
-    class="flex h-full w-[420px] shrink-0 flex-col border-r border-[#e5e5e0] bg-white"
+    class="flex h-full flex-col bg-white"
+    :class="
+      store.settings.readerLayout === 'right'
+        ? 'w-[420px] shrink-0 border-r border-[#e5e5e0]'
+        : 'w-full min-h-0 flex-1'
+    "
     data-testid="todo-workbench"
   >
     <div class="border-b border-[#e5e5e0] px-4 py-3">
@@ -30,7 +35,7 @@ const store = useMailStore();
         :key="todo.name"
         class="flex items-start gap-2.5 px-4 py-3 hover:bg-[#fafaf8]"
         :data-testid="`todo-item-${todo.name}`"
-        @click="todo.thread_id && store.selectThread(todo.thread_id)"
+        @click="todo.thread_id && store.openThread(todo.thread_id)"
       >
         <button
           type="button"

@@ -7,6 +7,7 @@ import {
   Mail,
   PenSquare,
   Pin,
+  Settings,
   Sparkles,
   Star,
   Trash2,
@@ -127,7 +128,7 @@ function unreadCountForAccount(accountName: string | null): number {
             >
               {{ store.openTodoCount }}
             </span>
-            <kbd v-else class="mc-key">{{ item.shortcut }}</kbd>
+            <kbd v-else-if="store.settings.showKeyboardHints" class="mc-key">{{ item.shortcut }}</kbd>
           </span>
         </button>
       </div>
@@ -173,10 +174,25 @@ function unreadCountForAccount(accountName: string | null): number {
     </nav>
 
     <div class="border-t border-[#e5e5e0] px-3 py-2.5 text-[11.5px] text-[#5c5c57]">
-      <div class="truncate font-medium text-[#141413]" data-testid="current-user">
-        {{ store.currentUser }}
+      <div class="flex items-center justify-between gap-2">
+        <div class="truncate font-medium text-[#141413]" data-testid="current-user">
+          {{ store.currentUser }}
+        </div>
+        <button
+          type="button"
+          class="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-[11.5px] text-[#5c5c57] hover:bg-[#e8e8e2] hover:text-[#141413]"
+          title="Settings & Feature Flags (,)"
+          data-testid="open-settings-button"
+          @click="store.showSettingsDialog = true"
+        >
+          <Settings class="h-3.5 w-3.5" />
+          <span>Settings</span>
+        </button>
       </div>
-      <div class="mt-1.5 flex items-center justify-between whitespace-nowrap text-[11px] text-[#5c5c57]">
+      <div
+        v-if="store.settings.showKeyboardHints"
+        class="mt-1.5 flex items-center justify-between whitespace-nowrap text-[11px] text-[#5c5c57]"
+      >
         <span><kbd class="mc-key">j</kbd><kbd class="mc-key ml-0.5">k</kbd> move</span>
         <span><kbd class="mc-key">e</kbd> archive</span>
         <span><kbd class="mc-key">h</kbd> snooze</span>

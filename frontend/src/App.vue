@@ -11,6 +11,7 @@ import CommandPalette from "@/components/CommandPalette.vue";
 import SnoozeDialog from "@/components/SnoozeDialog.vue";
 import DocTypeLinkDialog from "@/components/DocTypeLinkDialog.vue";
 import TodoAssignDialog from "@/components/TodoAssignDialog.vue";
+import SettingsDialog from "@/components/SettingsDialog.vue";
 import { MailRealtimeClient } from "@/client/realtime";
 import { useMailStore } from "@/stores/mail";
 import { registerWebMcpTools } from "@/webmcp/bridge";
@@ -19,8 +20,31 @@ const store = useMailStore();
 const realtime = new MailRealtimeClient(store);
 const listRef = ref<InstanceType<typeof ConversationList> | null>(null);
 const readerRef = ref<InstanceType<typeof ConversationReader> | null>(null);
+const splitContainerRef = ref<HTMLElement | null>(null);
+const isResizingSplit = ref<boolean>(false);
 let pendingGoChord = false;
 let chordTimeout: ReturnType<typeof setTimeout> | null = null;
+
+function handleSplitMove(moveEvent: MouseEvent): void {
+  const container = splitContainerRef.value;
+  if (!container) return;
+  const rect = container.getBoundingClientRect();
+  if (rect.height <= 0) return;
+  const pct = ((moveEvent.clientY - rect.top) / rect.height) * 100;
+  store.updateSettings({ splitListPercent: pct });
+}
+
+function startSplitResize(event: MouseEvent): void {
+  event.preventDefault();
+  isResizingSplit.value = true;
+  const onUp = (): void => {
+    isResizingSplit.value = false;
+    window.removeEventListener("mousemove", handleSplitMove);
+    window.removeEventListener("mouseup", onUp);
+  };
+  window.addEventListener("mousemove", handleSplitMove);
+  window.addEventListener("mouseup", onUp);
+}
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -37,9 +61,11 @@ function handleKeydown(event: KeyboardEvent): void {
 
   if (event.key === "Escape") {
     store.showCommandPalette = false;
+    store.showSettingsDialog = false;
     store.showSnoozeDialog = false;
     store.showLinkDialog = false;
     store.showTodoDialog = false;
+    store.modalReaderOpen = false;
     return;
   }
 
@@ -70,7 +96,20 @@ function handleKeydown(event: KeyboardEvent): void {
 
   const tid = store.selectedThreadId;
 
-  if (event.key === "j") {
+  if (event.key === ",") {
+    event.preventDefault();
+    store.showSettingsDialog = !store.showSettingsDialog;
+  } else if (event.key === "v") {
+    event.preventDefault();
+    const order = ["bottom", "modal", "right"] as const;
+    const nextIdx = (order.indexOf(store.settings.readerLayout) + 1) % order.length;
+    const nextMode = order[nextIdx] ?? "bottom";
+    store.updateSettings({ readerLayout: nextMode });
+    store.showToast({ message: `Reading pane layout: ${nextMode}`, tone: "neutral" });
+  } else if ((event.key === "Enter" || event.key === "o") && tid && store.settings.readerLayout === "modal") {
+    event.preventDefault();
+    store.modalReaderOpen = true;
+  } else if (event.key === "j") {
     event.preventDefault();
     store.moveSelection(1);
   } else if (event.key === "k") {
@@ -179,18 +218,80 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="flex h-screen w-screen overflow-hidden bg-white text-[#141413]">
+  <div
+    class="flex h-screen w-screen overflow-hidden bg-white text-[#141413]"
+    :class="isResizingSplit ? 'select-none cursor-row-resize' : ''"
+  >
     <NavRail />
 
-    <ProposalLane v-if="store.activeFolder === 'proposals'" />
-    <TodoWorkbench v-else-if="store.activeFolder === 'todos'" />
-    <ConversationList v-else ref="listRef" />
+    <div
+      v-if="store.settings.readerLayout === 'bottom'"
+      ref="splitContainerRef"
+      class="flex min-w-0 flex-1 flex-col overflow-hidden"
+      data-testid="layout-bottom"
+    >
+      <div
+        class="flex min-h-[160px] shrink-0 flex-col overflow-hidden"
+        :style="{ height: `${store.settings.splitListPercent}%` }"
+      >
+        <ProposalLane v-if="store.activeFolder === 'proposals'" />
+        <TodoWorkbench v-else-if="store.activeFolder === 'todos'" />
+        <ConversationList v-else ref="listRef" />
+      </div>
 
-    <ConversationReader ref="readerRef" />
-    <ContextLensRail />
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize reading pane"
+        class="group relative flex h-1.5 shrink-0 cursor-row-resize items-center justify-center bg-[#efefea] hover:bg-[#dbeafe] transition-colors"
+        data-testid="split-resizer"
+        @mousedown="startSplitResize"
+      >
+        <span class="h-0.5 w-10 rounded-full bg-[#cfcfc8] group-hover:bg-[#1d4ed8]" />
+      </div>
+
+      <div class="flex min-h-0 flex-1 overflow-hidden" data-testid="bottom-reader-pane">
+        <ConversationReader ref="readerRef" />
+        <ContextLensRail v-if="store.settings.showContextLens" />
+      </div>
+    </div>
+
+    <div
+      v-else-if="store.settings.readerLayout === 'modal'"
+      class="flex min-w-0 flex-1 flex-col overflow-hidden"
+      data-testid="layout-modal"
+    >
+      <ProposalLane v-if="store.activeFolder === 'proposals'" />
+      <TodoWorkbench v-else-if="store.activeFolder === 'todos'" />
+      <ConversationList v-else ref="listRef" />
+
+      <div
+        v-if="store.modalReaderOpen && store.activeConversation"
+        class="fixed inset-0 z-40 flex items-center justify-center bg-black/35 p-5"
+        data-testid="reader-modal"
+        @click.self="store.modalReaderOpen = false"
+      >
+        <div
+          class="flex h-[88vh] w-full max-w-[1240px] overflow-hidden rounded-xl border border-[#e5e5e0] bg-white shadow-2xl"
+        >
+          <ConversationReader ref="readerRef" />
+          <ContextLensRail v-if="store.settings.showContextLens" />
+        </div>
+      </div>
+    </div>
+
+    <template v-else>
+      <ProposalLane v-if="store.activeFolder === 'proposals'" />
+      <TodoWorkbench v-else-if="store.activeFolder === 'todos'" />
+      <ConversationList v-else ref="listRef" />
+
+      <ConversationReader ref="readerRef" />
+      <ContextLensRail v-if="store.settings.showContextLens" />
+    </template>
 
     <ComposerSheet />
     <CommandPalette />
+    <SettingsDialog />
     <SnoozeDialog />
     <DocTypeLinkDialog />
     <TodoAssignDialog />

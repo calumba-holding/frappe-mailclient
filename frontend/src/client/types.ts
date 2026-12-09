@@ -157,6 +157,16 @@ export interface ConversationDetail {
   };
 }
 
+export type ReaderLayoutMode = "bottom" | "modal" | "right";
+
+export interface AppSettings {
+  readonly readerLayout: ReaderLayoutMode;
+  readonly compactListRows: boolean;
+  readonly showContextLens: boolean;
+  readonly showKeyboardHints: boolean;
+  readonly splitListPercent: number;
+}
+
 export interface BootPayload {
   readonly user: string;
   readonly csrf_token: string;

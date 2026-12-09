@@ -4,6 +4,7 @@ import { ref, computed } from "vue";
 import { callMailApi, getBootPayload, MailApiError } from "@/client/api";
 import type {
   ActorVia,
+  AppSettings,
   ContextEntity,
   ConversationDetail,
   ConversationRow,
@@ -11,6 +12,7 @@ import type {
   DraftItem,
   EmailAccountSummary,
   ProposalItem,
+  ReaderLayoutMode,
   TodoItem,
   ViewFolder,
 } from "@/client/types";
@@ -85,6 +87,47 @@ function computePercentile(sorted: readonly number[], p: number): number {
   return Number((sorted[idx] ?? 0).toFixed(2));
 }
 
+const DEFAULT_SETTINGS: AppSettings = {
+  readerLayout: "bottom",
+  compactListRows: true,
+  showContextLens: true,
+  showKeyboardHints: true,
+  splitListPercent: 38,
+};
+
+function settingsStorageKey(user: string): string {
+  return `mailclient:settings:${user || "anonymous"}`;
+}
+
+function loadUserSettings(user: string): AppSettings {
+  try {
+    const raw = window.localStorage.getItem(settingsStorageKey(user));
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const rawLayout = parsed.readerLayout;
+    const readerLayout: ReaderLayoutMode =
+      rawLayout === "bottom" || rawLayout === "modal" || rawLayout === "right"
+        ? rawLayout
+        : DEFAULT_SETTINGS.readerLayout;
+    const rawSplit =
+      typeof parsed.splitListPercent === "number" ? parsed.splitListPercent : DEFAULT_SETTINGS.splitListPercent;
+    return {
+      readerLayout,
+      compactListRows:
+        typeof parsed.compactListRows === "boolean" ? parsed.compactListRows : DEFAULT_SETTINGS.compactListRows,
+      showContextLens:
+        typeof parsed.showContextLens === "boolean" ? parsed.showContextLens : DEFAULT_SETTINGS.showContextLens,
+      showKeyboardHints:
+        typeof parsed.showKeyboardHints === "boolean"
+          ? parsed.showKeyboardHints
+          : DEFAULT_SETTINGS.showKeyboardHints,
+      splitListPercent: Math.min(72, Math.max(22, Math.round(rawSplit))),
+    };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
 function makeOpId(): string {
   const rand = Math.random().toString(16).slice(2, 10);
   return `op_${Date.now().toString(16)}_${rand}`;
@@ -115,12 +158,46 @@ export const useMailStore = defineStore("mail", () => {
   const pendingOpPromises = new Map<string, Promise<void>>();
 
   const showCommandPalette = ref<boolean>(false);
+  const showSettingsDialog = ref<boolean>(false);
   const showSnoozeDialog = ref<boolean>(false);
   const snoozeMode = ref<"snooze" | "reply_reminder">("snooze");
   const showLinkDialog = ref<boolean>(false);
   const showTodoDialog = ref<boolean>(false);
   const showComposer = ref<boolean>(false);
   const activeDraft = ref<DraftItem | null>(null);
+  const settings = ref<AppSettings>(loadUserSettings(boot.user));
+  const modalReaderOpen = ref<boolean>(false);
+
+  function updateSettings(patch: Partial<AppSettings>): void {
+    const next: AppSettings = {
+      ...settings.value,
+      ...patch,
+      splitListPercent: Math.min(
+        72,
+        Math.max(22, Math.round(patch.splitListPercent ?? settings.value.splitListPercent)),
+      ),
+    };
+    settings.value = next;
+    if (next.readerLayout !== "modal") {
+      modalReaderOpen.value = false;
+    }
+    try {
+      window.localStorage.setItem(settingsStorageKey(currentUser.value), JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors in restricted browsing contexts.
+    }
+  }
+
+  function resetSettings(): void {
+    updateSettings(DEFAULT_SETTINGS);
+  }
+
+  async function openThread(threadId: string, startMs?: number): Promise<void> {
+    if (settings.value.readerLayout === "modal") {
+      modalReaderOpen.value = true;
+    }
+    await selectThread(threadId, startMs);
+  }
 
   const host = window as unknown as PerfTelemetryHost;
   host.mailclientPerf = {
@@ -785,12 +862,18 @@ export const useMailStore = defineStore("mail", () => {
     toast,
     perfSamples,
     showCommandPalette,
+    showSettingsDialog,
     showSnoozeDialog,
     snoozeMode,
     showLinkDialog,
     showTodoDialog,
     showComposer,
     activeDraft,
+    settings,
+    modalReaderOpen,
+    updateSettings,
+    resetSettings,
+    openThread,
     bootstrap,
     selectThread,
     moveSelection,

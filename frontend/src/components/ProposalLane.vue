@@ -29,7 +29,12 @@ function previewDraftBody(args: Record<string, unknown>): string {
 
 <template>
   <section
-    class="flex h-full w-[420px] shrink-0 flex-col border-r border-[#e5e5e0] bg-white"
+    class="flex h-full flex-col bg-white"
+    :class="
+      store.settings.readerLayout === 'right'
+        ? 'w-[420px] shrink-0 border-r border-[#e5e5e0]'
+        : 'w-full min-h-0 flex-1'
+    "
     data-testid="proposal-lane"
   >
     <div class="flex items-center justify-between border-b border-[#e5e5e0] px-4 py-3">
@@ -50,13 +55,26 @@ function previewDraftBody(args: Record<string, unknown>): string {
       No pending agent proposals.
     </div>
 
-    <div v-else class="flex-1 divide-y divide-[#efefe9] overflow-y-auto">
+    <div
+      v-else
+      class="flex-1 overflow-y-auto"
+      :class="
+        store.settings.readerLayout === 'right'
+          ? 'divide-y divide-[#efefe9]'
+          : 'grid grid-cols-1 gap-3 p-3.5 md:grid-cols-2'
+      "
+    >
       <article
         v-for="proposal in store.proposals"
         :key="proposal.name"
-        class="px-4 py-3 hover:bg-[#fafaf8]"
+        class="hover:bg-[#fafaf8]"
+        :class="
+          store.settings.readerLayout === 'right'
+            ? 'px-4 py-3'
+            : 'rounded-md border border-[#e5e5e0] bg-white p-3.5'
+        "
         :data-testid="`proposal-card-${proposal.name}`"
-        @click="store.selectThread(proposal.thread_id)"
+        @click="store.openThread(proposal.thread_id)"
       >
         <div class="flex items-center justify-between gap-2">
           <Badge variant="subtle" theme="amber" :label="proposal.op_kind" />

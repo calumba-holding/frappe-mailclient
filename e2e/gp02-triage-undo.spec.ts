@@ -9,6 +9,38 @@ test("GP-02: keyboard triage, natural-language snooze, undo, and <50ms warm late
   const ctx = await browser.newContext();
   const page = await openMailclient(ctx, "alice@acme.example", "AlicePass123!");
 
+  // Verify default Bottom reading pane geometry (reader pane strictly below conversation list)
+  const listBox = await page.getByTestId("conversation-list").boundingBox();
+  const readerBox = await page.getByTestId("bottom-reader-pane").boundingBox();
+  expect(listBox).not.toBeNull();
+  expect(readerBox).not.toBeNull();
+  if (!listBox || !readerBox) {
+    throw new Error("Expected conversation-list and bottom-reader-pane bounding boxes.");
+  }
+  expect(readerBox.y).toBeGreaterThanOrEqual(listBox.y + listBox.height - 2);
+  fs.mkdirSync(path.resolve("proof/ui-audit"), { recursive: true });
+  await page.screenshot({ path: "proof/ui-audit/07-bottom-layout.png" });
+
+  // Open App Settings & Feature Flags -> switch reading pane to Modal mode
+  await page.getByTestId("open-settings-button").click();
+  await expect(page.getByTestId("settings-dialog")).toBeVisible();
+  await page.screenshot({ path: "proof/ui-audit/08-settings-feature-flags.png" });
+  await page.getByTestId("setting-layout-modal").click();
+  await page.getByTestId("settings-close").click();
+  await expect(page.getByTestId("layout-modal")).toBeVisible();
+
+  // Clicking a conversation in Modal mode opens the centered reader modal; Esc closes it
+  await page.getByTestId("thread-row-msg-so1042-root@nordwerk.example").click();
+  await expect(page.getByTestId("reader-modal")).toBeVisible();
+  await expect(page.getByTestId("reader-subject")).toContainText("SO-1042");
+  await page.screenshot({ path: "proof/ui-audit/09-reader-modal.png" });
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("reader-modal")).toHaveCount(0);
+
+  // Switch back to Bottom pane via quick toggle
+  await page.getByTestId("quick-layout-bottom").click();
+  await expect(page.getByTestId("bottom-reader-pane")).toBeVisible();
+
   await page.getByTestId("split-updates").click();
   await expect(page.getByTestId("thread-row-msg-updates-ci@noreply.github.example")).toBeVisible();
   await page.getByTestId("split-all").click();

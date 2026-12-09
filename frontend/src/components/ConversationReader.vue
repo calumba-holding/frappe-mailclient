@@ -7,7 +7,9 @@ import {
   CheckSquare,
   Clock,
   Link2,
+  Maximize2,
   MessageSquare,
+  PanelBottom,
   Pin,
   Reply,
   ShieldAlert,
@@ -168,6 +170,40 @@ defineExpose({ focusComment });
               <Reply class="h-3.5 w-3.5" />
               <span>Reply</span>
             </button>
+            <button
+              v-if="store.settings.readerLayout !== 'modal'"
+              type="button"
+              class="rounded p-1.5 text-[#5c5c57] hover:bg-[#f0f0ec] hover:text-[#141413]"
+              title="Open reading pane as modal"
+              data-testid="reader-pop-modal"
+              @click="
+                store.updateSettings({ readerLayout: 'modal' });
+                store.modalReaderOpen = true;
+              "
+            >
+              <Maximize2 class="h-3.5 w-3.5" />
+            </button>
+            <template v-else>
+              <button
+                type="button"
+                class="rounded p-1.5 text-[#5c5c57] hover:bg-[#f0f0ec] hover:text-[#141413]"
+                title="Dock reading pane to bottom"
+                data-testid="reader-dock-bottom"
+                @click="store.updateSettings({ readerLayout: 'bottom' })"
+              >
+                <PanelBottom class="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                class="rounded p-1.5 text-[#5c5c57] hover:bg-[#f0f0ec] hover:text-[#141413]"
+                title="Close modal (Esc)"
+                aria-label="Close modal"
+                data-testid="reader-modal-close"
+                @click="store.modalReaderOpen = false"
+              >
+                <X class="h-4 w-4" />
+              </button>
+            </template>
           </div>
         </div>
 

@@ -23,6 +23,10 @@ const commands = computed<PaletteCommand[]>(() => {
     { id: "go-todos", label: "Go to Assigned ToDos", shortcut: "g t", run: () => { store.activeFolder = "todos"; } },
     { id: "go-snoozed", label: "Go to Snoozed", shortcut: "g z", run: () => { store.activeFolder = "snoozed"; } },
     { id: "go-archive", label: "Go to Archive", run: () => { store.activeFolder = "archived"; } },
+    { id: "open-settings", label: "Open App Settings & Feature Flags", shortcut: ",", run: () => { store.showSettingsDialog = true; } },
+    { id: "layout-bottom", label: "Reading pane: Bottom split", shortcut: "v", run: () => { store.updateSettings({ readerLayout: "bottom" }); } },
+    { id: "layout-modal", label: "Reading pane: Open as Modal", run: () => { store.updateSettings({ readerLayout: "modal" }); } },
+    { id: "layout-right", label: "Reading pane: Right split", run: () => { store.updateSettings({ readerLayout: "right" }); } },
   ];
   if (tid) {
     list.push(
