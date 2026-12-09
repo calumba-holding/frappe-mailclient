@@ -29,7 +29,7 @@
       "tla_cfg_sha256": "12b0a277256a3e00c64edd2ac883cffebbf35e605daced99ae39df71f820b70e",
       "tla_broken_cfg_sha256": "13c0abc49e6ad429ab541a0f86f59e24b9d55b6ecb363fa8108fd89bdd531ea3",
       "owner_files_sha256": {
-        "mailclient/mail/_core/compose.py": "6563defc561ccf2d2f0eb4985c859d5643a1db7af8c174454d07de2830034bdc"
+        "mailclient/mail/_core/compose.py": "360cf4ea6c77a2f31c6c52e50512ab8d57c508b2396e867ca10fe86958abe034"
       }
     },
     "GP-04": {
