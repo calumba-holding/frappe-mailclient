@@ -173,6 +173,15 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
         run: |
+          if [[ -z "${APPLE_CERTIFICATE:-}" ]]; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY
+          fi
+          if [[ -z "${APPLE_ID:-}" ]]; then
+            unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
+          if [[ -z "${APPLE_API_KEY:-}" ]]; then
+            unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_ID
+          fi
           pnpm dlx @tauri-apps/cli@2.13.0 build --target "${{ matrix.target }}" --bundles dmg,app -- --locked
       - name: Stage normalized release artifacts
         env:
