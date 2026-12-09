@@ -293,7 +293,7 @@ function unreadCountForAccount(accountName: string | null): number {
             <Settings class="h-4 w-4 text-[#5c5c57]" />
             <span>Settings</span>
           </span>
-          <kbd class="mc-key">,</kbd>
+          <kbd class="mc-key">{{ store.isNativeMac ? "⌘," : "," }}</kbd>
         </button>
 
         <div class="my-1 border-t border-[#efefe9]" />
@@ -325,7 +325,7 @@ function unreadCountForAccount(accountName: string | null): number {
       </div>
     </div>
 
-    <div class="flex items-center gap-1.5 px-2 pb-2">
+    <div class="flex items-center gap-1.5 pb-2" :class="store.settings.sidebarCollapsed && store.isNativeMac ? 'px-4' : 'px-2'">
       <button
         type="button"
         class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[#141413] py-1.5 text-[12px] font-medium text-white hover:bg-[#2a2a28]"

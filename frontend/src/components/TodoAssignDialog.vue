@@ -12,7 +12,8 @@ const descRef = ref<HTMLInputElement | null>(null);
 const matchingTeammates = computed(() => {
   const q = assignee.value.trim().toLowerCase();
   const list = store.teammates;
-  if (!q) return list.slice(0, 6);
+  const exactMatch = list.some((u) => u.name.toLowerCase() === q);
+  if (!q || exactMatch) return list.slice(0, 6);
   return list
     .filter(
       (u) =>
