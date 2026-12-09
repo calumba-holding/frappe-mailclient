@@ -5,11 +5,19 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
 jobs:
   guards-and-static:
     runs-on: ubuntu-latest
     outputs:
       should_deploy: ${{ steps.deploy-filter.outputs.should_deploy }}
+      should_check_desktop: ${{ steps.desktop-filter.outputs.should_check_desktop }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,10 +38,11 @@ jobs:
         run: |
           uv sync --dev --python 3.14
           pnpm install --frozen-lockfile
-      - name: Unbypassable ADR guards (ADR-0001..ADR-0005)
+      - name: Unbypassable ADR guards (ADR-0001..ADR-0005) and release version sync
         run: |
           uv run python scripts/guard.py
           uv run python scripts/generate_contract.py --check
+          uv run python scripts/release.py --check
       - name: Formal TLA+ model checking (pass + broken-cfg) and drift lock
         run: uv run python scripts/verify_specs.py
       - name: Python static checks and security/fuzz/differential tests
@@ -76,9 +85,67 @@ jobs:
           done <<< "$CHANGED"
           echo "should_deploy=$SHOULD_DEPLOY" >> "$GITHUB_OUTPUT"
           echo "Frappe app changed -> should_deploy=$SHOULD_DEPLOY"
+      - name: Check whether Desktop files changed
+        id: desktop-filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" && -n "$BASE_SHA" ]]; then
+            CHANGED=$(git diff --name-only "$BASE_SHA" "$AFTER_SHA")
+          elif [[ -z "$BEFORE_SHA" || "$BEFORE_SHA" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+            CHANGED=$(git diff-tree --no-commit-id --name-only -r "$AFTER_SHA")
+          else
+            CHANGED=$(git diff --name-only "$BEFORE_SHA" "$AFTER_SHA")
+          fi
+          SHOULD_CHECK=false
+          while IFS= read -r file; do
+            case "$file" in
+              clients/desktop/*|frontend/*|.github/workflows/ci.yml|.github/workflows/release.yml)
+                SHOULD_CHECK=true
+                break
+                ;;
+            esac
+          done <<< "$CHANGED"
+          echo "should_check_desktop=$SHOULD_CHECK" >> "$GITHUB_OUTPUT"
+          echo "Desktop changed -> should_check_desktop=$SHOULD_CHECK"
+
+  desktop-macos:
+    needs: guards-and-static
+    if: needs.guards-and-static.outputs.should_check_desktop == 'true'
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.5.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/desktop/src-tauri -> target
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Verify MCP CLI syntax and Desktop Vite bundle
+        run: |
+          node --check clients/desktop/bin/frappe-mail-mcp.mjs
+          pnpm --dir clients/desktop build:frontend
+      - name: Rust strict check (-D warnings) and unit/integration tests
+        env:
+          RUSTFLAGS: -D warnings
+          FRAPPE_MAIL_FILE_SESSION: "1"
+        run: |
+          cargo check --manifest-path clients/desktop/src-tauri/Cargo.toml --all-targets --locked
+          cargo test --manifest-path clients/desktop/src-tauri/Cargo.toml --locked
 
   deploy:
-    needs: guards-and-static
+    needs: [guards-and-static]
     if: >-
       github.event_name == 'push'
       && github.ref == 'refs/heads/main'

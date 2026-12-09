@@ -1,0 +1,22 @@
+# Changelog
+
+All notable changes to `frappe-mailclient` (Frappe v16 app + native macOS desktop app) are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-09
+
+### Added
+
+- **api:** `get_boot_context` endpoint with teammate discovery and `human_ui` vs `mcp` CSRF/auth isolation
+- **desktop:** Native Tauri v2 macOS desktop shell (`Frappe Mail.app`) sharing 100% of the Vue 3 + Pinia frontend
+- **desktop:** Headless Rust `SyncEngine` with incremental SQLite WAL+FTS5 offline cache (`user_version = 2`), conflict-safe FIFO outbox, and Retry/Discard UI
+- **desktop:** Loopback `hyper` MCP 2025-11-25 agent server (26 tools, 21 headless in Rust, `seal_and_send` structurally blocked) + concurrent stdio CLI (`frappe-mail-mcp.mjs`)
+- **frontend:** `@mention` autocomplete in internal team notes, ToDo teammate picker, and compact macOS sidebar without web app switcher
+
+### Security
+
+- **desktop:** Strict CSP, `withGlobalTauri: false`, WebView navigation guard, `on_new_window` external/mailto routing, and sandboxed `<iframe srcdoc>` email body rendering
+- **desktop:** Origin-pinned HTTP client, HTTPS enforcement for remote servers, RFC 6265 cookie domain + `origin_scope` isolation, and per-origin Keychain agent credentials

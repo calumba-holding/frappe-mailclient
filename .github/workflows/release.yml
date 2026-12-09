@@ -1,0 +1,261 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing SemVer Git tag to build and publish (e.g. v0.2.0)"
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify tag, manifests, specs, and tests
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      skip_duplicate: ${{ steps.meta.outputs.skip_duplicate }}
+    steps:
+      - name: Resolve release tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [[ "$EVENT_NAME" == "release" ]]; then
+            TAG="$RELEASE_TAG"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid SemVer release tag '$TAG'. Expected vX.Y.Z or vX.Y.Z-rc.1."
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+          PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+
+          SKIP_DUPLICATE="false"
+          if [[ "$EVENT_NAME" == "release" ]]; then
+            if gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "SHA256SUMS.txt"; then
+              echo "Release $TAG already contains SHA256SUMS.txt from tag push; skipping duplicate rebuild."
+              SKIP_DUPLICATE="true"
+            fi
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "skip_duplicate=$SKIP_DUPLICATE" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.meta.outputs.skip_duplicate != 'true'
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+        if: steps.meta.outputs.skip_duplicate != 'true'
+      - uses: actions/setup-java@v4
+        if: steps.meta.outputs.skip_duplicate != 'true'
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: pnpm/action-setup@v4
+        if: steps.meta.outputs.skip_duplicate != 'true'
+        with:
+          version: 12.5.1
+      - uses: actions/setup-node@v4
+        if: steps.meta.outputs.skip_duplicate != 'true'
+        with:
+          node-version: "24"
+          cache: pnpm
+      - name: Sync dependencies
+        if: steps.meta.outputs.skip_duplicate != 'true'
+        run: |
+          uv sync --dev --python 3.14
+          pnpm install --frozen-lockfile
+      - name: Verify release version matches tag and run full quality gate
+        if: steps.meta.outputs.skip_duplicate != 'true'
+        run: |
+          uv run python scripts/release.py --check --tag "${{ steps.meta.outputs.tag }}"
+          uv run python scripts/guard.py
+          uv run python scripts/generate_contract.py --check
+          uv run python scripts/verify_specs.py
+          uv run ruff check mailclient scripts tests
+          uv run mypy
+          uv run pytest
+          uv run python scripts/run_mutation_proof.py
+          pnpm typecheck
+          pnpm lint
+          pnpm knip
+          pnpm test:frontend
+          pnpm build
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    needs: verify
+    if: needs.verify.outputs.skip_duplicate != 'true'
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+            run_tests: true
+          - arch: x64
+            target: x86_64-apple-darwin
+            run_tests: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.5.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: taiki-e/install-action@cargo-tauri
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/desktop/src-tauri -> target
+          key: ${{ matrix.target }}
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Verify MCP CLI and Rust unit tests
+        if: matrix.run_tests
+        env:
+          RUSTFLAGS: -D warnings
+          FRAPPE_MAIL_FILE_SESSION: "1"
+        run: |
+          node --check clients/desktop/bin/frappe-mail-mcp.mjs
+          cargo test --manifest-path clients/desktop/src-tauri/Cargo.toml --locked
+      - name: Build Frappe Mail.app and .dmg (${{ matrix.arch }})
+        working-directory: clients/desktop
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+        run: |
+          cargo tauri build --target "${{ matrix.target }}" --bundles dmg,app -- --locked
+      - name: Stage normalized release artifacts
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p dist-release
+          BUNDLE_DIR="clients/desktop/src-tauri/target/${TARGET}/release/bundle"
+
+          DMG_PATH=$(find "${BUNDLE_DIR}/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)
+          if [[ -z "$DMG_PATH" ]]; then
+            echo "::error::Missing .dmg bundle in ${BUNDLE_DIR}/dmg"
+            exit 1
+          fi
+          cp "$DMG_PATH" "dist-release/Frappe-Mail_${VERSION}_macos-${ARCH}.dmg"
+
+          APP_DIR="${BUNDLE_DIR}/macos/Frappe Mail.app"
+          if [[ ! -d "$APP_DIR" ]]; then
+            echo "::error::Missing Frappe Mail.app in ${BUNDLE_DIR}/macos"
+            exit 1
+          fi
+          tar -C "${BUNDLE_DIR}/macos" -czf "dist-release/Frappe-Mail_${VERSION}_macos-${ARCH}.app.tar.gz" "Frappe Mail.app"
+          ls -lh dist-release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist-release/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Attest & publish GitHub Release
+    needs: [verify, build-macos]
+    if: needs.verify.outputs.skip_duplicate != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Bundle standalone MCP CLI and compute SHA256SUMS.txt
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          cp clients/desktop/bin/frappe-mail-mcp.mjs "release-assets/frappe-mail-mcp-${VERSION}.mjs"
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+      - name: Generate SLSA build provenance attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-assets/*
+      - name: Create or update GitHub Release with assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          REPO: ${{ github.repository }}
+        run: |
+          NOTES=$(uv run python scripts/release.py notes "$TAG" || true)
+
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Attaching built artifacts to existing release $TAG..."
+            gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
+          else
+            ARGS=(release create "$TAG" release-assets/* --repo "$REPO" --title "Frappe Mail $TAG")
+            if [[ "$PRERELEASE" == "true" ]]; then
+              ARGS+=(--prerelease)
+            fi
+            if [[ -n "$NOTES" ]]; then
+              printf '%s\n\n---\n\nVerify downloads with:\n```bash\nshasum -a 256 -c SHA256SUMS.txt\n```\n' "$NOTES" > release-notes.md
+              ARGS+=(--notes-file release-notes.md)
+            else
+              ARGS+=(--generate-notes)
+            fi
+            gh "${ARGS[@]}"
+          fi
