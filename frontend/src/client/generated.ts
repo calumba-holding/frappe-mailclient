@@ -1,6 +1,6 @@
 /* Auto-generated from mailclient/mail/http/shapes.py. Do not edit manually. */
 
-export type MailOperationName = "list_accounts" | "set_account_enabled" | "save_user_settings" | "list_imap_sync_configs" | "save_imap_sync_config" | "discover_imap_folders" | "list_conversations" | "get_conversation" | "get_deltas" | "triage" | "undo_triage" | "toggle_flag" | "acquire_claim" | "release_claim" | "upsert_draft" | "patch_draft_block" | "seal_and_send" | "cancel_send" | "release_send" | "list_proposals" | "create_proposal" | "decide_proposal" | "link_doctype" | "unlink_doctype" | "search_doctypes" | "list_doctype_verbs" | "execute_doctype_verb" | "create_todo" | "list_todos" | "update_todo" | "claim_handoff" | "hand_back_handoff" | "add_comment";
+export type MailOperationName = "get_boot_context" | "list_accounts" | "set_account_enabled" | "save_user_settings" | "list_imap_sync_configs" | "save_imap_sync_config" | "discover_imap_folders" | "list_conversations" | "get_conversation" | "get_deltas" | "triage" | "undo_triage" | "toggle_flag" | "acquire_claim" | "release_claim" | "upsert_draft" | "patch_draft_block" | "seal_and_send" | "cancel_send" | "release_send" | "list_proposals" | "create_proposal" | "decide_proposal" | "link_doctype" | "unlink_doctype" | "search_doctypes" | "list_doctype_verbs" | "execute_doctype_verb" | "create_todo" | "list_todos" | "update_todo" | "claim_handoff" | "hand_back_handoff" | "add_comment";
 
 export const MAIL_API_BASE = "/api/method/mailclient.mail.http.routes" as const;
 export const MAIL_MCP_PATH = "/api/method/mailclient.mail.mcp.server.handle_rpc" as const;
@@ -13,6 +13,7 @@ export interface ContractOperationSpec {
 }
 
 export const MAIL_OPERATIONS: readonly ContractOperationSpec[] = [
+  { name: "get_boot_context", method: "GET", tier: "read_only", description: "Return authenticated user profile, Frappe brand/apps, teammates, user settings, and session CSRF token." },
   { name: "list_accounts", method: "GET", tier: "read_only", description: "List Frappe Email Accounts enabled for the authenticated user." },
   { name: "set_account_enabled", method: "POST", tier: "reversible_local", description: "Enable or disable a permitted Email Account for Frappe Mail without modifying the global Frappe Email Account." },
   { name: "save_user_settings", method: "POST", tier: "reversible_local", description: "Persist per-user Frappe Mail UI settings, feature flags, and custom split inboxes." },

@@ -29,6 +29,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
 
 def _dispatch_tool(tool_name: str, args: dict[str, Any]) -> Any:
     op = tool_name.removeprefix("mail.")
+    if op == "get_boot_context":
+        return mail.get_boot_context(include_csrf=False)
     if op == "list_accounts":
         return mail.list_user_accounts()
     if op == "set_account_enabled":

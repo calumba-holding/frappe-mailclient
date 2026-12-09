@@ -52,6 +52,12 @@ def _run_facade(fn: Callable[[], Any]) -> dict[str, Any]:
 
 
 @frappe.whitelist()
+def get_boot_context() -> dict[str, Any]:
+    via = _via_header()
+    return _run_facade(lambda: mail.get_boot_context(include_csrf=via != "mcp"))
+
+
+@frappe.whitelist()
 def list_accounts() -> dict[str, Any]:
     return _run_facade(lambda: mail.list_user_accounts())
 

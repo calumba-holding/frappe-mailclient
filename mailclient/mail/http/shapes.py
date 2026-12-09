@@ -12,6 +12,13 @@ CONTRACT_SCHEMA: dict[str, Any] = {
     "mcp_path": "/api/method/mailclient.mail.mcp.server.handle_rpc",
     "operations": [
         {
+            "name": "get_boot_context",
+            "method": "GET",
+            "tier": "read_only",
+            "description": "Return authenticated user profile, Frappe brand/apps, teammates, user settings, and session CSRF token.",
+            "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+        {
             "name": "list_accounts",
             "method": "GET",
             "tier": "read_only",

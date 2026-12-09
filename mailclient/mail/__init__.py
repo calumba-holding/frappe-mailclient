@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         list_user_accounts,
         set_account_enabled_for_mailclient,
     )
+    from mailclient.mail._core.boot import get_boot_context
     from mailclient.mail._core.comments import add_internal_comment
     from mailclient.mail._core.compose import (
         cancel_queued_send,
@@ -92,6 +93,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     ),
     "assert_account_access": ("mailclient.mail._core.accounts", "assert_account_access"),
     "is_agent_user": ("mailclient.mail._core.accounts", "is_agent_user"),
+    "get_boot_context": ("mailclient.mail._core.boot", "get_boot_context"),
     "add_internal_comment": ("mailclient.mail._core.comments", "add_internal_comment"),
     "create_or_update_draft": ("mailclient.mail._core.compose", "create_or_update_draft"),
     "patch_draft_block": ("mailclient.mail._core.compose", "patch_draft_block"),
@@ -174,6 +176,7 @@ __all__ = [
     "execute_doctype_verb",
     "get_active_account_names",
     "get_allowed_account_names",
+    "get_boot_context",
     "get_conversation_detail",
     "get_deltas_since",
     "get_user_settings",
