@@ -1,9 +1,17 @@
 <script setup lang="ts">
+import { onMounted, onUnmounted, ref } from "vue";
 import {
   Archive,
+  Check,
   CheckSquare,
+  ChevronDown,
+  ChevronRight,
   Clock,
+  ExternalLink,
   Inbox,
+  Keyboard,
+  LayoutGrid,
+  LogOut,
   Mail,
   PenSquare,
   Pin,
@@ -16,6 +24,55 @@ import { useMailStore } from "@/stores/mail";
 import type { ViewFolder } from "@/client/types";
 
 const store = useMailStore();
+const switcherRef = ref<HTMLElement | null>(null);
+const menuOpen = ref<boolean>(false);
+const appsOpen = ref<boolean>(false);
+
+function toggleMenu(): void {
+  menuOpen.value = !menuOpen.value;
+  if (!menuOpen.value) {
+    appsOpen.value = false;
+  }
+}
+
+function closeMenu(): void {
+  menuOpen.value = false;
+  appsOpen.value = false;
+}
+
+function openSettingsFromMenu(): void {
+  closeMenu();
+  store.showSettingsDialog = true;
+}
+
+function openShortcutsFromMenu(): void {
+  closeMenu();
+  store.showCommandPalette = true;
+}
+
+function handleDocumentMouseDown(event: MouseEvent): void {
+  if (!menuOpen.value) return;
+  const target = event.target;
+  if (switcherRef.value && target instanceof Node && !switcherRef.value.contains(target)) {
+    closeMenu();
+  }
+}
+
+function handleDocumentKeydown(event: KeyboardEvent): void {
+  if (event.key === "Escape" && menuOpen.value) {
+    closeMenu();
+  }
+}
+
+onMounted(() => {
+  document.addEventListener("mousedown", handleDocumentMouseDown);
+  document.addEventListener("keydown", handleDocumentKeydown);
+});
+
+onUnmounted(() => {
+  document.removeEventListener("mousedown", handleDocumentMouseDown);
+  document.removeEventListener("keydown", handleDocumentKeydown);
+});
 
 interface NavEntry {
   readonly id: ViewFolder;
@@ -54,31 +111,174 @@ function unreadCountForAccount(accountName: string | null): number {
     class="flex h-full w-[224px] shrink-0 flex-col border-r border-[#e5e5e0] bg-[#f6f6f3] select-none"
     data-testid="nav-rail"
   >
-    <div class="flex items-center justify-between px-3.5 py-3">
-      <div class="flex items-center gap-2">
-        <Mail class="h-4 w-4 text-[#1d4ed8]" />
-        <span class="text-[14px] font-semibold tracking-tight text-[#141413]">Mail</span>
-      </div>
+    <div ref="switcherRef" class="relative px-2 pt-2.5 pb-1">
       <button
         type="button"
-        class="inline-flex items-center gap-1.5 rounded-md bg-[#141413] px-2.5 py-1 text-[12px] font-medium text-white hover:bg-[#2a2a28]"
+        class="flex w-full items-center gap-2.5 rounded-lg border px-2 py-1.5 text-left"
+        :class="
+          menuOpen
+            ? 'border-[#e5e5e0] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.06)]'
+            : 'border-transparent hover:bg-white/75'
+        "
+        :aria-expanded="menuOpen"
+        aria-haspopup="menu"
+        data-testid="app-switcher-trigger"
+        @click="toggleMenu"
+      >
+        <div
+          class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#e5e5e0] bg-white"
+        >
+          <img
+            v-if="store.brandLogo"
+            :src="store.brandLogo"
+            :alt="store.brandName"
+            class="h-6 w-6 object-contain"
+          />
+          <Mail v-else class="h-4 w-4 text-[#1d4ed8]" />
+        </div>
+        <div class="min-w-0 flex-1">
+          <div class="truncate text-[13.5px] font-semibold leading-tight text-[#141413]">
+            {{ store.brandName }}
+          </div>
+          <div class="truncate text-[11.5px] leading-tight text-[#5c5c57]">
+            {{ store.currentUserFullName }}
+          </div>
+        </div>
+        <ChevronDown
+          class="h-3.5 w-3.5 shrink-0 text-[#5c5c57]"
+          :class="menuOpen ? 'rotate-180' : ''"
+        />
+      </button>
+
+      <div
+        v-if="menuOpen"
+        role="menu"
+        class="absolute left-2 top-full z-50 w-[208px] rounded-xl border border-[#e5e5e0] bg-white p-1.5 shadow-lg"
+        data-testid="app-switcher-menu"
+      >
+        <div
+          class="relative"
+          @mouseenter="appsOpen = true"
+          @mouseleave="appsOpen = false"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            class="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+            :class="appsOpen ? 'bg-[#f4f4f0]' : ''"
+            data-testid="app-switcher-apps-trigger"
+            @click="appsOpen = !appsOpen"
+          >
+            <span class="flex items-center gap-2.5">
+              <LayoutGrid class="h-4 w-4 text-[#5c5c57]" />
+              <span>Apps</span>
+            </span>
+            <ChevronRight class="h-3.5 w-3.5 text-[#7a7a74]" />
+          </button>
+
+          <div
+            v-if="appsOpen"
+            class="absolute left-full top-0 z-50 pl-1.5"
+          >
+            <div
+              role="menu"
+              class="w-[224px] rounded-xl border border-[#e5e5e0] bg-white p-1.5 shadow-lg"
+              data-testid="app-switcher-apps-list"
+            >
+              <a
+                v-for="app in store.installedApps"
+                :key="`${app.name}:${app.route}`"
+                :href="app.route"
+                role="menuitem"
+                class="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+                :class="app.name === 'mailclient' ? 'bg-[#f6f6f3] font-medium' : ''"
+                :data-testid="`app-switch-${app.name}`"
+                @click="closeMenu"
+              >
+                <img
+                  :src="app.logo"
+                  :alt="app.title"
+                  class="h-5 w-5 shrink-0 rounded object-contain"
+                />
+                <span class="min-w-0 flex-1 truncate">{{ app.title }}</span>
+                <Check v-if="app.name === 'mailclient'" class="h-3.5 w-3.5 shrink-0 text-[#1d4ed8]" />
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <a
+          href="/app"
+          role="menuitem"
+          class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          data-testid="app-switcher-desk"
+          @click="closeMenu"
+        >
+          <ExternalLink class="h-4 w-4 text-[#5c5c57]" />
+          <span>Frappe Desk</span>
+        </a>
+
+        <button
+          type="button"
+          role="menuitem"
+          class="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          data-testid="app-switcher-shortcuts"
+          @click="openShortcutsFromMenu"
+        >
+          <span class="flex items-center gap-2.5">
+            <Keyboard class="h-4 w-4 text-[#5c5c57]" />
+            <span>Shortcuts</span>
+          </span>
+          <kbd class="mc-key">⌘K</kbd>
+        </button>
+
+        <button
+          type="button"
+          role="menuitem"
+          class="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          data-testid="app-switcher-settings"
+          @click="openSettingsFromMenu"
+        >
+          <span class="flex items-center gap-2.5">
+            <Settings class="h-4 w-4 text-[#5c5c57]" />
+            <span>Settings</span>
+          </span>
+          <kbd class="mc-key">,</kbd>
+        </button>
+
+        <div class="my-1 border-t border-[#efefe9]" />
+
+        <button
+          type="button"
+          role="menuitem"
+          class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          data-testid="app-switcher-logout"
+          @click="store.logout()"
+        >
+          <LogOut class="h-4 w-4 text-[#5c5c57]" />
+          <span>Log out</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-1.5 px-2 pb-2">
+      <button
+        type="button"
+        class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[#141413] px-2.5 py-1.5 text-[12px] font-medium text-white hover:bg-[#2a2a28]"
         data-testid="compose-button"
         @click="store.openReplyComposer()"
       >
         <PenSquare class="h-3.5 w-3.5" />
         <span>Compose</span>
       </button>
-    </div>
-
-    <div class="px-2 pb-2">
       <button
         type="button"
-        class="flex w-full items-center justify-between rounded-md border border-[#e5e5e0] bg-white px-2.5 py-1.5 text-[12px] text-[#5c5c57] hover:border-[#cfcfc8]"
+        class="inline-flex items-center justify-center rounded-md border border-[#e5e5e0] bg-white px-2 py-1.5 text-[11.5px] text-[#5c5c57] hover:border-[#cfcfc8] hover:text-[#141413]"
+        title="Command palette (⌘K)"
         data-testid="open-command-palette"
         @click="store.showCommandPalette = true"
       >
-        <span>Command palette</span>
-        <kbd class="mc-key">⌘K</kbd>
+        <kbd class="mc-key border-0 bg-transparent px-0">⌘K</kbd>
       </button>
     </div>
 

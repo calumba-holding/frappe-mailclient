@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { get as idbGet, set as idbSet } from "idb-keyval";
 import { ref, computed } from "vue";
-import { callMailApi, getBootPayload, MailApiError } from "@/client/api";
+import { callMailApi, getBootPayload, logoutFrappe, MailApiError } from "@/client/api";
 import type {
   ActorVia,
   AppSettings,
@@ -11,6 +11,7 @@ import type {
   DocTypeVerb,
   DraftItem,
   EmailAccountSummary,
+  FrappeAppEntry,
   ProposalItem,
   ReaderLayoutMode,
   TodoItem,
@@ -138,6 +139,10 @@ function makeOpId(): string {
 export const useMailStore = defineStore("mail", () => {
   const boot = getBootPayload();
   const currentUser = ref<string>(boot.user);
+  const currentUserFullName = ref<string>(boot.user_full_name);
+  const brandName = ref<string>(boot.brand_name);
+  const brandLogo = ref<string>(boot.brand_logo);
+  const installedApps = ref<readonly FrappeAppEntry[]>(boot.apps);
   const accounts = ref<EmailAccountSummary[]>([]);
   const selectedAccount = ref<string | null>(null);
   const activeFolder = ref<ViewFolder>("inbox");
@@ -1185,6 +1190,11 @@ export const useMailStore = defineStore("mail", () => {
 
   return {
     currentUser,
+    currentUserFullName,
+    brandName,
+    brandLogo,
+    installedApps,
+    logout: logoutFrappe,
     accounts,
     enabledAccounts,
     disabledAccounts,

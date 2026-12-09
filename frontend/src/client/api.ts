@@ -1,5 +1,5 @@
 import { MAIL_API_BASE, type MailOperationName } from "@/client/generated";
-import type { ActorVia, BootPayload } from "@/client/types";
+import type { ActorVia, BootPayload, FrappeAppEntry } from "@/client/types";
 
 interface FrappeEnvelope<T> {
   message?: {
@@ -24,14 +24,62 @@ export class MailApiError extends Error {
   }
 }
 
+const FALLBACK_APPS: readonly FrappeAppEntry[] = [
+  {
+    name: "mailclient",
+    title: "Mail",
+    logo: "/assets/mailclient/frontend/favicon.svg",
+    route: "/mailclient",
+  },
+  {
+    name: "frappe",
+    title: "Frappe Desk",
+    logo: "/assets/frappe/images/frappe-framework-logo.svg",
+    route: "/app",
+  },
+];
+
 export function getBootPayload(): BootPayload {
   const win = window as unknown as { mailclientBoot?: Partial<BootPayload> };
   const raw = win.mailclientBoot;
+  const user = raw?.user || "Guest";
+  const apps =
+    Array.isArray(raw?.apps) && raw.apps.length > 0
+      ? raw.apps.filter(
+          (item): item is FrappeAppEntry =>
+            Boolean(item) &&
+            typeof item.name === "string" &&
+            typeof item.title === "string" &&
+            typeof item.route === "string",
+        )
+      : FALLBACK_APPS;
   return {
-    user: raw?.user || "Guest",
+    user,
+    user_full_name: raw?.user_full_name || user,
+    user_image: raw?.user_image || "",
+    brand_name: raw?.brand_name || "Mail",
+    brand_logo: raw?.brand_logo || "",
+    apps,
     csrf_token: raw?.csrf_token || "",
     sitename: raw?.sitename || "",
   };
+}
+
+export async function logoutFrappe(): Promise<void> {
+  const boot = getBootPayload();
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (boot.csrf_token) {
+    headers["X-Frappe-CSRF-Token"] = boot.csrf_token;
+  }
+  try {
+    await fetch("/api/method/logout", {
+      method: "POST",
+      headers,
+      credentials: "include",
+    });
+  } finally {
+    window.location.href = "/login";
+  }
 }
 
 export async function callMailApi<T>(

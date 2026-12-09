@@ -21,6 +21,17 @@ test("GP-02: keyboard triage, natural-language snooze, undo, and <50ms warm late
   fs.mkdirSync(path.resolve("proof/ui-audit"), { recursive: true });
   await page.screenshot({ path: "proof/ui-audit/07-bottom-layout.png" });
 
+  // Open standard Frappe App Switcher dropdown + Apps flyout
+  await page.getByTestId("app-switcher-trigger").click();
+  await expect(page.getByTestId("app-switcher-menu")).toBeVisible();
+  await page.getByTestId("app-switcher-apps-trigger").hover();
+  await expect(page.getByTestId("app-switcher-apps-list")).toBeVisible();
+  await expect(page.getByTestId("app-switch-mailclient")).toBeVisible();
+  await expect(page.getByTestId("app-switch-frappe")).toHaveAttribute("href", "/app");
+  await page.screenshot({ path: "proof/ui-audit/12-app-switcher-menu.png" });
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("app-switcher-menu")).toHaveCount(0);
+
   // Open App Settings & Feature Flags -> switch reading pane to Modal mode
   await page.getByTestId("open-settings-button").click();
   await expect(page.getByTestId("settings-dialog")).toBeVisible();

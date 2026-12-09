@@ -168,8 +168,20 @@ export interface AppSettings {
   readonly splitListPercent: number;
 }
 
+export interface FrappeAppEntry {
+  readonly name: string;
+  readonly title: string;
+  readonly logo: string;
+  readonly route: string;
+}
+
 export interface BootPayload {
   readonly user: string;
+  readonly user_full_name: string;
+  readonly user_image: string;
+  readonly brand_name: string;
+  readonly brand_logo: string;
+  readonly apps: readonly FrappeAppEntry[];
   readonly csrf_token: string;
   readonly sitename: string;
 }
