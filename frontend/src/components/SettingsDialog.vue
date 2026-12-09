@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import {
   Columns2,
+  FolderSync,
   Layers,
   Mail,
   PanelBottom,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   SquareStack,
@@ -14,7 +16,13 @@ import {
   X,
 } from "lucide-vue-next";
 import { matchesCustomSplit, useMailStore } from "@/stores/mail";
-import type { CustomSplitInbox, ReaderLayoutMode, SettingsTab } from "@/client/types";
+import type {
+  CustomSplitInbox,
+  ImapSyncConfig,
+  ImapSyncMode,
+  ReaderLayoutMode,
+  SettingsTab,
+} from "@/client/types";
 
 const store = useMailStore();
 
@@ -85,7 +93,113 @@ const formSenders = ref<string>("");
 const formKeywords = ref<string>("");
 const formAccounts = ref<string[]>([]);
 const formUnreadOnly = ref<boolean>(false);
+const formImapFolder = ref<string>("");
 const formError = ref<string>("");
+
+interface EditableImapConfig {
+  mode: ImapSyncMode;
+  inbox_folder: string;
+  archive_folder: string;
+  trash_folder: string;
+  snoozed_folder: string;
+  updates_folder: string;
+  forums_folder: string;
+  promotions_folder: string;
+  delimiter: string;
+  last_synced_folders: string[];
+}
+
+const imapDrafts = reactive<Record<string, EditableImapConfig>>({});
+const detectingImapAccount = ref<string | null>(null);
+const savingImapAccount = ref<string | null>(null);
+
+function makeEditableImap(cfg: ImapSyncConfig | undefined): EditableImapConfig {
+  return {
+    mode: cfg?.mode ?? "off",
+    inbox_folder: cfg?.inbox_folder ?? "INBOX",
+    archive_folder: cfg?.archive_folder ?? "Archive",
+    trash_folder: cfg?.trash_folder ?? "Trash",
+    snoozed_folder: cfg?.snoozed_folder ?? "Snoozed",
+    updates_folder: cfg?.split_folders.updates ?? "",
+    forums_folder: cfg?.split_folders.forums ?? "",
+    promotions_folder: cfg?.split_folders.promotions ?? "",
+    delimiter: cfg?.delimiter ?? "/",
+    last_synced_folders: [...(cfg?.last_synced_folders ?? [])],
+  };
+}
+
+function getImapDraft(accountName: string): EditableImapConfig {
+  if (!imapDrafts[accountName]) {
+    imapDrafts[accountName] = makeEditableImap(store.imapSyncConfigs[accountName]);
+  }
+  return imapDrafts[accountName];
+}
+
+watch(
+  () => [store.showSettingsDialog, store.imapSyncConfigs] as const,
+  () => {
+    for (const acct of store.accounts) {
+      imapDrafts[acct.name] = makeEditableImap(store.imapSyncConfigs[acct.name]);
+    }
+  },
+  { immediate: true, deep: true },
+);
+
+const allKnownImapFolders = computed<string[]>(() => {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const cfg of Object.values(store.imapSyncConfigs)) {
+    for (const folder of cfg.last_synced_folders) {
+      const key = folder.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(folder);
+      }
+    }
+  }
+  return out;
+});
+
+async function handleDetectImap(accountName: string): Promise<void> {
+  detectingImapAccount.value = accountName;
+  try {
+    const res = await store.discoverImapFolders(accountName);
+    if (res) {
+      const draft = getImapDraft(accountName);
+      draft.inbox_folder = res.suggested.inbox_folder;
+      draft.archive_folder = res.suggested.archive_folder;
+      draft.trash_folder = res.suggested.trash_folder;
+      draft.snoozed_folder = res.suggested.snoozed_folder;
+      draft.delimiter = res.delimiter;
+      draft.last_synced_folders = [...res.folders];
+    }
+  } finally {
+    detectingImapAccount.value = null;
+  }
+}
+
+async function handleSaveImap(accountName: string): Promise<void> {
+  const draft = getImapDraft(accountName);
+  savingImapAccount.value = accountName;
+  try {
+    await store.saveImapSyncConfig(accountName, {
+      mode: draft.mode,
+      inbox_folder: draft.inbox_folder.trim() || "INBOX",
+      archive_folder: draft.archive_folder.trim() || "Archive",
+      trash_folder: draft.trash_folder.trim() || "Trash",
+      snoozed_folder: draft.snoozed_folder.trim() || "Snoozed",
+      split_folders: {
+        updates: draft.updates_folder.trim(),
+        forums: draft.forums_folder.trim(),
+        promotions: draft.promotions_folder.trim(),
+      },
+      delimiter: draft.delimiter || "/",
+      last_synced_folders: draft.last_synced_folders,
+    });
+  } finally {
+    savingImapAccount.value = null;
+  }
+}
 
 function parseCsv(raw: string): string[] {
   return raw
@@ -101,6 +215,7 @@ function openNewSplitForm(): void {
   formKeywords.value = "";
   formAccounts.value = [];
   formUnreadOnly.value = false;
+  formImapFolder.value = "";
   formError.value = "";
   showSplitForm.value = true;
 }
@@ -112,6 +227,7 @@ function openEditSplitForm(split: CustomSplitInbox): void {
   formKeywords.value = split.keywords.join(", ");
   formAccounts.value = [...split.accounts];
   formUnreadOnly.value = split.unreadOnly;
+  formImapFolder.value = split.imapFolder;
   formError.value = "";
   showSplitForm.value = true;
 }
@@ -141,6 +257,7 @@ const draftRulePreviewCount = computed<number>(() => {
     keywords,
     accounts: formAccounts.value,
     unreadOnly: formUnreadOnly.value,
+    imapFolder: formImapFolder.value.trim(),
   };
   return store.conversations.filter(
     (row) =>
@@ -158,8 +275,15 @@ function saveSplitForm(): void {
   }
   const senders = parseCsv(formSenders.value);
   const keywords = parseCsv(formKeywords.value);
-  if (senders.length === 0 && keywords.length === 0 && formAccounts.value.length === 0 && !formUnreadOnly.value) {
-    formError.value = "Add at least one rule (sender, keyword, account, or unread filter).";
+  const imapFolder = formImapFolder.value.trim();
+  if (
+    senders.length === 0 &&
+    keywords.length === 0 &&
+    formAccounts.value.length === 0 &&
+    !formUnreadOnly.value &&
+    !imapFolder
+  ) {
+    formError.value = "Add at least one rule (sender, keyword, account, unread filter, or IMAP folder).";
     return;
   }
   if (editingSplitId.value) {
@@ -169,6 +293,7 @@ function saveSplitForm(): void {
       keywords,
       accounts: formAccounts.value,
       unreadOnly: formUnreadOnly.value,
+      imapFolder,
     });
   } else {
     store.addCustomSplit({
@@ -178,6 +303,7 @@ function saveSplitForm(): void {
       keywords,
       accounts: formAccounts.value,
       unreadOnly: formUnreadOnly.value,
+      imapFolder,
     });
   }
   cancelSplitForm();
@@ -189,6 +315,7 @@ function describeSplitRules(split: CustomSplitInbox): string {
   if (split.keywords.length > 0) parts.push(`Keywords: ${split.keywords.join(", ")}`);
   if (split.accounts.length > 0) parts.push(`Accounts: ${split.accounts.join(", ")}`);
   if (split.unreadOnly) parts.push("Unread only");
+  if (split.imapFolder) parts.push(`IMAP: ${split.imapFolder}`);
   return parts.join(" · ") || "Matches all inbox mail";
 }
 
@@ -407,48 +534,186 @@ function setTab(tab: SettingsTab): void {
               No Frappe Email Accounts are assigned to {{ store.currentUser }}.
             </div>
 
-            <div v-else class="mt-4 divide-y divide-[#efefe9] rounded-lg border border-[#e5e5e0] bg-white">
+            <div v-else class="mt-4 space-y-3">
               <div
                 v-for="acct in store.accounts"
                 :key="acct.name"
-                class="flex items-center justify-between gap-4 px-4 py-3"
+                class="rounded-lg border border-[#e5e5e0] bg-white"
                 :data-testid="`setting-account-row-${acct.name}`"
               >
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2">
-                    <span
-                      class="truncate text-[13px] font-medium"
-                      :class="acct.enabled_in_mailclient ? 'text-[#141413]' : 'text-[#7a7a74] line-through'"
-                    >
-                      {{ acct.label }}
-                    </span>
-                    <span v-if="acct.default_incoming" class="text-[11.5px] text-[#7a7a74]">
-                      · Default
-                    </span>
-                    <span
-                      v-else-if="!acct.enable_incoming && !acct.enable_outgoing"
-                      class="text-[11.5px] text-[#7a7a74]"
-                    >
-                      · Inactive in Frappe
-                    </span>
+                <div class="flex items-center justify-between gap-4 px-4 py-3">
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span
+                        class="truncate text-[13px] font-medium"
+                        :class="acct.enabled_in_mailclient ? 'text-[#141413]' : 'text-[#7a7a74] line-through'"
+                      >
+                        {{ acct.label }}
+                      </span>
+                      <span v-if="acct.default_incoming" class="text-[11.5px] text-[#7a7a74]">
+                        · Default
+                      </span>
+                      <span
+                        v-else-if="!acct.enable_incoming && !acct.enable_outgoing"
+                        class="text-[11.5px] text-[#7a7a74]"
+                      >
+                        · Inactive in Frappe
+                      </span>
+                    </div>
+                    <div class="mt-0.5 truncate text-[12px] text-[#5c5c57]">{{ acct.email_id }}</div>
                   </div>
-                  <div class="mt-0.5 truncate text-[12px] text-[#5c5c57]">{{ acct.email_id }}</div>
+                  <button
+                    type="button"
+                    role="switch"
+                    :aria-checked="acct.enabled_in_mailclient"
+                    :aria-label="`Toggle ${acct.label} in Frappe Mail`"
+                    class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full"
+                    :class="acct.enabled_in_mailclient ? 'bg-[#1d4ed8]' : 'bg-[#d6d6d0]'"
+                    :data-testid="`setting-account-${acct.name}`"
+                    @click="store.toggleAccountEnabled(acct.name)"
+                  >
+                    <span
+                      class="inline-block h-3.5 w-3.5 rounded-full bg-white shadow"
+                      :class="acct.enabled_in_mailclient ? 'translate-x-4.5' : 'translate-x-1'"
+                    />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  :aria-checked="acct.enabled_in_mailclient"
-                  :aria-label="`Toggle ${acct.label} in Frappe Mail`"
-                  class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full"
-                  :class="acct.enabled_in_mailclient ? 'bg-[#1d4ed8]' : 'bg-[#d6d6d0]'"
-                  :data-testid="`setting-account-${acct.name}`"
-                  @click="store.toggleAccountEnabled(acct.name)"
+
+                <div
+                  v-if="acct.enabled_in_mailclient"
+                  class="border-t border-[#efefe9] bg-[#fafaf8] px-4 py-3"
                 >
-                  <span
-                    class="inline-block h-3.5 w-3.5 rounded-full bg-white shadow"
-                    :class="acct.enabled_in_mailclient ? 'translate-x-4.5' : 'translate-x-1'"
-                  />
-                </button>
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 text-[12px] font-medium text-[#2e2e2b]">
+                      <FolderSync class="h-3.5 w-3.5 text-[#5c5c57]" />
+                      <span>IMAP writeback</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                      <select
+                        v-model="getImapDraft(acct.name).mode"
+                        class="rounded-md border border-[#d6d6d0] bg-white px-2.5 py-1 text-[12px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+                        :data-testid="`imap-mode-${acct.name}`"
+                      >
+                        <option value="off">Off (Frappe only)</option>
+                        <option value="flags_and_triage">Flags &amp; Archive / Trash / Snoozed</option>
+                        <option value="full_with_splits">Full (incl. Split Inbox folders)</option>
+                      </select>
+                      <button
+                        type="button"
+                        class="inline-flex items-center gap-1 rounded-md border border-[#d6d6d0] bg-white px-2.5 py-1 text-[11.5px] text-[#444440] hover:bg-[#f0f0ec] disabled:opacity-50"
+                        :disabled="detectingImapAccount === acct.name"
+                        :data-testid="`imap-detect-${acct.name}`"
+                        @click="handleDetectImap(acct.name)"
+                      >
+                        <RefreshCw
+                          class="h-3 w-3"
+                          :class="detectingImapAccount === acct.name ? 'animate-spin' : ''"
+                        />
+                        <span>Detect folders</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="rounded-md bg-[#141413] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#2a2a28] disabled:opacity-50"
+                        :disabled="savingImapAccount === acct.name"
+                        :data-testid="`imap-save-${acct.name}`"
+                        @click="handleSaveImap(acct.name)"
+                      >
+                        Save sync
+                      </button>
+                    </div>
+                  </div>
+
+                  <datalist :id="`imap-folders-${acct.name}`">
+                    <option
+                      v-for="folder in getImapDraft(acct.name).last_synced_folders"
+                      :key="folder"
+                      :value="folder"
+                    />
+                  </datalist>
+
+                  <div
+                    v-if="getImapDraft(acct.name).mode !== 'off'"
+                    class="mt-3 space-y-2.5"
+                  >
+                    <div class="grid grid-cols-3 gap-2.5">
+                      <div>
+                        <label class="block text-[11px] font-medium text-[#5c5c57]">Archive folder</label>
+                        <input
+                          v-model="getImapDraft(acct.name).archive_folder"
+                          type="text"
+                          :list="`imap-folders-${acct.name}`"
+                          placeholder="Archive"
+                          class="mt-1 w-full rounded border border-[#d6d6d0] bg-white px-2.5 py-1 text-[12px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+                          :data-testid="`imap-archive-${acct.name}`"
+                        />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-medium text-[#5c5c57]">Trash folder</label>
+                        <input
+                          v-model="getImapDraft(acct.name).trash_folder"
+                          type="text"
+                          :list="`imap-folders-${acct.name}`"
+                          placeholder="Trash"
+                          class="mt-1 w-full rounded border border-[#d6d6d0] bg-white px-2.5 py-1 text-[12px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+                          :data-testid="`imap-trash-${acct.name}`"
+                        />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-medium text-[#5c5c57]">Snoozed folder</label>
+                        <input
+                          v-model="getImapDraft(acct.name).snoozed_folder"
+                          type="text"
+                          :list="`imap-folders-${acct.name}`"
+                          placeholder="Snoozed"
+                          class="mt-1 w-full rounded border border-[#d6d6d0] bg-white px-2.5 py-1 text-[12px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+                          :data-testid="`imap-snoozed-${acct.name}`"
+                        />
+                      </div>
+                    </div>
+
+                    <div
+                      v-if="getImapDraft(acct.name).mode === 'full_with_splits'"
+                      class="grid grid-cols-3 gap-2.5 border-t border-[#efefe9] pt-2.5"
+                    >
+                      <div>
+                        <label class="block text-[11px] font-medium text-[#5c5c57]">
+                          Updates split folder (optional)
+                        </label>
+                        <input
+                          v-model="getImapDraft(acct.name).updates_folder"
+                          type="text"
+                          :list="`imap-folders-${acct.name}`"
+                          placeholder="e.g. Updates"
+                          class="mt-1 w-full rounded border border-[#d6d6d0] bg-white px-2.5 py-1 text-[12px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-medium text-[#5c5c57]">
+                          Forums split folder (optional)
+                        </label>
+                        <input
+                          v-model="getImapDraft(acct.name).forums_folder"
+                          type="text"
+                          :list="`imap-folders-${acct.name}`"
+                          placeholder="e.g. Forums"
+                          class="mt-1 w-full rounded border border-[#d6d6d0] bg-white px-2.5 py-1 text-[12px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-medium text-[#5c5c57]">
+                          Promotions split folder (optional)
+                        </label>
+                        <input
+                          v-model="getImapDraft(acct.name).promotions_folder"
+                          type="text"
+                          :list="`imap-folders-${acct.name}`"
+                          placeholder="e.g. Promotions"
+                          class="mt-1 w-full rounded border border-[#d6d6d0] bg-white px-2.5 py-1 text-[12px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </section>
@@ -556,6 +821,24 @@ function setTab(tab: SettingsTab): void {
                       class="mt-1 w-full rounded-md border border-[#d6d6d0] bg-white px-3 py-1.5 text-[12.5px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
                       data-testid="custom-split-keywords"
                     />
+                  </div>
+
+                  <div class="col-span-2">
+                    <label class="block text-[11.5px] font-medium text-[#444440]" for="cs-imap-folder">
+                      IMAP folder (optional — syncs with Stalwart / Apple Mail / iPhone)
+                    </label>
+                    <input
+                      id="cs-imap-folder"
+                      v-model="formImapFolder"
+                      type="text"
+                      list="all-known-imap-folders"
+                      placeholder="Leave empty for view-only filter, or enter folder name e.g. Rechnungen"
+                      class="mt-1 w-full rounded-md border border-[#d6d6d0] bg-white px-3 py-1.5 text-[12.5px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+                      data-testid="custom-split-imap-folder"
+                    />
+                    <datalist id="all-known-imap-folders">
+                      <option v-for="folder in allKnownImapFolders" :key="folder" :value="folder" />
+                    </datalist>
                   </div>
                 </div>
 

@@ -14,6 +14,7 @@ import type {
   DraftItem,
   EmailAccountSummary,
   FrappeAppEntry,
+  ImapSyncConfig,
   ProposalItem,
   ReaderLayoutMode,
   SettingsTab,
@@ -143,6 +144,7 @@ function sanitizeCustomSplits(raw: unknown): CustomSplitInbox[] {
       keywords: sanitizeStringList(obj.keywords),
       accounts: sanitizeStringList(obj.accounts),
       unreadOnly: typeof obj.unreadOnly === "boolean" ? obj.unreadOnly : false,
+      imapFolder: typeof obj.imapFolder === "string" ? obj.imapFolder.trim().slice(0, 120) : "",
     });
   }
   return out;
@@ -203,6 +205,14 @@ export function matchesCustomSplit(row: ConversationRow, split: CustomSplitInbox
   if (split.unreadOnly && row.seen) return false;
   if (split.accounts.length > 0 && !split.accounts.includes(row.email_account)) return false;
 
+  if (
+    split.imapFolder &&
+    row.imap_folder &&
+    row.imap_folder.trim().toLowerCase() === split.imapFolder.trim().toLowerCase()
+  ) {
+    return true;
+  }
+
   if (split.senders.length > 0) {
     const participantHay = `${row.participants.join(" ")} ${row.email_account}`.toLowerCase();
     const senderHit = split.senders.some((pattern) =>
@@ -215,6 +225,16 @@ export function matchesCustomSplit(row: ConversationRow, split: CustomSplitInbox
     const textHay = `${row.subject} ${row.snippet}`.toLowerCase();
     const keywordHit = split.keywords.some((kw) => textHay.includes(kw.toLowerCase()));
     if (!keywordHit) return false;
+  }
+
+  if (
+    split.senders.length === 0 &&
+    split.keywords.length === 0 &&
+    split.accounts.length === 0 &&
+    !split.unreadOnly &&
+    split.imapFolder
+  ) {
+    return false;
   }
 
   return true;
@@ -233,6 +253,7 @@ export const useMailStore = defineStore("mail", () => {
   const brandLogo = ref<string>(boot.brand_logo);
   const installedApps = ref<readonly FrappeAppEntry[]>(boot.apps);
   const accounts = ref<EmailAccountSummary[]>([]);
+  const imapSyncConfigs = ref<Record<string, ImapSyncConfig>>({});
   const selectedAccount = ref<string | null>(null);
   const activeFolder = ref<ViewFolder>("inbox");
   const activeSplit = ref<ActiveSplitSelection>("all");
@@ -334,6 +355,7 @@ export const useMailStore = defineStore("mail", () => {
       keywords: sanitizeStringList(input.keywords),
       accounts: sanitizeStringList(input.accounts),
       unreadOnly: input.unreadOnly,
+      imapFolder: input.imapFolder.trim().slice(0, 120),
     };
     updateSettings({
       enableSplitInbox: true,
@@ -354,6 +376,8 @@ export const useMailStore = defineStore("mail", () => {
               patch.keywords !== undefined ? sanitizeStringList(patch.keywords) : split.keywords,
             accounts:
               patch.accounts !== undefined ? sanitizeStringList(patch.accounts) : split.accounts,
+            imapFolder:
+              patch.imapFolder !== undefined ? patch.imapFolder.trim().slice(0, 120) : split.imapFolder,
           }
         : split,
     );
@@ -585,7 +609,7 @@ export const useMailStore = defineStore("mail", () => {
     loading.value = true;
     await hydrateFromCache();
     try {
-      const [acctList, convRes, propList, todoList] = await Promise.all([
+      const [acctList, convRes, propList, todoList, imapConfigs] = await Promise.all([
         callMailApi<EmailAccountSummary[]>("list_accounts", {}, "GET"),
         callMailApi<{ conversations: ConversationRow[]; total: number; latest_seq: number }>(
           "list_conversations",
@@ -594,8 +618,12 @@ export const useMailStore = defineStore("mail", () => {
         ),
         callMailApi<ProposalItem[]>("list_proposals", { status: "proposed" }, "GET"),
         callMailApi<TodoItem[]>("list_todos", { scope: "team", include_closed: true }, "GET"),
+        callMailApi<Record<string, ImapSyncConfig>>("list_imap_sync_configs", {}, "GET").catch(
+          () => ({}) as Record<string, ImapSyncConfig>,
+        ),
       ]);
       accounts.value = acctList;
+      imapSyncConfigs.value = imapConfigs;
       conversations.value = convRes.conversations;
       latestSeq.value = convRes.latest_seq;
       proposals.value = propList;
@@ -694,6 +722,78 @@ export const useMailStore = defineStore("mail", () => {
 
   async function toggleAccountEnabled(accountName: string): Promise<void> {
     await setAccountEnabled(accountName, !isAccountEnabled(accountName));
+  }
+
+  async function saveImapSyncConfig(
+    emailAccount: string,
+    config: ImapSyncConfig,
+  ): Promise<ImapSyncConfig | null> {
+    try {
+      const saved = await callMailApi<ImapSyncConfig>(
+        "save_imap_sync_config",
+        { email_account: emailAccount, config },
+        "POST",
+        "human_ui",
+      );
+      imapSyncConfigs.value = { ...imapSyncConfigs.value, [emailAccount]: saved };
+      showToast({ message: `Saved IMAP sync settings for ${emailAccount}.`, tone: "success" });
+      return saved;
+    } catch (err) {
+      const msg = err instanceof MailApiError ? err.message : "Failed to save IMAP sync config.";
+      showToast({ message: msg, tone: "error" });
+      return null;
+    }
+  }
+
+  async function discoverImapFolders(emailAccount: string): Promise<{
+    folders: string[];
+    delimiter: string;
+    supports_move: boolean;
+    supports_special_use: boolean;
+    suggested: {
+      inbox_folder: string;
+      archive_folder: string;
+      trash_folder: string;
+      snoozed_folder: string;
+    };
+  } | null> {
+    try {
+      const res = await callMailApi<{
+        folders: string[];
+        delimiter: string;
+        supports_move: boolean;
+        supports_special_use: boolean;
+        suggested: {
+          inbox_folder: string;
+          archive_folder: string;
+          trash_folder: string;
+          snoozed_folder: string;
+        };
+      }>("discover_imap_folders", { email_account: emailAccount }, "POST", "human_ui");
+      const existing = imapSyncConfigs.value[emailAccount];
+      imapSyncConfigs.value = {
+        ...imapSyncConfigs.value,
+        [emailAccount]: {
+          mode: existing?.mode ?? "off",
+          inbox_folder: res.suggested.inbox_folder,
+          archive_folder: res.suggested.archive_folder,
+          trash_folder: res.suggested.trash_folder,
+          snoozed_folder: res.suggested.snoozed_folder,
+          split_folders: existing?.split_folders ?? { updates: "", forums: "", promotions: "" },
+          delimiter: res.delimiter,
+          last_synced_folders: res.folders,
+        },
+      };
+      showToast({
+        message: `Detected ${res.folders.length} IMAP folders on ${emailAccount}${res.supports_move ? " (RFC 6851 MOVE)" : ""}.`,
+        tone: "success",
+      });
+      return res;
+    } catch (err) {
+      const msg = err instanceof MailApiError ? err.message : "IMAP folder discovery failed.";
+      showToast({ message: msg, tone: "amber" });
+      return null;
+    }
   }
 
   async function enableAllAccounts(): Promise<void> {
@@ -1382,6 +1482,9 @@ export const useMailStore = defineStore("mail", () => {
     installedApps,
     logout: logoutFrappe,
     accounts,
+    imapSyncConfigs,
+    saveImapSyncConfig,
+    discoverImapFolders,
     enabledAccounts,
     disabledAccounts,
     isAccountEnabled,

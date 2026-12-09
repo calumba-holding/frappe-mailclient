@@ -9,6 +9,7 @@ import frappe
 
 from mailclient.mail._core.accounts import is_agent_user
 from mailclient.mail._core.errors import AccountAccessDeniedError, PolicyDeniedError, ValidationError
+from mailclient.mail._core.imap_sync import sync_custom_splits_to_account_configs
 from mailclient.mail._core.triage_policy import ActorVia
 
 USER_SETTINGS_DEFAULT_KEY = "mailclient_user_settings"
@@ -73,4 +74,10 @@ def save_user_settings(
         raise ValidationError("User settings payload exceeds 32 KB limit.")
 
     frappe.defaults.set_user_default(USER_SETTINGS_DEFAULT_KEY, encoded, user=resolved)
+    raw_splits = sanitized.get("customSplits")
+    if isinstance(raw_splits, list):
+        sync_custom_splits_to_account_configs(
+            custom_splits=[item for item in raw_splits if isinstance(item, dict)],
+            user=resolved,
+        )
     return sanitized

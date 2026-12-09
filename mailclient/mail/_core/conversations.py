@@ -12,6 +12,12 @@ import frappe
 from mailclient.mail._core.accounts import assert_account_access, get_active_account_names
 from mailclient.mail._core.errors import NotFoundError
 from mailclient.mail._core.events import next_op_id, record_event
+from mailclient.mail._core.imap_sync import (
+    enqueue_imap_inbound_split_move,
+    get_imap_sync_config,
+    match_inbound_split_folder,
+    resolve_inbound_folder_mapping,
+)
 from mailclient.mail._core.sanitize import (
     build_untrusted_content_envelope,
     extract_thread_id,
@@ -156,6 +162,9 @@ def sync_communication_to_thread(
     sent_or_received = str(getattr(comm, "sent_or_received", "Received") or "Received")
 
     op_id = next_op_id()
+    comm_imap_folder = str(getattr(comm, "imap_folder", None) or "").strip()
+    imap_cfg = get_imap_sync_config(email_account, check_access=False)
+
     if frappe.db.exists("Mail Thread State", thread_id):
         doc = frappe.get_doc("Mail Thread State", thread_id)
         if str(doc.email_account or "") != email_account:
@@ -219,6 +228,11 @@ def sync_communication_to_thread(
             doc.thread_rev = int(doc.thread_rev or 1) + 1
         doc.save(ignore_permissions=True)
     else:
+        mapped_folder, mapped_split = resolve_inbound_folder_mapping(
+            imap_cfg, imap_folder=comm_imap_folder
+        )
+        initial_folder: FolderState = mapped_folder or "inbox"
+        initial_split: SplitCategory = mapped_split or _classify_split(subject, sender)
         doc = frappe.get_doc(
             {
                 "doctype": "Mail Thread State",
@@ -230,14 +244,37 @@ def sync_communication_to_thread(
                 "participants_json": json.dumps([sender] if sender else []),
                 "last_message_at": comm_date,
                 "message_count": 1,
-                "folder_state": "inbox",
-                "split_category": _classify_split(subject, sender),
+                "folder_state": initial_folder,
+                "split_category": initial_split,
                 "thread_rev": 1,
                 "inbound_rev": 1,
                 "last_triage_op_id": op_id,
             }
         )
         doc.insert(ignore_permissions=True)
+
+    inbox_name = str(imap_cfg.get("inbox_folder") or "INBOX").lower()
+    if (
+        is_new
+        and sent_or_received == "Received"
+        and emit_event
+        and int(getattr(comm, "uid", 0) or 0) > 0
+        and (not comm_imap_folder or comm_imap_folder.lower() == inbox_name)
+    ):
+        target_split_folder = match_inbound_split_folder(
+            imap_cfg,
+            subject=subject,
+            sender=sender,
+            snippet=snippet,
+            split_category=parse_split_category(str(doc.split_category or "primary")),
+            seen=bool(getattr(comm, "seen", 0)),
+        )
+        if target_split_folder:
+            enqueue_imap_inbound_split_move(
+                email_account=email_account,
+                comm_name=str(comm.name),
+                target_folder=target_split_folder,
+            )
 
     record_db_write(
         golden_path="GP-02",
@@ -324,6 +361,8 @@ def get_thread_communications(thread_id: str, email_account: str) -> list[dict[s
             "reference_name",
             "has_attachment",
             "seen",
+            "uid",
+            "imap_folder",
         ],
         order_by="communication_date asc, creation asc",
         ignore_permissions=True,
@@ -505,6 +544,20 @@ def list_conversations(
     )
 
     thread_ids = [str(row["thread_id"]) for row in rows]
+    root_comm_names = [str(row["root_communication"]) for row in rows if row.get("root_communication")]
+    root_folder_rows = (
+        frappe.get_all(
+            "Communication",
+            filters={"name": ["in", root_comm_names]},
+            fields=["name", "imap_folder"],
+            ignore_permissions=True,
+        )
+        if root_comm_names
+        else []
+    )
+    root_folder_map = {
+        str(r["name"]): str(r.get("imap_folder") or "") for r in root_folder_rows
+    }
     flags_map = get_user_flags(thread_ids, resolved_user)
 
     proposal_counts_raw = (
@@ -558,6 +611,7 @@ def list_conversations(
                 "thread_id": tid,
                 "email_account": str(row["email_account"]),
                 "root_communication": str(row["root_communication"]),
+                "imap_folder": root_folder_map.get(str(row["root_communication"]), ""),
                 "subject": subject,
                 "snippet": snippet,
                 "participants": participants,

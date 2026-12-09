@@ -79,6 +79,33 @@ def save_user_settings(settings: Any = None) -> dict[str, Any]:
 
 
 @frappe.whitelist()
+def list_imap_sync_configs() -> dict[str, Any]:
+    return _run_facade(lambda: mail.list_imap_sync_configs())
+
+
+@frappe.whitelist()
+def save_imap_sync_config(email_account: str, config: Any = None) -> dict[str, Any]:
+    parsed = _parse_json_arg(config, {})
+    return _run_facade(
+        lambda: mail.save_imap_sync_config(
+            email_account=email_account,
+            config=parsed if isinstance(parsed, dict) else {},
+            via=_via_header(),
+        )
+    )
+
+
+@frappe.whitelist()
+def discover_imap_folders(email_account: str) -> dict[str, Any]:
+    return _run_facade(
+        lambda: mail.discover_imap_folders(
+            email_account=email_account,
+            via=_via_header(),
+        )
+    )
+
+
+@frappe.whitelist()
 def list_conversations(
     email_account: str | None = None,
     folder: str = "inbox",

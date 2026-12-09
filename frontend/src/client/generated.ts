@@ -1,6 +1,6 @@
 /* Auto-generated from mailclient/mail/http/shapes.py. Do not edit manually. */
 
-export type MailOperationName = "list_accounts" | "set_account_enabled" | "save_user_settings" | "list_conversations" | "get_conversation" | "get_deltas" | "triage" | "undo_triage" | "toggle_flag" | "acquire_claim" | "release_claim" | "upsert_draft" | "patch_draft_block" | "seal_and_send" | "cancel_send" | "release_send" | "list_proposals" | "create_proposal" | "decide_proposal" | "link_doctype" | "unlink_doctype" | "search_doctypes" | "list_doctype_verbs" | "execute_doctype_verb" | "create_todo" | "list_todos" | "update_todo" | "claim_handoff" | "hand_back_handoff" | "add_comment";
+export type MailOperationName = "list_accounts" | "set_account_enabled" | "save_user_settings" | "list_imap_sync_configs" | "save_imap_sync_config" | "discover_imap_folders" | "list_conversations" | "get_conversation" | "get_deltas" | "triage" | "undo_triage" | "toggle_flag" | "acquire_claim" | "release_claim" | "upsert_draft" | "patch_draft_block" | "seal_and_send" | "cancel_send" | "release_send" | "list_proposals" | "create_proposal" | "decide_proposal" | "link_doctype" | "unlink_doctype" | "search_doctypes" | "list_doctype_verbs" | "execute_doctype_verb" | "create_todo" | "list_todos" | "update_todo" | "claim_handoff" | "hand_back_handoff" | "add_comment";
 
 export const MAIL_API_BASE = "/api/method/mailclient.mail.http.routes" as const;
 export const MAIL_MCP_PATH = "/api/method/mailclient.mail.mcp.server.handle_rpc" as const;
@@ -16,6 +16,9 @@ export const MAIL_OPERATIONS: readonly ContractOperationSpec[] = [
   { name: "list_accounts", method: "GET", tier: "read_only", description: "List Frappe Email Accounts enabled for the authenticated user." },
   { name: "set_account_enabled", method: "POST", tier: "reversible_local", description: "Enable or disable a permitted Email Account for Frappe Mail without modifying the global Frappe Email Account." },
   { name: "save_user_settings", method: "POST", tier: "reversible_local", description: "Persist per-user Frappe Mail UI settings, feature flags, and custom split inboxes." },
+  { name: "list_imap_sync_configs", method: "GET", tier: "read_only", description: "Read per-Email-Account IMAP folder and flag writeback settings for the caller's permitted accounts." },
+  { name: "save_imap_sync_config", method: "POST", tier: "reversible_local", description: "Save IMAP folder and flag writeback settings for a permitted Email Account." },
+  { name: "discover_imap_folders", method: "POST", tier: "read_only", description: "Probe the Email Account's IMAP server via LIST and SPECIAL-USE to detect available folders and Archive/Trash defaults." },
   { name: "list_conversations", method: "GET", tier: "read_only", description: "List conversations across allowed Email Accounts with split and folder filtering." },
   { name: "get_conversation", method: "GET", tier: "read_only", description: "Fetch full conversation messages inside an untrusted_content envelope, drafts, proposals, comments, ToDos, and Context Lens entities." },
   { name: "get_deltas", method: "GET", tier: "read_only", description: "Fetch monotonic Mail Event Log deltas since a sequence ID for local-first sync." },

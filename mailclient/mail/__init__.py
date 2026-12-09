@@ -45,6 +45,11 @@ if TYPE_CHECKING:
         sync_communication_to_thread,
     )
     from mailclient.mail._core.events import ensure_event_sequence, get_deltas_since, record_event
+    from mailclient.mail._core.imap_sync import (
+        discover_imap_folders,
+        list_imap_sync_configs,
+        save_imap_sync_config,
+    )
     from mailclient.mail._core.links import (
         execute_doctype_verb,
         link_doctype_to_thread,
@@ -101,6 +106,9 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "ensure_event_sequence": ("mailclient.mail._core.events", "ensure_event_sequence"),
     "record_event": ("mailclient.mail._core.events", "record_event"),
     "get_deltas_since": ("mailclient.mail._core.events", "get_deltas_since"),
+    "list_imap_sync_configs": ("mailclient.mail._core.imap_sync", "list_imap_sync_configs"),
+    "save_imap_sync_config": ("mailclient.mail._core.imap_sync", "save_imap_sync_config"),
+    "discover_imap_folders": ("mailclient.mail._core.imap_sync", "discover_imap_folders"),
     "link_doctype_to_thread": ("mailclient.mail._core.links", "link_doctype_to_thread"),
     "unlink_doctype_from_thread": ("mailclient.mail._core.links", "unlink_doctype_from_thread"),
     "search_linkable_records": ("mailclient.mail._core.links", "search_linkable_records"),
@@ -161,6 +169,7 @@ __all__ = [
     "create_proposal",
     "create_thread_todo",
     "decide_proposal",
+    "discover_imap_folders",
     "ensure_event_sequence",
     "execute_doctype_verb",
     "get_active_account_names",
@@ -173,6 +182,7 @@ __all__ = [
     "link_doctype_to_thread",
     "list_conversations",
     "list_doctype_verbs",
+    "list_imap_sync_configs",
     "list_proposals",
     "list_todos",
     "list_user_accounts",
@@ -182,6 +192,7 @@ __all__ = [
     "record_event",
     "release_claim",
     "release_sealed_draft",
+    "save_imap_sync_config",
     "save_user_settings",
     "seal_and_queue_draft",
     "search_linkable_records",

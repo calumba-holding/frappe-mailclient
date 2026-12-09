@@ -161,7 +161,15 @@ def _purge_demo_mail_state() -> None:
     frappe.db.delete("Communication", {"communication_medium": "Email"})
     frappe.db.delete("Comment", {"reference_doctype": "Mail Thread State"})
     frappe.db.delete("ToDo", {"reference_type": ["in", ["Communication", "Mail Thread State"]]})
-    frappe.db.delete("DefaultValue", {"defkey": ["in", ["mailclient_disabled_accounts", "mailclient_user_settings"]]})
+    frappe.db.delete(
+        "DefaultValue",
+        {
+            "defkey": [
+                "in",
+                ["mailclient_disabled_accounts", "mailclient_user_settings", "mailclient_imap_sync_config"],
+            ]
+        },
+    )
     frappe.db.commit()
 
 

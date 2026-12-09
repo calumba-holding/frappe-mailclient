@@ -48,6 +48,42 @@ CONTRACT_SCHEMA: dict[str, Any] = {
             },
         },
         {
+            "name": "list_imap_sync_configs",
+            "method": "GET",
+            "tier": "read_only",
+            "description": "Read per-Email-Account IMAP folder and flag writeback settings for the caller's permitted accounts.",
+            "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+        {
+            "name": "save_imap_sync_config",
+            "method": "POST",
+            "tier": "reversible_local",
+            "description": "Save IMAP folder and flag writeback settings for a permitted Email Account.",
+            "input_schema": {
+                "type": "object",
+                "required": ["email_account", "config"],
+                "properties": {
+                    "email_account": {"type": "string"},
+                    "config": {"type": "object"},
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "discover_imap_folders",
+            "method": "POST",
+            "tier": "read_only",
+            "description": "Probe the Email Account's IMAP server via LIST and SPECIAL-USE to detect available folders and Archive/Trash defaults.",
+            "input_schema": {
+                "type": "object",
+                "required": ["email_account"],
+                "properties": {
+                    "email_account": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "list_conversations",
             "method": "GET",
             "tier": "read_only",

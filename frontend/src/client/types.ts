@@ -19,6 +19,7 @@ export interface ConversationRow {
   readonly thread_id: string;
   readonly email_account: string;
   readonly root_communication: string;
+  readonly imap_folder?: string;
   readonly subject: string;
   readonly snippet: string;
   readonly participants: readonly string[];
@@ -161,6 +162,23 @@ export interface ConversationDetail {
 export type ReaderLayoutMode = "bottom" | "modal" | "right";
 export type SettingsTab = "general" | "accounts" | "splits";
 
+export type ImapSyncMode = "off" | "flags_and_triage" | "full_with_splits";
+
+export interface ImapSyncConfig {
+  readonly mode: ImapSyncMode;
+  readonly inbox_folder: string;
+  readonly archive_folder: string;
+  readonly trash_folder: string;
+  readonly snoozed_folder: string;
+  readonly split_folders: {
+    readonly updates: string;
+    readonly forums: string;
+    readonly promotions: string;
+  };
+  readonly delimiter: string;
+  readonly last_synced_folders: readonly string[];
+}
+
 export interface CustomSplitInbox {
   readonly id: string;
   readonly name: string;
@@ -169,6 +187,7 @@ export interface CustomSplitInbox {
   readonly keywords: readonly string[];
   readonly accounts: readonly string[];
   readonly unreadOnly: boolean;
+  readonly imapFolder: string;
 }
 
 export type ActiveSplitSelection = SplitCategory | "all" | `custom:${string}`;

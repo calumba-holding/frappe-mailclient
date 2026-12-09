@@ -12,6 +12,7 @@ from mailclient.mail._core.accounts import assert_account_access, check_op_polic
 from mailclient.mail._core.conversations import get_user_flags, upsert_user_flag
 from mailclient.mail._core.errors import CollisionBlockedError, NotFoundError, ValidationError
 from mailclient.mail._core.events import next_op_id, record_event
+from mailclient.mail._core.imap_sync import enqueue_imap_flag_sync, enqueue_imap_triage_sync
 from mailclient.mail._core.triage_policy import (
     ActorVia,
     FlagActionKind,
@@ -193,6 +194,14 @@ def apply_triage(
         },
     )
 
+    if action in ("archive", "move_to_inbox", "snooze", "trash", "set_split"):
+        enqueue_imap_triage_sync(
+            email_account=email_account,
+            thread_id=thread_id,
+            folder_state=next_model.folder_state,
+            split_category=next_model.split_category,
+        )
+
     return {
         "status": "applied",
         "duplicate": False,
@@ -245,6 +254,11 @@ def apply_user_flag(
         via=via,
         op_id=op_id,
         payload={"user": resolved_user, "action": action, **saved},
+    )
+    enqueue_imap_flag_sync(
+        email_account=email_account,
+        thread_id=thread_id,
+        action=action,
     )
     return {"status": "applied", "seq_id": event["seq_id"], "thread_id": thread_id, **saved}
 
@@ -349,6 +363,12 @@ def undo_triage(
         },
     )
 
+    enqueue_imap_triage_sync(
+        email_account=email_account,
+        thread_id=thread_id,
+        folder_state=restored.folder_state,
+        split_category=restored.split_category,
+    )
     return {
         "status": "undone",
         "seq_id": event["seq_id"],
@@ -524,6 +544,17 @@ def process_due_timers(*, now_iso: str | None = None) -> dict[str, int]:
                 "folder_state": next_model.folder_state,
                 "thread_rev": next_model.thread_rev,
             },
+        )
+        enqueue_imap_triage_sync(
+            email_account=str(doc.email_account),
+            thread_id=tid,
+            folder_state=next_model.folder_state,
+            split_category=next_model.split_category,
+        )
+        enqueue_imap_flag_sync(
+            email_account=str(doc.email_account),
+            thread_id=tid,
+            action="mark_unread",
         )
         woken += 1
     return {"processed": len(all_ids), "woken": woken}

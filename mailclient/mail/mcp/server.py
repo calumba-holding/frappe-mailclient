@@ -43,6 +43,20 @@ def _dispatch_tool(tool_name: str, args: dict[str, Any]) -> Any:
             settings=dict(raw_settings) if isinstance(raw_settings, dict) else {},
             via="mcp",
         )
+    if op == "list_imap_sync_configs":
+        return mail.list_imap_sync_configs()
+    if op == "save_imap_sync_config":
+        raw_cfg = args.get("config")
+        return mail.save_imap_sync_config(
+            email_account=str(args["email_account"]),
+            config=dict(raw_cfg) if isinstance(raw_cfg, dict) else {},
+            via="mcp",
+        )
+    if op == "discover_imap_folders":
+        return mail.discover_imap_folders(
+            email_account=str(args["email_account"]),
+            via="mcp",
+        )
     if op == "list_conversations":
         return mail.list_conversations(
             email_account=args.get("email_account"),

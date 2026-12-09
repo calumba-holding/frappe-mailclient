@@ -50,15 +50,25 @@ test("GP-02: keyboard triage, natural-language snooze, undo, and <50ms warm late
   expect(settingsBox?.width ?? 0).toBeGreaterThanOrEqual(760);
   await page.screenshot({ path: "proof/ui-audit/08-settings-feature-flags.png" });
 
-  // Create a Custom Split Inbox in Settings -> Split Inboxes tab
+  // Create a Custom Split Inbox in Settings -> Split Inboxes tab (with optional IMAP folder)
   await page.getByTestId("settings-tab-splits").click();
   await expect(page.getByTestId("settings-splits-section")).toBeVisible();
   await page.getByTestId("new-custom-split-button").click();
   await page.getByTestId("custom-split-name").fill("Nordwerk VIP");
   await page.getByTestId("custom-split-senders").fill("@nordwerk.example");
+  await page.getByTestId("custom-split-imap-folder").fill("Nordwerk");
   await expect(page.getByTestId("custom-split-preview-count")).toContainText("Matches 1 in Inbox");
   await page.getByTestId("custom-split-save").click();
   await page.screenshot({ path: "proof/ui-audit/14-settings-custom-splits.png" });
+
+  // Configure IMAP writeback mode in Settings -> Email Accounts tab and verify persistence
+  await page.getByTestId("settings-tab-accounts").click();
+  await page.getByTestId("imap-mode-Support").selectOption("full_with_splits");
+  await page.getByTestId("imap-save-Support").click();
+  await expect(page.getByTestId("toast-notice")).toContainText("Saved IMAP sync settings for Support");
+  await page.screenshot({ path: "proof/ui-audit/15-settings-imap-sync.png" });
+  await page.getByTestId("imap-mode-Support").selectOption("off");
+  await page.getByTestId("imap-save-Support").click();
 
   await page.getByTestId("settings-tab-general").click();
   await page.getByTestId("setting-layout-modal").click();
