@@ -36,6 +36,8 @@ function loadBridgeInfo() {
   return parsed;
 }
 
+const REQUEST_TIMEOUT_MS = 25_000;
+
 async function sendRpc(payload) {
   const info = loadBridgeInfo();
   const res = await fetch(info.url, {
@@ -45,6 +47,7 @@ async function sendRpc(payload) {
       Authorization: `Bearer ${info.token}`,
     },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (res.status === 202) {
     return null;
@@ -56,8 +59,45 @@ async function sendRpc(payload) {
   return text ? JSON.parse(text) : null;
 }
 
+function writeJsonLine(obj) {
+  process.stdout.write(`${JSON.stringify(obj)}\n`);
+}
+
+async function handleStdioMessage(msg) {
+  try {
+    const reply = await sendRpc(msg);
+    if (reply !== null && msg.id !== undefined) {
+      writeJsonLine(reply);
+    }
+  } catch (err) {
+    // Allow MCP clients to complete initialize cleanly even before Frappe Mail.app is launched.
+    if (msg.method === "initialize" && msg.id !== undefined) {
+      writeJsonLine({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          protocolVersion: "2025-11-25",
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: "frappe-mailclient-desktop", version: "0.2.0" },
+        },
+      });
+      return;
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    if (msg.id !== undefined) {
+      writeJsonLine({
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: { code: -32000, message },
+      });
+    }
+  }
+}
+
 async function runStdioProxy() {
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const inFlight = new Set();
+
   for await (const rawLine of rl) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -65,33 +105,21 @@ async function runStdioProxy() {
     try {
       msg = JSON.parse(line);
     } catch {
-      process.stdout.write(
-        `${JSON.stringify({
-          jsonrpc: "2.0",
-          id: null,
-          error: { code: -32700, message: "Parse error" },
-        })}\n`,
-      );
+      writeJsonLine({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32700, message: "Parse error" },
+      });
       continue;
     }
 
-    try {
-      const reply = await sendRpc(msg);
-      if (reply !== null && msg.id !== undefined) {
-        process.stdout.write(`${JSON.stringify(reply)}\n`);
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (msg.id !== undefined) {
-        process.stdout.write(
-          `${JSON.stringify({
-            jsonrpc: "2.0",
-            id: msg.id,
-            error: { code: -32000, message },
-          })}\n`,
-        );
-      }
-    }
+    const task = handleStdioMessage(msg);
+    inFlight.add(task);
+    task.finally(() => inFlight.delete(task));
+  }
+
+  if (inFlight.size > 0) {
+    await Promise.allSettled(inFlight);
   }
 }
 

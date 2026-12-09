@@ -1,3 +1,4 @@
+use crate::config::ensure_private_dir;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -7,6 +8,12 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+const SCHEMA_VERSION: i32 = 2;
+const MAX_CACHED_DETAILS: i64 = 250;
+const MAX_SEEN_OP_IDS: usize = 256;
+
+/// Reversible operations permitted in the offline outbox.
+/// Security invariant (GP-03): seal_and_send and release_send are NEVER queued offline.
 const ALLOWED_OUTBOX_OPS: &[&str] = &[
     "triage",
     "undo_triage",
@@ -43,6 +50,7 @@ pub struct OfflineSnapshotOutput {
     pub imap_configs: Value,
     pub latest_seq: i64,
     pub pending_outbox_count: usize,
+    pub conflict_outbox_count: usize,
     pub updated_at: i64,
 }
 
@@ -62,9 +70,17 @@ pub struct OutboxOpRecord {
     pub method: String,
     pub params: Value,
     pub via: String,
+    pub status: String,
     pub created_at: i64,
     pub attempts: i64,
+    pub next_retry_at: i64,
     pub last_error: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SyncCursor {
+    pub latest_seq: i64,
+    pub seen_op_ids: Vec<String>,
 }
 
 fn now_epoch_secs() -> i64 {
@@ -75,23 +91,157 @@ fn now_epoch_secs() -> i64 {
 }
 
 fn make_scope_key(server_url: &str, user: &str) -> String {
-    format!("{}|{}", server_url.trim().to_ascii_lowercase(), user.trim().to_ascii_lowercase())
+    format!(
+        "{}|{}",
+        server_url.trim().to_ascii_lowercase(),
+        user.trim().to_ascii_lowercase()
+    )
+}
+
+fn strip_csrf_from_boot(boot: Option<Value>) -> Option<Value> {
+    boot.map(|mut v| {
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("csrf_token".to_string(), Value::String(String::new()));
+        }
+        v
+    })
+}
+
+fn decode_html_entity(entity: &str) -> Option<char> {
+    if let Some(hex) = entity.strip_prefix("#x").or_else(|| entity.strip_prefix("#X")) {
+        return u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+    }
+    if let Some(dec) = entity.strip_prefix('#') {
+        return dec.parse::<u32>().ok().and_then(char::from_u32);
+    }
+    match entity {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "nbsp" => Some(' '),
+        "auml" => Some('ä'),
+        "ouml" => Some('ö'),
+        "uuml" => Some('ü'),
+        "Auml" => Some('Ä'),
+        "Ouml" => Some('Ö'),
+        "Uuml" => Some('Ü'),
+        "szlig" => Some('ß'),
+        "euro" => Some('€'),
+        "ndash" => Some('–'),
+        "mdash" => Some('—'),
+        _ => None,
+    }
+}
+
+pub fn decode_html_to_plain_text(html: &str) -> String {
+    let mut stripped = String::with_capacity(html.len().min(32_768));
+    let mut in_tag = false;
+    let chars: Vec<char> = html.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '<' {
+            in_tag = true;
+            stripped.push(' ');
+            i += 1;
+            continue;
+        }
+        if ch == '>' {
+            in_tag = false;
+            i += 1;
+            continue;
+        }
+        if in_tag {
+            i += 1;
+            continue;
+        }
+        if ch == '&' {
+            let mut end = i + 1;
+            while end < chars.len() && end - i <= 12 && chars[end] != ';' && chars[end] != ' ' {
+                end += 1;
+            }
+            if end < chars.len() && chars[end] == ';' {
+                let entity: String = chars[i + 1..end].iter().collect();
+                if let Some(decoded) = decode_html_entity(&entity) {
+                    stripped.push(decoded);
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        stripped.push(ch);
+        i += 1;
+    }
+    stripped
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(32_768)
+        .collect()
+}
+
+pub fn extract_detail_plain_text(detail: &Value) -> String {
+    let mut chunks = Vec::new();
+    if let Some(messages) = detail.get("messages").and_then(Value::as_array) {
+        for msg in messages {
+            if let Some(html) = msg.get("body_html").and_then(Value::as_str) {
+                let text = decode_html_to_plain_text(html);
+                if !text.is_empty() {
+                    chunks.push(text);
+                }
+            }
+        }
+    }
+    if let Some(comments) = detail.get("comments").and_then(Value::as_array) {
+        for comment in comments {
+            if let Some(content) = comment.get("content").and_then(Value::as_str) {
+                let text = decode_html_to_plain_text(content);
+                if !text.is_empty() {
+                    chunks.push(text);
+                }
+            }
+        }
+    }
+    chunks.join("\n").chars().take(32_768).collect()
 }
 
 fn sanitize_fts_query(raw: &str) -> String {
-    let tokens: Vec<String> = raw
-        .split_whitespace()
+    raw.split_whitespace()
         .map(|tok| {
-            let clean: String = tok
-                .chars()
+            tok.chars()
                 .filter(|c| c.is_alphanumeric() || *c == '@' || *c == '.' || *c == '-' || *c == '_')
-                .collect();
-            clean
+                .collect::<String>()
         })
         .filter(|tok| !tok.is_empty())
         .map(|tok| format!("\"{tok}\"*"))
-        .collect();
-    tokens.join(" AND ")
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+fn tighten_db_permissions(db_path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for suffix in ["", "-wal", "-shm"] {
+            let candidate = if suffix.is_empty() {
+                db_path.to_path_buf()
+            } else {
+                let mut s = db_path.as_os_str().to_os_string();
+                s.push(suffix);
+                std::path::PathBuf::from(s)
+            };
+            if candidate.exists() {
+                let _ = fs::set_permissions(&candidate, fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = db_path;
+    }
 }
 
 pub struct OfflineDb {
@@ -100,17 +250,10 @@ pub struct OfflineDb {
 
 impl OfflineDb {
     pub fn open(config_dir: &Path) -> Result<Self, String> {
-        fs::create_dir_all(config_dir)
-            .map_err(|e| format!("Failed to create SQLite directory: {e}"))?;
+        ensure_private_dir(config_dir)?;
         let db_path = config_dir.join("mailbox.sqlite3");
         let conn = Connection::open(&db_path)
             .map_err(|e| format!("Failed to open offline SQLite database: {e}"))?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&db_path, fs::Permissions::from_mode(0o600));
-        }
 
         conn.execute_batch(
             "
@@ -118,71 +261,124 @@ impl OfflineDb {
             PRAGMA synchronous = NORMAL;
             PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 5000;
-
-            CREATE TABLE IF NOT EXISTS mailbox_snapshot (
-                scope_key TEXT PRIMARY KEY,
-                server_url TEXT NOT NULL,
-                user TEXT NOT NULL,
-                boot_json TEXT,
-                accounts_json TEXT NOT NULL,
-                proposals_json TEXT NOT NULL,
-                todos_json TEXT NOT NULL,
-                imap_configs_json TEXT NOT NULL,
-                latest_seq INTEGER NOT NULL DEFAULT 0,
-                updated_at INTEGER NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS conversations (
-                scope_key TEXT NOT NULL,
-                thread_id TEXT NOT NULL,
-                email_account TEXT NOT NULL,
-                folder_state TEXT NOT NULL,
-                last_message_at TEXT NOT NULL,
-                seen INTEGER NOT NULL,
-                row_json TEXT NOT NULL,
-                PRIMARY KEY (scope_key, thread_id)
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_conversations_scope_date
-                ON conversations (scope_key, last_message_at DESC);
-
-            CREATE TABLE IF NOT EXISTS conversation_details (
-                scope_key TEXT NOT NULL,
-                thread_id TEXT NOT NULL,
-                detail_json TEXT NOT NULL,
-                body_text TEXT NOT NULL DEFAULT '',
-                updated_at INTEGER NOT NULL,
-                PRIMARY KEY (scope_key, thread_id)
-            );
-
-            CREATE VIRTUAL TABLE IF NOT EXISTS conversations_fts USING fts5(
-                scope_key UNINDEXED,
-                thread_id UNINDEXED,
-                subject,
-                snippet,
-                participants,
-                body_text
-            );
-
-            CREATE TABLE IF NOT EXISTS outbox_ops (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                scope_key TEXT NOT NULL,
-                op_id TEXT NOT NULL UNIQUE,
-                op_name TEXT NOT NULL,
-                method TEXT NOT NULL,
-                params_json TEXT NOT NULL,
-                via TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                attempts INTEGER NOT NULL DEFAULT 0,
-                last_error TEXT NOT NULL DEFAULT ''
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_outbox_scope_id
-                ON outbox_ops (scope_key, id ASC);
             ",
         )
-        .map_err(|e| format!("Failed to initialize SQLite schema: {e}"))?;
+        .map_err(|e| format!("Failed to configure SQLite PRAGMAs: {e}"))?;
 
+        let current_version: i32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap_or(0);
+
+        if current_version < SCHEMA_VERSION {
+            // Cleanly create or upgrade schema to v2 (adds sync_cursor, outbox status/next_retry_at, fts_hash).
+            conn.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS mailbox_snapshot (
+                    scope_key TEXT PRIMARY KEY,
+                    server_url TEXT NOT NULL,
+                    user TEXT NOT NULL,
+                    boot_json TEXT,
+                    accounts_json TEXT NOT NULL,
+                    proposals_json TEXT NOT NULL,
+                    todos_json TEXT NOT NULL,
+                    imap_configs_json TEXT NOT NULL,
+                    latest_seq INTEGER NOT NULL DEFAULT 0,
+                    seen_op_ids_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS conversations (
+                    scope_key TEXT NOT NULL,
+                    thread_id TEXT NOT NULL,
+                    email_account TEXT NOT NULL,
+                    folder_state TEXT NOT NULL,
+                    last_message_at TEXT NOT NULL,
+                    seen INTEGER NOT NULL,
+                    starred INTEGER NOT NULL DEFAULT 0,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    fts_sig TEXT NOT NULL DEFAULT '',
+                    row_json TEXT NOT NULL,
+                    PRIMARY KEY (scope_key, thread_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_conversations_scope_date
+                    ON conversations (scope_key, last_message_at DESC);
+
+                CREATE TABLE IF NOT EXISTS conversation_details (
+                    scope_key TEXT NOT NULL,
+                    thread_id TEXT NOT NULL,
+                    detail_json TEXT NOT NULL,
+                    body_text TEXT NOT NULL DEFAULT '',
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (scope_key, thread_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_details_scope_updated
+                    ON conversation_details (scope_key, updated_at DESC);
+
+                CREATE VIRTUAL TABLE IF NOT EXISTS conversations_fts USING fts5(
+                    scope_key UNINDEXED,
+                    thread_id UNINDEXED,
+                    subject,
+                    snippet,
+                    participants,
+                    body_text
+                );
+
+                CREATE TABLE IF NOT EXISTS outbox_ops (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scope_key TEXT NOT NULL,
+                    op_id TEXT NOT NULL UNIQUE,
+                    op_name TEXT NOT NULL,
+                    method TEXT NOT NULL,
+                    params_json TEXT NOT NULL,
+                    via TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_at INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    next_retry_at INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT NOT NULL DEFAULT ''
+                );
+                ",
+            )
+            .map_err(|e| format!("Failed to initialize SQLite v2 schema: {e}"))?;
+
+            // Add v2 columns if upgrading an existing v1 database in-place.
+            let _ = conn.execute(
+                "ALTER TABLE mailbox_snapshot ADD COLUMN seen_op_ids_json TEXT NOT NULL DEFAULT '[]'",
+                [],
+            );
+            let _ = conn.execute(
+                "ALTER TABLE conversations ADD COLUMN starred INTEGER NOT NULL DEFAULT 0",
+                [],
+            );
+            let _ = conn.execute(
+                "ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+                [],
+            );
+            let _ = conn.execute(
+                "ALTER TABLE conversations ADD COLUMN fts_sig TEXT NOT NULL DEFAULT ''",
+                [],
+            );
+            let _ = conn.execute(
+                "ALTER TABLE outbox_ops ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'",
+                [],
+            );
+            let _ = conn.execute(
+                "ALTER TABLE outbox_ops ADD COLUMN next_retry_at INTEGER NOT NULL DEFAULT 0",
+                [],
+            );
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_outbox_scope_status_id
+                    ON outbox_ops (scope_key, status, id ASC)",
+                [],
+            )
+            .map_err(|e| format!("Failed to create outbox index: {e}"))?;
+            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
+                .map_err(|e| format!("Failed to bump SQLite user_version: {e}"))?;
+        }
+
+        tighten_db_permissions(&db_path);
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -195,53 +391,63 @@ impl OfflineDb {
     ) -> Result<Option<OfflineSnapshotOutput>, String> {
         let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
 
-        let meta_row: Option<(String, String, String, Option<String>, String, String, String, String, i64, i64)> =
-            if let Some(u) = user.filter(|s| !s.trim().is_empty()) {
-                let scope = make_scope_key(server_url, u);
-                conn.query_row(
-                    "SELECT scope_key, server_url, user, boot_json, accounts_json, proposals_json, todos_json, imap_configs_json, latest_seq, updated_at
-                     FROM mailbox_snapshot WHERE scope_key = ?1",
-                    params![scope],
-                    |row| {
-                        Ok((
-                            row.get(0)?,
-                            row.get(1)?,
-                            row.get(2)?,
-                            row.get(3)?,
-                            row.get(4)?,
-                            row.get(5)?,
-                            row.get(6)?,
-                            row.get(7)?,
-                            row.get(8)?,
-                            row.get(9)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(|e| format!("Failed to query snapshot: {e}"))?
-            } else {
-                conn.query_row(
-                    "SELECT scope_key, server_url, user, boot_json, accounts_json, proposals_json, todos_json, imap_configs_json, latest_seq, updated_at
-                     FROM mailbox_snapshot WHERE lower(server_url) = lower(?1) ORDER BY updated_at DESC LIMIT 1",
-                    params![server_url.trim()],
-                    |row| {
-                        Ok((
-                            row.get(0)?,
-                            row.get(1)?,
-                            row.get(2)?,
-                            row.get(3)?,
-                            row.get(4)?,
-                            row.get(5)?,
-                            row.get(6)?,
-                            row.get(7)?,
-                            row.get(8)?,
-                            row.get(9)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(|e| format!("Failed to query latest snapshot: {e}"))?
-            };
+        let meta_row: Option<(
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+            String,
+            String,
+            String,
+            i64,
+            i64,
+        )> = if let Some(u) = user.filter(|s| !s.trim().is_empty()) {
+            let scope = make_scope_key(server_url, u);
+            conn.query_row(
+                "SELECT scope_key, server_url, user, boot_json, accounts_json, proposals_json, todos_json, imap_configs_json, latest_seq, updated_at
+                 FROM mailbox_snapshot WHERE scope_key = ?1",
+                params![scope],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                        row.get(9)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("Failed to query snapshot: {e}"))?
+        } else {
+            conn.query_row(
+                "SELECT scope_key, server_url, user, boot_json, accounts_json, proposals_json, todos_json, imap_configs_json, latest_seq, updated_at
+                 FROM mailbox_snapshot WHERE lower(server_url) = lower(?1) ORDER BY updated_at DESC LIMIT 1",
+                params![server_url.trim()],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                        row.get(9)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("Failed to query latest snapshot: {e}"))?
+        };
 
         let Some((
             scope_key,
@@ -261,7 +467,7 @@ impl OfflineDb {
 
         let mut conv_stmt = conn
             .prepare(
-                "SELECT row_json FROM conversations WHERE scope_key = ?1 ORDER BY last_message_at DESC",
+                "SELECT row_json FROM conversations WHERE scope_key = ?1 ORDER BY last_message_at DESC LIMIT 500",
             )
             .map_err(|e| format!("Failed to prepare conversations query: {e}"))?;
         let conversations: Vec<Value> = conv_stmt
@@ -271,9 +477,10 @@ impl OfflineDb {
             .filter_map(|raw| serde_json::from_str::<Value>(&raw).ok())
             .collect();
 
+        // Hydrate only the 25 most recent details at startup to keep boot instant; older ones load on demand.
         let mut detail_stmt = conn
             .prepare(
-                "SELECT thread_id, detail_json FROM conversation_details WHERE scope_key = ?1 ORDER BY updated_at DESC LIMIT 100",
+                "SELECT thread_id, detail_json FROM conversation_details WHERE scope_key = ?1 ORDER BY updated_at DESC LIMIT 25",
             )
             .map_err(|e| format!("Failed to prepare details query: {e}"))?;
         let mut details = HashMap::new();
@@ -290,7 +497,14 @@ impl OfflineDb {
 
         let pending_outbox_count: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM outbox_ops WHERE scope_key = ?1",
+                "SELECT COUNT(*) FROM outbox_ops WHERE scope_key = ?1 AND status = 'pending'",
+                params![&scope_key],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        let conflict_outbox_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM outbox_ops WHERE scope_key = ?1 AND status = 'conflict'",
                 params![&scope_key],
                 |row| row.get(0),
             )
@@ -305,13 +519,17 @@ impl OfflineDb {
             details,
             proposals: serde_json::from_str(&proposals_json).unwrap_or_default(),
             todos: serde_json::from_str(&todos_json).unwrap_or_default(),
-            imap_configs: serde_json::from_str(&imap_configs_json).unwrap_or(Value::Object(Default::default())),
+            imap_configs: serde_json::from_str(&imap_configs_json)
+                .unwrap_or(Value::Object(Default::default())),
             latest_seq,
             pending_outbox_count: pending_outbox_count.max(0) as usize,
+            conflict_outbox_count: conflict_outbox_count.max(0) as usize,
             updated_at,
         }))
     }
 
+    /// Incremental snapshot save: upserts metadata + conversations without wiping older cached rows
+    /// and updates FTS5 ONLY for conversations whose searchable text changed.
     pub fn save_snapshot(
         &self,
         server_url: &str,
@@ -335,7 +553,8 @@ impl OfflineDb {
             .unwrap_or(None)
             .flatten();
 
-        let boot_str = match snapshot.boot {
+        let sanitized_boot = strip_csrf_from_boot(snapshot.boot);
+        let boot_str = match sanitized_boot {
             Some(b) => Some(serde_json::to_string(&b).unwrap_or_default()),
             None => existing_boot,
         };
@@ -349,7 +568,7 @@ impl OfflineDb {
                proposals_json = excluded.proposals_json,
                todos_json = excluded.todos_json,
                imap_configs_json = excluded.imap_configs_json,
-               latest_seq = excluded.latest_seq,
+               latest_seq = MAX(mailbox_snapshot.latest_seq, excluded.latest_seq),
                updated_at = excluded.updated_at",
             params![
                 &scope,
@@ -366,79 +585,107 @@ impl OfflineDb {
         )
         .map_err(|e| format!("Failed to upsert mailbox snapshot: {e}"))?;
 
-        // Preserve any cached full body text for FTS5 while refreshing conversation rows.
-        let mut body_by_thread: HashMap<String, String> = HashMap::new();
-        {
-            let mut stmt = tx
-                .prepare("SELECT thread_id, body_text FROM conversation_details WHERE scope_key = ?1")
-                .map_err(|e| format!("Failed to load cached bodies: {e}"))?;
-            let rows = stmt
-                .query_map(params![&scope], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        Self::upsert_conversations_in_tx(&tx, &scope, &snapshot.conversations)?;
+
+        tx.commit()
+            .map_err(|e| format!("Failed to commit SQLite snapshot: {e}"))?;
+        Ok(())
+    }
+
+    fn upsert_conversations_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        scope: &str,
+        rows: &[Value],
+    ) -> Result<(), String> {
+        let mut get_existing = tx
+            .prepare("SELECT fts_sig FROM conversations WHERE scope_key = ?1 AND thread_id = ?2")
+            .map_err(|e| format!("Failed to prepare fts_sig check: {e}"))?;
+        let mut get_body = tx
+            .prepare("SELECT body_text FROM conversation_details WHERE scope_key = ?1 AND thread_id = ?2")
+            .map_err(|e| format!("Failed to prepare body lookup: {e}"))?;
+        let mut upsert_conv = tx
+            .prepare(
+                "INSERT INTO conversations (scope_key, thread_id, email_account, folder_state, last_message_at, seen, starred, pinned, fts_sig, row_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(scope_key, thread_id) DO UPDATE SET
+                   email_account = excluded.email_account,
+                   folder_state = excluded.folder_state,
+                   last_message_at = excluded.last_message_at,
+                   seen = excluded.seen,
+                   starred = excluded.starred,
+                   pinned = excluded.pinned,
+                   fts_sig = excluded.fts_sig,
+                   row_json = excluded.row_json",
+            )
+            .map_err(|e| format!("Failed to prepare conversation upsert: {e}"))?;
+        let mut del_fts = tx
+            .prepare("DELETE FROM conversations_fts WHERE scope_key = ?1 AND thread_id = ?2")
+            .map_err(|e| format!("Failed to prepare FTS delete: {e}"))?;
+        let mut ins_fts = tx
+            .prepare(
+                "INSERT INTO conversations_fts (scope_key, thread_id, subject, snippet, participants, body_text)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )
+            .map_err(|e| format!("Failed to prepare FTS insert: {e}"))?;
+
+        for row in rows {
+            let Some(thread_id) = row.get("thread_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let email_account = row.get("email_account").and_then(Value::as_str).unwrap_or("");
+            let folder_state = row.get("folder_state").and_then(Value::as_str).unwrap_or("inbox");
+            let last_message_at = row.get("last_message_at").and_then(Value::as_str).unwrap_or("");
+            let seen = if row.get("seen").and_then(Value::as_bool).unwrap_or(false) { 1 } else { 0 };
+            let starred = if row.get("starred").and_then(Value::as_bool).unwrap_or(false) { 1 } else { 0 };
+            let pinned = if row.get("pinned").and_then(Value::as_bool).unwrap_or(false) { 1 } else { 0 };
+            let subject = row.get("subject").and_then(Value::as_str).unwrap_or("");
+            let snippet = row.get("snippet").and_then(Value::as_str).unwrap_or("");
+            let participants = row
+                .get("participants")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 })
-                .map_err(|e| format!("Failed to iterate cached bodies: {e}"))?;
-            for item in rows.flatten() {
-                body_by_thread.insert(item.0, item.1);
-            }
-        }
+                .unwrap_or_default();
+            let fts_sig = format!("{subject}\u{1f}{snippet}\u{1f}{participants}");
+            let raw_json = serde_json::to_string(row).unwrap_or_else(|_| "{}".to_string());
 
-        tx.execute("DELETE FROM conversations WHERE scope_key = ?1", params![&scope])
-            .map_err(|e| format!("Failed to clear old conversations: {e}"))?;
-        tx.execute("DELETE FROM conversations_fts WHERE scope_key = ?1", params![&scope])
-            .map_err(|e| format!("Failed to clear FTS index: {e}"))?;
+            let prev_sig: Option<String> = get_existing
+                .query_row(params![scope, thread_id], |r| r.get(0))
+                .optional()
+                .unwrap_or(None);
 
-        {
-            let mut insert_conv = tx
-                .prepare(
-                    "INSERT INTO conversations (scope_key, thread_id, email_account, folder_state, last_message_at, seen, row_json)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                )
-                .map_err(|e| format!("Failed to prepare conversation insert: {e}"))?;
-            let mut insert_fts = tx
-                .prepare(
-                    "INSERT INTO conversations_fts (scope_key, thread_id, subject, snippet, participants, body_text)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                )
-                .map_err(|e| format!("Failed to prepare FTS insert: {e}"))?;
+            upsert_conv
+                .execute(params![
+                    scope,
+                    thread_id,
+                    email_account,
+                    folder_state,
+                    last_message_at,
+                    seen,
+                    starred,
+                    pinned,
+                    &fts_sig,
+                    raw_json
+                ])
+                .map_err(|e| format!("Failed to upsert conversation: {e}"))?;
 
-            for row in &snapshot.conversations {
-                let Some(thread_id) = row.get("thread_id").and_then(Value::as_str) else {
-                    continue;
-                };
-                let email_account = row.get("email_account").and_then(Value::as_str).unwrap_or("");
-                let folder_state = row.get("folder_state").and_then(Value::as_str).unwrap_or("inbox");
-                let last_message_at = row.get("last_message_at").and_then(Value::as_str).unwrap_or("");
-                let seen = if row.get("seen").and_then(Value::as_bool).unwrap_or(false) { 1 } else { 0 };
-                let subject = row.get("subject").and_then(Value::as_str).unwrap_or("");
-                let snippet = row.get("snippet").and_then(Value::as_str).unwrap_or("");
-                let participants = row
-                    .get("participants")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    })
+            // Incremental FTS5 update: skip untouched threads completely!
+            if prev_sig.as_deref() != Some(fts_sig.as_str()) {
+                let cached_body: String = get_body
+                    .query_row(params![scope, thread_id], |r| r.get(0))
+                    .optional()
+                    .unwrap_or(None)
                     .unwrap_or_default();
-                let raw_json = serde_json::to_string(row).unwrap_or_else(|_| "{}".to_string());
-                let cached_body = body_by_thread.get(thread_id).map(String::as_str).unwrap_or("");
-
-                insert_conv
+                del_fts
+                    .execute(params![scope, thread_id])
+                    .map_err(|e| format!("Failed to clear old FTS row: {e}"))?;
+                ins_fts
                     .execute(params![
-                        &scope,
-                        thread_id,
-                        email_account,
-                        folder_state,
-                        last_message_at,
-                        seen,
-                        raw_json
-                    ])
-                    .map_err(|e| format!("Failed to insert conversation: {e}"))?;
-
-                insert_fts
-                    .execute(params![
-                        &scope,
+                        scope,
                         thread_id,
                         subject,
                         snippet,
@@ -448,9 +695,6 @@ impl OfflineDb {
                     .map_err(|e| format!("Failed to index conversation in FTS5: {e}"))?;
             }
         }
-
-        tx.commit()
-            .map_err(|e| format!("Failed to commit SQLite snapshot: {e}"))?;
         Ok(())
     }
 
@@ -460,16 +704,27 @@ impl OfflineDb {
         user: &str,
         thread_id: &str,
         detail: &Value,
-        body_text: &str,
+        raw_body_text: &str,
     ) -> Result<(), String> {
         let scope = make_scope_key(server_url, user);
         let now = now_epoch_secs();
+        let body_text = if raw_body_text.trim().is_empty() {
+            extract_detail_plain_text(detail)
+        } else {
+            decode_html_to_plain_text(raw_body_text)
+        };
         let detail_json = serde_json::to_string(detail)
             .map_err(|e| format!("Failed to serialize conversation detail: {e}"))?;
+
         let mut conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
         let tx = conn
             .transaction()
             .map_err(|e| format!("Failed to start detail transaction: {e}"))?;
+
+        // Also keep the parent conversation row fresh if present in detail.thread.
+        if let Some(thread_row) = detail.get("thread") {
+            Self::upsert_conversations_in_tx(&tx, &scope, std::slice::from_ref(thread_row))?;
+        }
 
         tx.execute(
             "INSERT INTO conversation_details (scope_key, thread_id, detail_json, body_text, updated_at)
@@ -478,11 +733,10 @@ impl OfflineDb {
                detail_json = excluded.detail_json,
                body_text = excluded.body_text,
                updated_at = excluded.updated_at",
-            params![&scope, thread_id, detail_json, body_text, now],
+            params![&scope, thread_id, detail_json, &body_text, now],
         )
         .map_err(|e| format!("Failed to upsert conversation detail: {e}"))?;
 
-        // Refresh FTS5 row so full message body is immediately searchable offline.
         let subject = detail
             .get("thread")
             .and_then(|t| t.get("subject"))
@@ -513,13 +767,141 @@ impl OfflineDb {
         tx.execute(
             "INSERT INTO conversations_fts (scope_key, thread_id, subject, snippet, participants, body_text)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![&scope, thread_id, subject, snippet, participants, body_text],
+            params![&scope, thread_id, subject, snippet, participants, &body_text],
         )
         .map_err(|e| format!("Failed to insert FTS detail row: {e}"))?;
+
+        // LRU cache budget pruning on conversation_details so disk usage stays bounded.
+        tx.execute(
+            "DELETE FROM conversation_details
+             WHERE scope_key = ?1 AND thread_id NOT IN (
+               SELECT thread_id FROM conversation_details
+               WHERE scope_key = ?1
+               ORDER BY updated_at DESC
+               LIMIT ?2
+             )",
+            params![&scope, MAX_CACHED_DETAILS],
+        )
+        .map_err(|e| format!("Failed to prune old conversation details: {e}"))?;
 
         tx.commit()
             .map_err(|e| format!("Failed to commit conversation detail: {e}"))?;
         Ok(())
+    }
+
+    pub fn get_detail(
+        &self,
+        server_url: &str,
+        user: &str,
+        thread_id: &str,
+    ) -> Result<Option<Value>, String> {
+        let scope = make_scope_key(server_url, user);
+        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT detail_json FROM conversation_details WHERE scope_key = ?1 AND thread_id = ?2",
+                params![&scope, thread_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to read cached detail: {e}"))?;
+        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub fn query_conversations(
+        &self,
+        server_url: &str,
+        user: &str,
+        folder: Option<&str>,
+        email_account: Option<&str>,
+        query: Option<&str>,
+        unread_only: bool,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        let scope = make_scope_key(server_url, user);
+        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT row_json FROM conversations WHERE scope_key = ?1 ORDER BY last_message_at DESC",
+            )
+            .map_err(|e| format!("Failed to query SQLite conversations: {e}"))?;
+
+        let folder_val = folder.unwrap_or("inbox");
+        let q_lower = query.unwrap_or("").trim().to_ascii_lowercase();
+        let fts_hits: Option<std::collections::HashSet<String>> = if q_lower.len() >= 2 {
+            let fts_q = sanitize_fts_query(&q_lower);
+            if !fts_q.is_empty() {
+                conn.prepare(
+                    "SELECT thread_id FROM conversations_fts WHERE scope_key = ?1 AND conversations_fts MATCH ?2 LIMIT 200",
+                )
+                .ok()
+                .and_then(|mut s| {
+                    s.query_map(params![&scope, fts_q], |r| r.get::<_, String>(0))
+                        .ok()
+                        .map(|iter| iter.filter_map(|r| r.ok()).collect())
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let max_rows = limit.clamp(1, 200);
+        let rows = stmt
+            .query_map(params![&scope], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("Failed to iterate conversations: {e}"))?;
+
+        let mut out = Vec::new();
+        for raw in rows.flatten() {
+            let Ok(row) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            if let Some(acct) = email_account.filter(|s| !s.is_empty()) {
+                if row.get("email_account").and_then(Value::as_str) != Some(acct) {
+                    continue;
+                }
+            }
+            if unread_only && row.get("seen").and_then(Value::as_bool).unwrap_or(false) {
+                continue;
+            }
+            match folder_val {
+                "starred" => {
+                    if !row.get("starred").and_then(Value::as_bool).unwrap_or(false) {
+                        continue;
+                    }
+                }
+                "pinned" => {
+                    if !row.get("pinned").and_then(Value::as_bool).unwrap_or(false) {
+                        continue;
+                    }
+                }
+                "inbox" | "archived" | "snoozed" | "trashed" => {
+                    if row.get("folder_state").and_then(Value::as_str) != Some(folder_val) {
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            if !q_lower.is_empty() {
+                let tid = row.get("thread_id").and_then(Value::as_str).unwrap_or("");
+                let hay = format!(
+                    "{} {}",
+                    row.get("subject").and_then(Value::as_str).unwrap_or(""),
+                    row.get("snippet").and_then(Value::as_str).unwrap_or("")
+                )
+                .to_ascii_lowercase();
+                let in_fts = fts_hits.as_ref().map(|s| s.contains(tid)).unwrap_or(false);
+                if !hay.contains(&q_lower) && !in_fts {
+                    continue;
+                }
+            }
+            out.push(row);
+            if out.len() >= max_rows {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     pub fn search_fts(
@@ -552,16 +934,87 @@ impl OfflineDb {
         Ok(ids)
     }
 
+    pub fn search_fts_rows(
+        &self,
+        server_url: &str,
+        user: &str,
+        raw_query: &str,
+        limit: usize,
+    ) -> Result<(Vec<String>, Vec<Value>), String> {
+        let ids = self.search_fts(server_url, user, raw_query, limit)?;
+        if ids.is_empty() {
+            return Ok((ids, Vec::new()));
+        }
+        let scope = make_scope_key(server_url, user);
+        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT row_json FROM conversations WHERE scope_key = ?1 AND thread_id = ?2")
+            .map_err(|e| format!("Failed to prepare FTS row lookup: {e}"))?;
+        let mut rows = Vec::with_capacity(ids.len());
+        for tid in &ids {
+            if let Ok(Some(raw)) = stmt
+                .query_row(params![&scope, tid], |r| r.get::<_, String>(0))
+                .optional()
+            {
+                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                    rows.push(val);
+                }
+            }
+        }
+        Ok((ids, rows))
+    }
+
+    pub fn get_sync_cursor(&self, server_url: &str, user: &str) -> Result<SyncCursor, String> {
+        let scope = make_scope_key(server_url, user);
+        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let row: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT latest_seq, seen_op_ids_json FROM mailbox_snapshot WHERE scope_key = ?1",
+                params![&scope],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to read sync cursor: {e}"))?;
+        match row {
+            Some((latest_seq, raw_seen)) => Ok(SyncCursor {
+                latest_seq,
+                seen_op_ids: serde_json::from_str(&raw_seen).unwrap_or_default(),
+            }),
+            None => Ok(SyncCursor::default()),
+        }
+    }
+
+    pub fn save_sync_cursor(
+        &self,
+        server_url: &str,
+        user: &str,
+        latest_seq: i64,
+        seen_op_ids: &[String],
+    ) -> Result<(), String> {
+        let scope = make_scope_key(server_url, user);
+        let start = seen_op_ids.len().saturating_sub(MAX_SEEN_OP_IDS);
+        let trimmed_json = serde_json::to_string(&seen_op_ids[start..])
+            .unwrap_or_else(|_| "[]".to_string());
+        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        conn.execute(
+            "UPDATE mailbox_snapshot
+             SET latest_seq = MAX(latest_seq, ?2), seen_op_ids_json = ?3, updated_at = ?4
+             WHERE scope_key = ?1",
+            params![&scope, latest_seq, trimmed_json, now_epoch_secs()],
+        )
+        .map_err(|e| format!("Failed to update sync cursor: {e}"))?;
+        Ok(())
+    }
+
     pub fn enqueue_op(
         &self,
         server_url: &str,
         user: &str,
         op: OutboxOpInput,
     ) -> Result<usize, String> {
-        // Security invariant (GP-03): never queue external irreversible send operations offline.
         if !ALLOWED_OUTBOX_OPS.contains(&op.op_name.as_str()) {
             return Err(format!(
-                "Operation '{}' cannot be queued offline and requires a live server connection.",
+                "Operation '{}' cannot be queued offline and requires a live server connection (GP-03).",
                 op.op_name
             ));
         }
@@ -571,15 +1024,20 @@ impl OfflineDb {
             .map_err(|e| format!("Failed to serialize outbox params: {e}"))?;
         let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
         conn.execute(
-            "INSERT OR IGNORE INTO outbox_ops (scope_key, op_id, op_name, method, params_json, via, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO outbox_ops (scope_key, op_id, op_name, method, params_json, via, status, created_at, next_retry_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, 0)
+             ON CONFLICT(op_id) DO UPDATE SET
+               params_json = excluded.params_json,
+               status = 'pending',
+               next_retry_at = 0,
+               last_error = NULL",
             params![&scope, op.op_id, op.op_name, op.method, params_json, op.via, now],
         )
         .map_err(|e| format!("Failed to enqueue offline op: {e}"))?;
 
         let count: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM outbox_ops WHERE scope_key = ?1",
+                "SELECT COUNT(*) FROM outbox_ops WHERE scope_key = ?1 AND status = 'pending'",
                 params![&scope],
                 |row| row.get(0),
             )
@@ -592,7 +1050,7 @@ impl OfflineDb {
         let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT op_id, op_name, method, params_json, via, created_at, attempts, last_error
+                "SELECT op_id, op_name, method, params_json, via, status, created_at, attempts, next_retry_at, last_error
                  FROM outbox_ops WHERE scope_key = ?1 ORDER BY id ASC",
             )
             .map_err(|e| format!("Failed to prepare outbox query: {e}"))?;
@@ -603,15 +1061,54 @@ impl OfflineDb {
                     op_id: row.get(0)?,
                     op_name: row.get(1)?,
                     method: row.get(2)?,
-                    params: serde_json::from_str(&raw_params).unwrap_or(Value::Object(Default::default())),
+                    params: serde_json::from_str(&raw_params)
+                        .unwrap_or(Value::Object(Default::default())),
                     via: row.get(4)?,
-                    created_at: row.get(5)?,
-                    attempts: row.get(6)?,
-                    last_error: row.get(7)?,
+                    status: row.get(5)?,
+                    created_at: row.get(6)?,
+                    attempts: row.get(7)?,
+                    next_retry_at: row.get(8)?,
+                    last_error: row.get(9)?,
                 })
             })
             .map_err(|e| format!("Failed to read outbox: {e}"))?;
         Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn list_due_outbox(
+        &self,
+        server_url: &str,
+        user: &str,
+        ignore_backoff: bool,
+    ) -> Result<Vec<OutboxOpRecord>, String> {
+        let now = now_epoch_secs();
+        let all = self.list_outbox(server_url, user)?;
+        Ok(all
+            .into_iter()
+            .filter(|op| op.status == "pending" && (ignore_backoff || op.next_retry_at <= now))
+            .collect())
+    }
+
+    pub fn count_outbox(&self, server_url: &str, user: &str) -> (usize, usize) {
+        let scope = make_scope_key(server_url, user);
+        let Ok(conn) = self.conn.lock() else {
+            return (0, 0);
+        };
+        let pending: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM outbox_ops WHERE scope_key = ?1 AND status = 'pending'",
+                params![&scope],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let conflicts: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM outbox_ops WHERE scope_key = ?1 AND status = 'conflict'",
+                params![&scope],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        (pending.max(0) as usize, conflicts.max(0) as usize)
     }
 
     pub fn remove_outbox_op(&self, op_id: &str) -> Result<(), String> {
@@ -621,32 +1118,83 @@ impl OfflineDb {
         Ok(())
     }
 
-    pub fn mark_outbox_error(&self, op_id: &str, error_msg: &str) -> Result<(), String> {
+    pub fn schedule_outbox_retry(&self, op_id: &str, error_msg: &str) -> Result<(), String> {
+        let now = now_epoch_secs();
         let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let attempts: i64 = conn
+            .query_row(
+                "SELECT attempts FROM outbox_ops WHERE op_id = ?1",
+                params![op_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+            + 1;
+        let backoff_secs = match attempts {
+            1 => 5,
+            2 => 15,
+            3 => 45,
+            _ => 120,
+        };
         conn.execute(
-            "UPDATE outbox_ops SET attempts = attempts + 1, last_error = ?2 WHERE op_id = ?1",
-            params![op_id, error_msg],
+            "UPDATE outbox_ops
+             SET status = 'pending', attempts = ?2, next_retry_at = ?3, last_error = ?4
+             WHERE op_id = ?1",
+            params![op_id, attempts, now + backoff_secs, error_msg],
         )
-        .map_err(|e| format!("Failed to update outbox error: {e}"))?;
+        .map_err(|e| format!("Failed to schedule outbox retry: {e}"))?;
         Ok(())
     }
 
-    pub fn clear_scope(&self, server_url: &str, user: &str) -> Result<(), String> {
+    pub fn mark_outbox_conflict(&self, op_id: &str, error_msg: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        conn.execute(
+            "UPDATE outbox_ops
+             SET status = 'conflict', attempts = attempts + 1, last_error = ?2
+             WHERE op_id = ?1",
+            params![op_id, error_msg],
+        )
+        .map_err(|e| format!("Failed to mark outbox conflict: {e}"))?;
+        Ok(())
+    }
+
+    pub fn clear_scope(
+        &self,
+        server_url: &str,
+        user: &str,
+        preserve_outbox: bool,
+    ) -> Result<(), String> {
         let scope = make_scope_key(server_url, user);
         let mut conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
         let tx = conn
             .transaction()
             .map_err(|e| format!("Failed to start clear transaction: {e}"))?;
-        tx.execute("DELETE FROM mailbox_snapshot WHERE scope_key = ?1", params![&scope])
-            .map_err(|e| format!("Failed to clear snapshot: {e}"))?;
-        tx.execute("DELETE FROM conversations WHERE scope_key = ?1", params![&scope])
-            .map_err(|e| format!("Failed to clear conversations: {e}"))?;
-        tx.execute("DELETE FROM conversation_details WHERE scope_key = ?1", params![&scope])
-            .map_err(|e| format!("Failed to clear details: {e}"))?;
-        tx.execute("DELETE FROM conversations_fts WHERE scope_key = ?1", params![&scope])
-            .map_err(|e| format!("Failed to clear FTS: {e}"))?;
-        tx.execute("DELETE FROM outbox_ops WHERE scope_key = ?1", params![&scope])
+        tx.execute(
+            "DELETE FROM mailbox_snapshot WHERE scope_key = ?1",
+            params![&scope],
+        )
+        .map_err(|e| format!("Failed to clear snapshot: {e}"))?;
+        tx.execute(
+            "DELETE FROM conversations WHERE scope_key = ?1",
+            params![&scope],
+        )
+        .map_err(|e| format!("Failed to clear conversations: {e}"))?;
+        tx.execute(
+            "DELETE FROM conversation_details WHERE scope_key = ?1",
+            params![&scope],
+        )
+        .map_err(|e| format!("Failed to clear details: {e}"))?;
+        tx.execute(
+            "DELETE FROM conversations_fts WHERE scope_key = ?1",
+            params![&scope],
+        )
+        .map_err(|e| format!("Failed to clear FTS: {e}"))?;
+        if !preserve_outbox {
+            tx.execute(
+                "DELETE FROM outbox_ops WHERE scope_key = ?1",
+                params![&scope],
+            )
             .map_err(|e| format!("Failed to clear outbox: {e}"))?;
+        }
         tx.commit()
             .map_err(|e| format!("Failed to commit clear scope: {e}"))?;
         Ok(())
@@ -659,8 +1207,9 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn stores_snapshots_runs_fts5_search_and_queues_outbox_safely() {
-        let tmp = std::env::temp_dir().join(format!("frappe-mail-sqlite-test-{}", now_epoch_secs()));
+    fn incremental_sqlite_strips_csrf_decodes_german_fts_and_preserves_conflicts() {
+        let tmp =
+            std::env::temp_dir().join(format!("frappe-mail-sqlite-v2-test-{}", now_epoch_secs()));
         let _ = fs::remove_dir_all(&tmp);
         let db = OfflineDb::open(&tmp).unwrap();
 
@@ -668,7 +1217,11 @@ mod tests {
             "http://mailclient.localhost:18000",
             "alice@acme.example",
             OfflineSnapshotInput {
-                boot: Some(json!({ "user": "alice@acme.example", "brand_name": "Mail" })),
+                boot: Some(json!({
+                    "user": "alice@acme.example",
+                    "brand_name": "Mail",
+                    "csrf_token": "secret-must-not-persist"
+                })),
                 accounts: vec![json!({ "name": "Support", "enabled_in_mailclient": true })],
                 conversations: vec![json!({
                     "thread_id": "t-1042",
@@ -688,6 +1241,17 @@ mod tests {
         )
         .unwrap();
 
+        // CSRF token must be scrubbed from persisted SQLite boot payload.
+        let loaded = db
+            .load_snapshot("http://mailclient.localhost:18000", Some("alice@acme.example"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            loaded.boot.as_ref().unwrap().get("csrf_token").unwrap(),
+            ""
+        );
+
+        // Save detail with German HTML entities and verify FTS5 finds decoded text!
         db.save_detail(
             "http://mailclient.localhost:18000",
             "alice@acme.example",
@@ -699,62 +1263,142 @@ mod tests {
                     "snippet": "Can you ship Friday?",
                     "participants": ["clara@nordwerk.example"]
                 },
-                "messages": []
+                "messages": [{ "body_html": "<p>R&uuml;cksendung &amp; Gr&ouml;&szlig;e gepr&uuml;ft</p>" }]
             }),
-            "Warehouse dock B accepts express pallets until 15:30 CET",
+            "",
         )
         .unwrap();
 
-        // FTS5 finds full message body text offline!
-        let hits = db
-            .search_fts("http://mailclient.localhost:18000", "alice@acme.example", "pallets", 20)
+        let (hits, rows) = db
+            .search_fts_rows(
+                "http://mailclient.localhost:18000",
+                "alice@acme.example",
+                "Rücksendung",
+                20,
+            )
             .unwrap();
         assert_eq!(hits, vec!["t-1042".to_string()]);
+        assert_eq!(rows.len(), 1);
 
-        // Allowed triage op queues cleanly; seal_and_send is strictly rejected!
+        // Outbox retry + conflict preservation (never silently deleted!)
         let count = db
             .enqueue_op(
                 "http://mailclient.localhost:18000",
                 "alice@acme.example",
                 OutboxOpInput {
                     op_id: "op_offline_1".to_string(),
-                    op_name: "triage".to_string(),
+                    op_name: "add_comment".to_string(),
                     method: "POST".to_string(),
-                    params: json!({ "thread_id": "t-1042", "action": "archive" }),
+                    params: json!({ "thread_id": "t-1042", "content": "Important note" }),
                     via: "human_ui".to_string(),
                 },
             )
             .unwrap();
         assert_eq!(count, 1);
 
-        let blocked = db.enqueue_op(
-            "http://mailclient.localhost:18000",
-            "alice@acme.example",
-            OutboxOpInput {
-                op_id: "op_illegal_send".to_string(),
-                op_name: "seal_and_send".to_string(),
-                method: "POST".to_string(),
-                params: json!({ "draft_id": "D-1" }),
-                via: "human_ui".to_string(),
-            },
+        db.schedule_outbox_retry("op_offline_1", "HTTP 503").unwrap();
+        assert_eq!(
+            db.count_outbox("http://mailclient.localhost:18000", "alice@acme.example"),
+            (1, 0)
         );
-        assert!(blocked.is_err());
+        db.mark_outbox_conflict("op_offline_1", "HTTP 409 Stale").unwrap();
+        assert_eq!(
+            db.count_outbox("http://mailclient.localhost:18000", "alice@acme.example"),
+            (0, 1)
+        );
 
-        // Reload snapshot verifies full offline persistence + outbox count
-        let loaded = db
-            .load_snapshot("http://mailclient.localhost:18000", None)
-            .unwrap()
-            .expect("expected cached snapshot");
-        assert_eq!(loaded.latest_seq, 42);
-        assert_eq!(loaded.conversations.len(), 1);
-        assert_eq!(loaded.details.len(), 1);
-        assert_eq!(loaded.pending_outbox_count, 1);
+        // Offline logout preserves pending/conflict outbox when preserve_outbox=true.
+        db.clear_scope("http://mailclient.localhost:18000", "alice@acme.example", true)
+            .unwrap();
+        assert_eq!(
+            db.count_outbox("http://mailclient.localhost:18000", "alice@acme.example"),
+            (0, 1)
+        );
 
-        db.clear_scope("http://mailclient.localhost:18000", "alice@acme.example").unwrap();
+        // seal_and_send is strictly forbidden offline.
         assert!(db
-            .load_snapshot("http://mailclient.localhost:18000", Some("alice@acme.example"))
-            .unwrap()
-            .is_none());
+            .enqueue_op(
+                "http://mailclient.localhost:18000",
+                "alice@acme.example",
+                OutboxOpInput {
+                    op_id: "op_send".to_string(),
+                    op_name: "seal_and_send".to_string(),
+                    method: "POST".to_string(),
+                    params: json!({ "draft_id": "D-1" }),
+                    via: "human_ui".to_string(),
+                },
+            )
+            .is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn migrates_v1_database_cleanly_to_v2() {
+        let tmp = std::env::temp_dir().join(format!(
+            "frappe-mail-offline-v1-mig-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let db_path = tmp.join("mailbox.sqlite3");
+
+        // Create a legacy v1 schema (user_version = 0, no status/next_retry_at/seen_op_ids_json/fts_sig).
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "
+                CREATE TABLE mailbox_snapshot (
+                    scope_key TEXT PRIMARY KEY,
+                    server_url TEXT NOT NULL,
+                    user TEXT NOT NULL,
+                    boot_json TEXT,
+                    accounts_json TEXT NOT NULL,
+                    proposals_json TEXT NOT NULL,
+                    todos_json TEXT NOT NULL,
+                    imap_configs_json TEXT NOT NULL,
+                    latest_seq INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE conversations (
+                    scope_key TEXT NOT NULL,
+                    thread_id TEXT NOT NULL,
+                    email_account TEXT NOT NULL,
+                    folder_state TEXT NOT NULL,
+                    last_message_at TEXT NOT NULL,
+                    seen INTEGER NOT NULL,
+                    row_json TEXT NOT NULL,
+                    PRIMARY KEY (scope_key, thread_id)
+                );
+                CREATE TABLE outbox_ops (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scope_key TEXT NOT NULL,
+                    op_id TEXT NOT NULL UNIQUE,
+                    op_name TEXT NOT NULL,
+                    method TEXT NOT NULL,
+                    params_json TEXT NOT NULL,
+                    via TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT NOT NULL DEFAULT ''
+                );
+                ",
+            )
+            .unwrap();
+            let scope = make_scope_key("http://mailclient.localhost:18000", "alice@acme.example");
+            conn.execute(
+                "INSERT INTO outbox_ops (scope_key, op_id, op_name, method, params_json, via, created_at)
+                 VALUES (?1, 'op_legacy', 'triage', 'POST', '{}', 'human_ui', 100)",
+                params![scope],
+            )
+            .unwrap();
+        }
+
+        let db = OfflineDb::open(&tmp).unwrap();
+        assert_eq!(
+            db.count_outbox("http://mailclient.localhost:18000", "alice@acme.example"),
+            (1, 0)
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 }

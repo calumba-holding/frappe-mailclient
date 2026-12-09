@@ -1,124 +1,35 @@
+#[cfg(desktop)]
 mod agent_server;
 mod config;
 mod http_client;
+#[cfg(desktop)]
 mod menu;
 mod offline_db;
+mod sync_engine;
 
-use agent_server::{start_agent_server, AgentBridgeDiscovery, AgentBridgeState, AgentRpcReply};
-use config::{load_server_config, save_server_url, ServerConfig};
+#[cfg(desktop)]
+use agent_server::{start_agent_server, AgentBridgeState, AgentRpcReply};
+use config::{load_server_config, save_agent_api_auth, save_server_url, ServerConfig};
 use http_client::{DesktopHttpRequest, DesktopHttpResponse, FrappeHttpClient};
-use offline_db::{OfflineDb, OfflineSnapshotInput, OfflineSnapshotOutput, OutboxOpInput, OutboxOpRecord};
+use offline_db::{
+    OfflineDb, OfflineSnapshotInput, OfflineSnapshotOutput, OutboxOpInput, OutboxOpRecord,
+};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use sync_engine::{start_background_sync_loop, FlushOutcome, SyncEngine, SyncStatusSnapshot};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
 pub struct AppState {
     config_dir: PathBuf,
-    http: FrappeHttpClient,
+    http: Arc<FrappeHttpClient>,
+    offline_db: Arc<OfflineDb>,
+    sync_engine: Arc<SyncEngine>,
     pending_mailto: Mutex<Option<String>>,
+    #[cfg(desktop)]
     agent_bridge: Arc<AgentBridgeState>,
-    offline_db: OfflineDb,
-}
-
-#[tauri::command]
-fn offline_load_snapshot(
-    server_url: String,
-    user: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<Option<OfflineSnapshotOutput>, String> {
-    state.offline_db.load_snapshot(&server_url, user.as_deref())
-}
-
-#[tauri::command]
-fn offline_save_snapshot(
-    server_url: String,
-    user: String,
-    snapshot: OfflineSnapshotInput,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    state.offline_db.save_snapshot(&server_url, &user, snapshot)
-}
-
-#[tauri::command]
-fn offline_save_detail(
-    server_url: String,
-    user: String,
-    thread_id: String,
-    detail: Value,
-    body_text: String,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    state
-        .offline_db
-        .save_detail(&server_url, &user, &thread_id, &detail, &body_text)
-}
-
-#[tauri::command]
-fn offline_search(
-    server_url: String,
-    user: String,
-    query: String,
-    limit: Option<usize>,
-    state: State<'_, AppState>,
-) -> Result<Vec<String>, String> {
-    state
-        .offline_db
-        .search_fts(&server_url, &user, &query, limit.unwrap_or(50))
-}
-
-#[tauri::command]
-fn offline_enqueue_op(
-    server_url: String,
-    user: String,
-    op: OutboxOpInput,
-    state: State<'_, AppState>,
-) -> Result<usize, String> {
-    state.offline_db.enqueue_op(&server_url, &user, op)
-}
-
-#[tauri::command]
-fn offline_list_outbox(
-    server_url: String,
-    user: String,
-    state: State<'_, AppState>,
-) -> Result<Vec<OutboxOpRecord>, String> {
-    state.offline_db.list_outbox(&server_url, &user)
-}
-
-#[tauri::command]
-fn offline_remove_outbox_op(op_id: String, state: State<'_, AppState>) -> Result<(), String> {
-    state.offline_db.remove_outbox_op(&op_id)
-}
-
-#[tauri::command]
-fn offline_mark_outbox_error(
-    op_id: String,
-    error_msg: String,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    state.offline_db.mark_outbox_error(&op_id, &error_msg)
-}
-
-#[tauri::command]
-fn offline_clear_scope(
-    server_url: String,
-    user: String,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    state.offline_db.clear_scope(&server_url, &user)
-}
-
-#[tauri::command]
-fn get_agent_bridge_info(state: State<'_, AppState>) -> Option<AgentBridgeDiscovery> {
-    state.agent_bridge.get_discovery()
-}
-
-#[tauri::command]
-fn agent_rpc_reply(reply: AgentRpcReply, state: State<'_, AppState>) {
-    state.agent_bridge.resolve_reply(reply);
 }
 
 #[tauri::command]
@@ -128,12 +39,36 @@ fn get_server_config(state: State<'_, AppState>) -> ServerConfig {
 
 #[tauri::command]
 fn set_server_url(url: String, state: State<'_, AppState>) -> Result<ServerConfig, String> {
-    save_server_url(&state.config_dir, &url)
+    let cfg = save_server_url(&state.config_dir, &url)?;
+    state.http.set_allowed_origin(&cfg.server_url);
+    Ok(cfg)
 }
 
 #[tauri::command]
-fn clear_session_cookies(state: State<'_, AppState>) {
-    state.http.clear_cookies();
+fn set_active_profile(
+    server_url: String,
+    user: String,
+    csrf_token: String,
+    state: State<'_, AppState>,
+) -> u64 {
+    state
+        .sync_engine
+        .set_active_profile(server_url, user, csrf_token)
+}
+
+#[tauri::command]
+fn clear_active_profile(state: State<'_, AppState>) {
+    state.sync_engine.clear_active_profile();
+}
+
+#[tauri::command]
+fn set_agent_api_auth(auth_header: Option<String>) -> Result<(), String> {
+    save_agent_api_auth(auth_header.as_deref())
+}
+
+#[tauri::command]
+fn clear_session_cookies(origin: Option<String>, state: State<'_, AppState>) {
+    state.http.clear_cookies(origin.as_deref());
 }
 
 #[tauri::command]
@@ -141,7 +76,169 @@ async fn frappe_http_request(
     request: DesktopHttpRequest,
     state: State<'_, AppState>,
 ) -> Result<DesktopHttpResponse, String> {
-    state.http.send(request).await
+    state.http.send_human_ui(request).await
+}
+
+#[tauri::command]
+fn get_sync_status(state: State<'_, AppState>) -> SyncStatusSnapshot {
+    state.sync_engine.status_snapshot()
+}
+
+#[tauri::command]
+async fn trigger_sync_outbox(
+    ignore_backoff: Option<bool>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<FlushOutcome, String> {
+    Ok(state
+        .sync_engine
+        .flush_outbox(&app, ignore_backoff.unwrap_or(true))
+        .await)
+}
+
+#[tauri::command]
+async fn trigger_full_sync(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+    state.sync_engine.sync_full_snapshot(&app).await
+}
+
+#[tauri::command]
+async fn offline_load_snapshot(
+    server_url: String,
+    user: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Option<OfflineSnapshotOutput>, String> {
+    let db = state.offline_db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.load_snapshot(&server_url, user.as_deref()))
+        .await
+        .map_err(|e| format!("SQLite task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn offline_save_snapshot(
+    server_url: String,
+    user: String,
+    snapshot: OfflineSnapshotInput,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let db = state.offline_db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.save_snapshot(&server_url, &user, snapshot))
+        .await
+        .map_err(|e| format!("SQLite task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn offline_save_detail(
+    server_url: String,
+    user: String,
+    thread_id: String,
+    detail: Value,
+    body_text: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let db = state.offline_db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.save_detail(&server_url, &user, &thread_id, &detail, &body_text)
+    })
+    .await
+    .map_err(|e| format!("SQLite task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn offline_get_detail(
+    server_url: String,
+    user: String,
+    thread_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<Value>, String> {
+    let db = state.offline_db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.get_detail(&server_url, &user, &thread_id))
+        .await
+        .map_err(|e| format!("SQLite task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn offline_search(
+    server_url: String,
+    user: String,
+    query: String,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    let db = state.offline_db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.search_fts(&server_url, &user, &query, limit.unwrap_or(50))
+    })
+    .await
+    .map_err(|e| format!("SQLite task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn offline_enqueue_op(
+    server_url: String,
+    user: String,
+    op: OutboxOpInput,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let db = state.offline_db.clone();
+    let count = tauri::async_runtime::spawn_blocking(move || db.enqueue_op(&server_url, &user, op))
+        .await
+        .map_err(|e| format!("SQLite task failed: {e}"))??;
+    state.sync_engine.emit_status(&app);
+    Ok(count)
+}
+
+#[tauri::command]
+async fn offline_list_outbox(
+    server_url: String,
+    user: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<OutboxOpRecord>, String> {
+    let db = state.offline_db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.list_outbox(&server_url, &user))
+        .await
+        .map_err(|e| format!("SQLite task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn offline_remove_outbox_op(
+    op_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let db = state.offline_db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.remove_outbox_op(&op_id))
+        .await
+        .map_err(|e| format!("SQLite task failed: {e}"))??;
+    state.sync_engine.emit_status(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn offline_clear_scope(
+    server_url: String,
+    user: String,
+    preserve_outbox: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let db = state.offline_db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.clear_scope(&server_url, &user, preserve_outbox.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| format!("SQLite task failed: {e}"))?
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn set_webview_ready(ready: bool, state: State<'_, AppState>) {
+    state.agent_bridge.mark_webview_ready(ready);
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn agent_rpc_reply(reply: AgentRpcReply, state: State<'_, AppState>) {
+    state.agent_bridge.resolve_reply(reply);
 }
 
 #[tauri::command]
@@ -161,10 +258,15 @@ fn set_unread_badge(count: u32, app: AppHandle) -> Result<(), String> {
         #[cfg(not(target_os = "macos"))]
         {
             let _ = label;
-            let badge_val = if count == 0 { None } else { Some(i64::from(count)) };
+            let badge_val = if count == 0 {
+                None
+            } else {
+                Some(i64::from(count))
+            };
             let _ = window.set_badge_count(badge_val);
         }
     }
+    #[cfg(desktop)]
     if let Some(tray) = app.tray_by_id("main-tray") {
         let tip = if count > 0 {
             format!("Frappe Mail ({count} unread)")
@@ -177,13 +279,7 @@ fn set_unread_badge(count: u32, app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn send_native_notification(
-    title: String,
-    body: String,
-    thread_id: Option<String>,
-    app: AppHandle,
-) -> Result<(), String> {
-    let _ = thread_id;
+fn send_native_notification(title: String, body: String, app: AppHandle) -> Result<(), String> {
     app.notification()
         .builder()
         .title(&title)
@@ -214,13 +310,38 @@ fn dispatch_mailto(app: &AppHandle, raw_uri: String) {
             *pending = Some(raw_uri.clone());
         }
     }
+    #[cfg(desktop)]
     menu::focus_main_window(app);
     let _ = app.emit("mailclient://mailto", raw_uri);
 }
 
+fn is_allowed_webview_navigation(url: &url::Url) -> bool {
+    let scheme = url.scheme();
+    if scheme.eq_ignore_ascii_case("tauri")
+        || scheme.eq_ignore_ascii_case("about")
+        || scheme.eq_ignore_ascii_case("blob")
+    {
+        return true;
+    }
+    #[cfg(debug_assertions)]
+    if scheme.eq_ignore_ascii_case("http") {
+        if let Some(host) = url.host_str() {
+            if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let nav_guard = tauri::plugin::Builder::<tauri::Wry>::new("mailclient-nav-guard")
+        .on_navigation(|_webview, url| is_allowed_webview_navigation(url))
+        .build();
+
+    let builder = tauri::Builder::default()
+        .plugin(nav_guard)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
@@ -228,30 +349,49 @@ pub fn run() {
                 .path()
                 .app_config_dir()
                 .map_err(|e| format!("Failed to resolve app config dir: {e}"))?;
-            let http = FrappeHttpClient::new(config_dir.clone())?;
-            let offline_db = OfflineDb::open(&config_dir)?;
+            let saved_cfg = load_server_config(&config_dir);
+            let initial_origin = (!saved_cfg.server_url.is_empty()).then_some(saved_cfg.server_url);
+
+            let http = Arc::new(FrappeHttpClient::new(config_dir.clone(), initial_origin)?);
+            let offline_db = Arc::new(OfflineDb::open(&config_dir)?);
+            let sync_engine = Arc::new(SyncEngine::new(http.clone(), offline_db.clone()));
+            start_background_sync_loop(app.handle().clone(), sync_engine.clone());
+
             let initial_mailto = std::env::args()
                 .skip(1)
                 .find(|arg| arg.to_ascii_lowercase().starts_with("mailto:"));
 
-            let agent_bridge = Arc::new(AgentBridgeState::new(&config_dir));
-            start_agent_server(app.handle().clone(), agent_bridge.clone());
+            #[cfg(desktop)]
+            let agent_bridge = {
+                let bridge = Arc::new(AgentBridgeState::new(
+                    &config_dir,
+                    http.clone(),
+                    offline_db.clone(),
+                    sync_engine.clone(),
+                ));
+                start_agent_server(app.handle().clone(), bridge.clone());
+                bridge
+            };
 
             app.manage(AppState {
                 config_dir,
                 http,
-                pending_mailto: Mutex::new(initial_mailto),
-                agent_bridge,
                 offline_db,
+                sync_engine,
+                pending_mailto: Mutex::new(initial_mailto),
+                #[cfg(desktop)]
+                agent_bridge,
             });
 
-            let app_menu = menu::build_app_menu(app.handle())?;
-            app.set_menu(app_menu)?;
-            app.on_menu_event(|handle, event| {
-                menu::handle_menu_event(handle, event.id().as_ref());
-            });
-
-            menu::setup_tray(app.handle())?;
+            #[cfg(desktop)]
+            {
+                let app_menu = menu::build_app_menu(app.handle())?;
+                app.set_menu(app_menu)?;
+                app.on_menu_event(|handle, event| {
+                    menu::handle_menu_event(handle, event.id().as_ref());
+                });
+                menu::setup_tray(app.handle())?;
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -266,28 +406,65 @@ pub fn run() {
                     let _ = (api, window);
                 }
             }
-        })
-        .invoke_handler(tauri::generate_handler![
-            get_server_config,
-            set_server_url,
-            clear_session_cookies,
-            frappe_http_request,
-            set_unread_badge,
-            send_native_notification,
-            open_external_url,
-            take_pending_mailto,
-            get_agent_bridge_info,
-            agent_rpc_reply,
-            offline_load_snapshot,
-            offline_save_snapshot,
-            offline_save_detail,
-            offline_search,
-            offline_enqueue_op,
-            offline_list_outbox,
-            offline_remove_outbox_op,
-            offline_mark_outbox_error,
-            offline_clear_scope,
-        ])
+        });
+
+    #[cfg(desktop)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        get_server_config,
+        set_server_url,
+        set_active_profile,
+        clear_active_profile,
+        set_agent_api_auth,
+        clear_session_cookies,
+        frappe_http_request,
+        get_sync_status,
+        trigger_sync_outbox,
+        trigger_full_sync,
+        offline_load_snapshot,
+        offline_save_snapshot,
+        offline_save_detail,
+        offline_get_detail,
+        offline_search,
+        offline_enqueue_op,
+        offline_list_outbox,
+        offline_remove_outbox_op,
+        offline_clear_scope,
+        set_webview_ready,
+        agent_rpc_reply,
+        set_unread_badge,
+        send_native_notification,
+        open_external_url,
+        take_pending_mailto,
+    ]);
+
+    #[cfg(not(desktop))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        get_server_config,
+        set_server_url,
+        set_active_profile,
+        clear_active_profile,
+        set_agent_api_auth,
+        clear_session_cookies,
+        frappe_http_request,
+        get_sync_status,
+        trigger_sync_outbox,
+        trigger_full_sync,
+        offline_load_snapshot,
+        offline_save_snapshot,
+        offline_save_detail,
+        offline_get_detail,
+        offline_search,
+        offline_enqueue_op,
+        offline_list_outbox,
+        offline_remove_outbox_op,
+        offline_clear_scope,
+        set_unread_badge,
+        send_native_notification,
+        open_external_url,
+        take_pending_mailto,
+    ]);
+
+    let app = builder
         .build(tauri::generate_context!())
         .expect("error while building Frappe Mail desktop application");
 
@@ -309,6 +486,7 @@ pub fn run() {
                 }
             }
         }
+        #[cfg(desktop)]
         RunEvent::Exit => {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 state.agent_bridge.cleanup_discovery_file();

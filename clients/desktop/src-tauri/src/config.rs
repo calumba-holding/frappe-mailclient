@@ -1,14 +1,70 @@
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use url::Url;
 
 const MAX_RECENT_URLS: usize = 6;
+const KEYRING_SERVICE: &str = "at.cyberheld.frappe-mailclient";
+const AGENT_AUTH_ACCOUNT: &str = "agent-api-auth-v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ServerConfig {
     pub server_url: String,
     pub recent_urls: Vec<String>,
+}
+
+pub fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("Failed to create config directory: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+pub fn write_private_file(path: &Path, content: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        ensure_private_dir(parent)?;
+    }
+    let tmp_path = path.with_extension(format!("tmp.{}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|e| format!("Failed to open private file: {e}"))?;
+    file.write_all(content)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| format!("Failed to write private file: {e}"))?;
+    fs::rename(&tmp_path, path).map_err(|e| format!("Failed to commit private file: {e}"))?;
+    Ok(())
+}
+
+pub fn is_loopback_host(host: &str) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    lower == "localhost"
+        || lower == "127.0.0.1"
+        || lower == "::1"
+        || lower == "[::1]"
+        || lower.ends_with(".localhost")
+}
+
+pub fn url_origin(parsed: &Url) -> Result<String, String> {
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL is missing a hostname.".to_string())?;
+    let mut origin = format!("{}://{host}", parsed.scheme());
+    if let Some(port) = parsed.port() {
+        origin.push(':');
+        origin.push_str(&port.to_string());
+    }
+    Ok(origin)
 }
 
 pub fn normalize_server_url(raw: &str) -> Result<String, String> {
@@ -29,20 +85,19 @@ pub fn normalize_server_url(raw: &str) -> Result<String, String> {
     };
 
     let parsed = Url::parse(&candidate)
-        .map_err(|_| "Enter a valid http:// or https:// Frappe server URL.".to_string())?;
+        .map_err(|_| "Enter a valid https:// Frappe server URL.".to_string())?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return Err("Only http:// and https:// Frappe servers are supported.".to_string());
+        return Err("Only https:// (or local loopback http://) Frappe servers are supported.".to_string());
     }
     let host = parsed
         .host_str()
         .ok_or_else(|| "Server URL is missing a hostname.".to_string())?;
 
-    let mut origin = format!("{}://{host}", parsed.scheme());
-    if let Some(port) = parsed.port() {
-        origin.push(':');
-        origin.push_str(&port.to_string());
+    if parsed.scheme() == "http" && !is_loopback_host(host) {
+        return Err("Remote Frappe servers must use https:// to protect session credentials.".to_string());
     }
-    Ok(origin)
+
+    url_origin(&parsed)
 }
 
 fn config_file_path(config_dir: &Path) -> PathBuf {
@@ -76,13 +131,44 @@ pub fn save_server_url(config_dir: &Path, raw_url: &str) -> Result<ServerConfig,
     cfg.recent_urls.insert(0, normalized);
     cfg.recent_urls.truncate(MAX_RECENT_URLS);
 
-    fs::create_dir_all(config_dir)
-        .map_err(|e| format!("Failed to create config directory: {e}"))?;
     let json = serde_json::to_string_pretty(&cfg)
         .map_err(|e| format!("Failed to serialize server config: {e}"))?;
-    fs::write(config_file_path(config_dir), json)
-        .map_err(|e| format!("Failed to write server config: {e}"))?;
+    write_private_file(&config_file_path(config_dir), json.as_bytes())?;
     Ok(cfg)
+}
+
+pub fn load_agent_api_auth() -> Option<String> {
+    if let Ok(env_val) = std::env::var("FRAPPE_MAIL_AGENT_AUTH") {
+        let trimmed = env_val.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if cfg!(test) {
+        return None;
+    }
+    let entry = keyring::Entry::new(KEYRING_SERVICE, AGENT_AUTH_ACCOUNT).ok()?;
+    let val = entry.get_password().ok()?;
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub fn save_agent_api_auth(auth_header: Option<&str>) -> Result<(), String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, AGENT_AUTH_ACCOUNT)
+        .map_err(|e| format!("Keychain entry error: {e}"))?;
+    match auth_header.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(val) => entry
+            .set_password(val)
+            .map_err(|e| format!("Failed to store Agent API credentials in Keychain: {e}")),
+        None => {
+            let _ = entry.delete_credential();
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -90,7 +176,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalizes_remote_and_local_urls() {
+    fn normalizes_remote_https_and_rejects_remote_cleartext_http() {
         assert_eq!(
             normalize_server_url("erp.cyberheld.at").unwrap(),
             "https://erp.cyberheld.at"
@@ -103,6 +189,11 @@ mod tests {
             normalize_server_url("mailclient.localhost:18000/mailclient").unwrap(),
             "http://mailclient.localhost:18000"
         );
+        assert_eq!(
+            normalize_server_url("http://127.0.0.1:8000/app").unwrap(),
+            "http://127.0.0.1:8000"
+        );
+        assert!(normalize_server_url("http://erp.cyberheld.at").is_err());
         assert!(normalize_server_url("ftp://erp.cyberheld.at").is_err());
         assert!(normalize_server_url("   ").is_err());
     }
