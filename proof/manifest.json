@@ -1,18 +1,18 @@
 {
-  "generated_at": "2026-12-09T07:57:36.522275+00:00",
-  "base_commit": "1c79f8946e96940749a4364971c36ddb75004ed3",
+  "generated_at": "2026-12-09T08:11:43.174013+00:00",
+  "base_commit": "921c8425257c438c52094f37bf6e91592e1e49fb",
   "regenerate_command": "make prove",
-  "artifact_count": 40,
+  "artifact_count": 41,
   "artifacts": [
     {
       "path": "proof/ai/leak-matrix.json",
       "bytes": 1057,
-      "sha256": "057ea569df174bae8be26411b1024a9931813634a655dc470c76010111029a9e"
+      "sha256": "9ef4708fb2b5fa99bde8456a23cc2fb34f7876319e0e6731f0f7249d44de2696"
     },
     {
       "path": "proof/ai/mcp-roundtrip.jsonl",
       "bytes": 6639,
-      "sha256": "30562bdc191ce8a5b144f854e581895a1136e0a58733628d0d12ff443d7a91c0"
+      "sha256": "243803e77e93964b76f4bd8da6e5f3d3820b80426d90a8baab2c28ee40ebe750"
     },
     {
       "path": "proof/ai/webmcp-roundtrip.jsonl",
@@ -61,53 +61,53 @@
     },
     {
       "path": "proof/e2e/gp01-alice-accounts.png",
-      "bytes": 150595,
-      "sha256": "29ea1b4eb99aacd4db720d167ef31f34bbe48492aaea9fd4eb09283c657fea72"
+      "bytes": 150391,
+      "sha256": "3d9a231a0480354e665e542083ca554d0118b8eb88fe88417cfcd84d42d15bf6"
     },
     {
       "path": "proof/e2e/gp01-bob-isolated.png",
-      "bytes": 136717,
-      "sha256": "18ff1b0d3f4fbe4f057c8b553d0ff78c58c625fdb6d5d037bad55483d6f509f9"
+      "bytes": 136493,
+      "sha256": "0ee72203248dc222af4a765dcc42ac8ad3a6417e20be8705ee182337e5f8e6a2"
     },
     {
       "path": "proof/e2e/gp03-sealed-undo-bar.png",
-      "bytes": 201004,
-      "sha256": "b62d01006edebc40c5b2da1bccfff749c0822cba1f1e248a2b1c773f15c752b5"
+      "bytes": 201996,
+      "sha256": "f02a919bd0c7f7e558781181261777aadd098ff0ebd088da995d84592e024dc1"
     },
     {
       "path": "proof/e2e/gp03-sent-confirmed.png",
-      "bytes": 203993,
-      "sha256": "32cb872fe3a6cbaf209b24160c14c4c6e7dc994a24dabd3f68ae2d7221bfa28f"
+      "bytes": 204850,
+      "sha256": "1bf83928866efb52b1ee67c8d22fce41716561fcfd2ccd83fa716e71de63e2a7"
     },
     {
       "path": "proof/e2e/gp04-multiplayer-collision.png",
-      "bytes": 169468,
-      "sha256": "1cdbdd74bbd652a8ee1622888c087702483332f72419195858e2d76d3761f00d"
+      "bytes": 169221,
+      "sha256": "98a9a4bab1e8fc98e691977b772d18e91a464c4b272435c39b72aad77ee6a26c"
     },
     {
       "path": "proof/e2e/gp05-desk-activity-log.png",
-      "bytes": 126930,
-      "sha256": "7ba990663fd6ea4d76be55c25cb8752902c8a375dc569e6b485d944777586743"
+      "bytes": 127266,
+      "sha256": "06bf0dd3759be1d848f99939bcb82a9e42121f8a2f2a31bdb67097a10db4a12d"
     },
     {
       "path": "proof/e2e/gp06-desk-todo.png",
-      "bytes": 104089,
-      "sha256": "8cf41b12b2e7b27734d47f61c42609c62922bfeb855f295946c9d6a77b9b0850"
+      "bytes": 105301,
+      "sha256": "da51f0aeb64ef3cb84417c1110ced4bdc706d491d97e067590c392e06335ff15"
     },
     {
       "path": "proof/e2e/gp07-proposal-lane-and-webmcp.png",
-      "bytes": 195241,
-      "sha256": "0aaf27e926df230f96133b2e4f81f8e09ac68da773b7264a3f933db37fd9584b"
+      "bytes": 195086,
+      "sha256": "9136e99955ca82a1b301537239a512582adc5396ac85b025d3ccf49ebcaee674"
     },
     {
       "path": "proof/e2e/playwright-results.json",
-      "bytes": 16318,
-      "sha256": "c00e4971cc25f9a185fd4310ea6f6710064cd61e96a7e91b89a7e1ef02c2b90a"
+      "bytes": 16309,
+      "sha256": "77893c812797058c7ab1a769d7622a8f7208989ba6a8b56f516960f0b7c6af93"
     },
     {
       "path": "proof/perf/latency-budget.json",
       "bytes": 146,
-      "sha256": "ef40c6bef0d7750aef84838b8da467314ff5f6b6f5bfe3514154af6d1e38bdb8"
+      "sha256": "d4537d9c23d98284914c78f491da2ee6784cbb210cdd2128bb3b4e79792a4174"
     },
     {
       "path": "proof/security/fuzz-and-injection.json",
@@ -122,7 +122,7 @@
     {
       "path": "proof/tla/tla-results.json",
       "bytes": 7195,
-      "sha256": "ba9f423beb10b2ff0b1a0c9c6a30d370eeab88a86164bed19828ec30d9d9d5b6"
+      "sha256": "fcbb553889f18b241c139c2e4dfff9d60da7e2cba89b00282280b49cd4368317"
     },
     {
       "path": "proof/ui-audit/01-inbox-v2.png",
@@ -171,38 +171,43 @@
     },
     {
       "path": "proof/ui-audit/07-bottom-layout.png",
-      "bytes": 150354,
-      "sha256": "3a578c063375c4c3b4df50b374157d929c169044b4a911a194980e50e8d6371b"
+      "bytes": 150233,
+      "sha256": "76baee09fe2346dbc6df92b45323bcbe6f621203734dd670dab1067326e58f97"
     },
     {
       "path": "proof/ui-audit/08-settings-feature-flags.png",
-      "bytes": 203707,
-      "sha256": "0de75e006416be32ce74537a6df87017d1010af0a61770efe99c373bdcf5c5dd"
+      "bytes": 161364,
+      "sha256": "c7b7c358de29696755a780cb7cd228544f4e86d13c1216a463638cee3f94eeab"
     },
     {
       "path": "proof/ui-audit/09-reader-modal.png",
-      "bytes": 154728,
-      "sha256": "95f42003ffd3fddec9aef30be476c1ad0c96a77ff574ad31a7ea9ace833d3e9d"
+      "bytes": 155554,
+      "sha256": "24727ec65e3f365dc36043e8522857bf8b089d4016cd2e648d6d2d2be2fb1da9"
     },
     {
       "path": "proof/ui-audit/10-multiselect-shift-arrows.png",
-      "bytes": 148840,
-      "sha256": "ef9ff1cf88bd7f5b5faa2661134bd3dbd3d2914084245e1ddf6f99b541e1251d"
+      "bytes": 148701,
+      "sha256": "f112b9f74ef30ab7b3e203ddd19587a934fda9e4ae73b93b1d1973a33ade9ebf"
     },
     {
       "path": "proof/ui-audit/11-settings-disable-account.png",
-      "bytes": 193984,
-      "sha256": "9cedd24eb3acd56556498478ca3a744924c6467b19ae6fda213d7e71aed81ae6"
+      "bytes": 112077,
+      "sha256": "bc781b5f917a356bcbb0abd747fac678da8b47494f5bed753dd95783a43caeaf"
     },
     {
       "path": "proof/ui-audit/12-app-switcher-menu.png",
-      "bytes": 150748,
-      "sha256": "f71221be426b4f4a92acf8836eb38e318dc2bcc049178df76343400f040128b4"
+      "bytes": 150606,
+      "sha256": "0278c985a206a32b7bb2e4d118997f0a35085355b2fb0dc52a06553ad5578e25"
     },
     {
       "path": "proof/ui-audit/13-sidebar-collapsed.png",
-      "bytes": 129916,
-      "sha256": "f0be9cc7fe54a0f32cebe13a7274c619226aa1102c678983780ee0989bdd40e6"
+      "bytes": 129801,
+      "sha256": "4ac226c4f6a271825c7fde7fbb9c690767794efa92f13e5b8c5e4854ab8e1482"
+    },
+    {
+      "path": "proof/ui-audit/14-settings-custom-splits.png",
+      "bytes": 141281,
+      "sha256": "0b3e707972e7f5d9de1fa555e265c2cd59cdb9bb5244b56dbb6477745237a860"
     }
   ]
 }
