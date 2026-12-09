@@ -11,7 +11,7 @@
         "summary_lines": [
           "Model checking completed. No error has been found.",
           "5 states generated, 3 distinct states found, 0 states left on queue.",
-          "Finished in 00s at (2026-12-09 09:35:42)"
+          "Finished in 00s at (2026-12-09 14:22:29)"
         ]
       },
       "broken": {
@@ -22,7 +22,7 @@
         "summary_lines": [
           "Error: Invariant NoUnauthorizedAccess is violated.",
           "4 states generated, 3 distinct states found, 1 states left on queue.",
-          "Finished in 00s at (2026-12-09 09:35:43)"
+          "Finished in 00s at (2026-12-09 14:22:29)"
         ]
       },
       "passed_good": true,
@@ -39,7 +39,7 @@
         "summary_lines": [
           "Model checking completed. No error has been found.",
           "50 states generated, 35 distinct states found, 0 states left on queue.",
-          "Finished in 00s at (2026-12-09 09:35:43)"
+          "Finished in 00s at (2026-12-09 14:22:30)"
         ]
       },
       "broken": {
@@ -50,7 +50,7 @@
         "summary_lines": [
           "Error: Invariant InboundReplyNeverReburiedByUndo is violated.",
           "17 states generated, 14 distinct states found, 8 states left on queue.",
-          "Finished in 00s at (2026-12-09 09:35:43)"
+          "Finished in 00s at (2026-12-09 14:22:30)"
         ]
       },
       "passed_good": true,
@@ -67,7 +67,7 @@
         "summary_lines": [
           "Model checking completed. No error has been found.",
           "26 states generated, 19 distinct states found, 0 states left on queue.",
-          "Finished in 00s at (2026-12-09 09:35:43)"
+          "Finished in 00s at (2026-12-09 14:22:30)"
         ]
       },
       "broken": {
@@ -78,7 +78,7 @@
         "summary_lines": [
           "Error: Invariant NoGhostSend is violated.",
           "17 states generated, 14 distinct states found, 9 states left on queue.",
-          "Finished in 00s at (2026-12-09 09:35:44)"
+          "Finished in 00s at (2026-12-09 14:22:30)"
         ]
       },
       "passed_good": true,
@@ -95,7 +95,7 @@
         "summary_lines": [
           "Model checking completed. No error has been found.",
           "169 states generated, 52 distinct states found, 0 states left on queue.",
-          "Finished in 00s at (2026-12-09 09:35:44)"
+          "Finished in 00s at (2026-12-09 14:22:31)"
         ]
       },
       "broken": {
@@ -106,7 +106,7 @@
         "summary_lines": [
           "Error: Invariant InternalCommentsNeverLeak is violated.",
           "15 states generated, 11 distinct states found, 6 states left on queue.",
-          "Finished in 00s at (2026-12-09 09:35:44)"
+          "Finished in 00s at (2026-12-09 14:22:31)"
         ]
       },
       "passed_good": true,
@@ -123,7 +123,7 @@
         "summary_lines": [
           "Model checking completed. No error has been found.",
           "4 states generated, 2 distinct states found, 0 states left on queue.",
-          "Finished in 00s at (2026-12-09 09:35:44)"
+          "Finished in 00s at (2026-12-09 14:22:31)"
         ]
       },
       "broken": {
@@ -134,7 +134,7 @@
         "summary_lines": [
           "Error: Invariant LinksAlwaysPermitted is violated.",
           "4 states generated, 3 distinct states found, 1 states left on queue.",
-          "Finished in 00s at (2026-12-09 09:35:45)"
+          "Finished in 00s at (2026-12-09 14:22:31)"
         ]
       },
       "passed_good": true,
@@ -151,7 +151,7 @@
         "summary_lines": [
           "Model checking completed. No error has been found.",
           "27 states generated, 14 distinct states found, 0 states left on queue.",
-          "Finished in 00s at (2026-12-09 09:35:45)"
+          "Finished in 00s at (2026-12-09 14:22:32)"
         ]
       },
       "broken": {
@@ -162,7 +162,7 @@
         "summary_lines": [
           "Error: Invariant HandoffSafe is violated.",
           "4 states generated, 3 distinct states found, 1 states left on queue.",
-          "Finished in 00s at (2026-12-09 09:35:45)"
+          "Finished in 00s at (2026-12-09 14:22:32)"
         ]
       },
       "passed_good": true,
@@ -179,7 +179,7 @@
         "summary_lines": [
           "Model checking completed. No error has been found.",
           "6 states generated, 3 distinct states found, 0 states left on queue.",
-          "Finished in 00s at (2026-12-09 09:35:45)"
+          "Finished in 00s at (2026-12-09 14:22:32)"
         ]
       },
       "broken": {
@@ -190,7 +190,7 @@
         "summary_lines": [
           "Error: Invariant AgentNeverAutoSends is violated.",
           "3 states generated, 3 distinct states found, 1 states left on queue.",
-          "Finished in 00s at (2026-12-09 09:35:46)"
+          "Finished in 00s at (2026-12-09 14:22:32)"
         ]
       },
       "passed_good": true,

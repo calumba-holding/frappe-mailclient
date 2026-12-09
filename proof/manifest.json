@@ -1,13 +1,13 @@
 {
-  "generated_at": "2026-12-09T08:36:45.985932+00:00",
-  "base_commit": "7ebbef2ba63c8052dd1998c3d1e94ac94f081dc4",
+  "generated_at": "2026-12-09T13:23:02.881543+00:00",
+  "base_commit": "ca7bff4ae19b359c5c2faa970bf41748466aa1c0",
   "regenerate_command": "make prove",
   "artifact_count": 42,
   "artifacts": [
     {
       "path": "proof/ai/leak-matrix.json",
       "bytes": 1057,
-      "sha256": "829d298d1cf498b008b0d38d1987abf7e934642b00ec4accf81063821baf24d1"
+      "sha256": "7db71a9e6a0a423cef5484f1554ca3be26f22496d6d94a7e206b428c53f9c5f0"
     },
     {
       "path": "proof/ai/mcp-roundtrip.jsonl",
@@ -61,13 +61,13 @@
     },
     {
       "path": "proof/e2e/gp01-alice-accounts.png",
-      "bytes": 151072,
-      "sha256": "ed78ae25fa5e3e6889774b3e74ac1ed78cb3634cae01bec0c696210e9a3f5169"
+      "bytes": 217166,
+      "sha256": "256f0a70c733561c1eda9effbe2fee1584763765803ac7ee99db4c5fe976110f"
     },
     {
       "path": "proof/e2e/gp01-bob-isolated.png",
-      "bytes": 136867,
-      "sha256": "eb58a8ca524bec14a53db4154632e4c7b5d07e74dea6415da758496935a183b2"
+      "bytes": 201111,
+      "sha256": "0a1e1f3959628ba432804f04f1701ed4de1dcfdd8a538bb3547567be059f4885"
     },
     {
       "path": "proof/e2e/gp03-sealed-undo-bar.png",
@@ -101,8 +101,8 @@
     },
     {
       "path": "proof/e2e/playwright-results.json",
-      "bytes": 16309,
-      "sha256": "128835981e598e111de0ffaeb21753fdbe284dec0eac37160f9152317951db33"
+      "bytes": 4825,
+      "sha256": "34079950985d21cde5bebf3976eb46be35e06fae35daa7f1cb38208299c519ea"
     },
     {
       "path": "proof/perf/latency-budget.json",
@@ -122,7 +122,7 @@
     {
       "path": "proof/tla/tla-results.json",
       "bytes": 7195,
-      "sha256": "4dca9706e41dd933fce32821f67a9bbfb2d740a7f7fec504fc65a25749f16253"
+      "sha256": "5c131b0063888064ea557a86a0332ab38c19b226762d9c9951eb595d0730c477"
     },
     {
       "path": "proof/ui-audit/01-inbox-v2.png",
@@ -191,8 +191,8 @@
     },
     {
       "path": "proof/ui-audit/11-settings-disable-account.png",
-      "bytes": 119080,
-      "sha256": "df5d0704911768f848065eac891f1d194a9f67533c04386521b34ee81e2f6cab"
+      "bytes": 151821,
+      "sha256": "5a29e3652f419ad38e198cef45baf613e7f5ce91d598637eb69e9f7e710e6726"
     },
     {
       "path": "proof/ui-audit/12-app-switcher-menu.png",
