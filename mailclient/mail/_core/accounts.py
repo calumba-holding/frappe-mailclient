@@ -111,8 +111,6 @@ def list_user_accounts(user: str | None = None) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for acct in accounts:
         acct_name = str(acct["name"])
-        if user_perm_accounts and acct_name not in user_perm_accounts and resolved != "Administrator":
-            continue
         user_email = explicit_by_account.get(acct_name, {})
         can_send = bool(acct.get("enable_outgoing")) and (
             resolved == "Administrator"
