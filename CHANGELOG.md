@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+
+- **imap:** `backfill_imap_state` replays archive/trash/snooze moves and read (`\Seen`) state that never reached IMAP while writeback was off; dry run by default, real run enqueues batches on the `long` queue.
+
 ### Changed
 
 - **imap:** IMAP writeback is always on; the "Off (Frappe only)" mode is removed and stored legacy `off` configs behave as `flags_and_triage`.
