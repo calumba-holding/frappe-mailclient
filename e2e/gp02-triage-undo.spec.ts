@@ -67,7 +67,8 @@ test("GP-02: keyboard triage, natural-language snooze, undo, and <50ms warm late
   await page.getByTestId("imap-save-Support").click();
   await expect(page.getByTestId("toast-notice")).toContainText("Saved IMAP sync settings for Support");
   await page.screenshot({ path: "proof/ui-audit/15-settings-imap-sync.png" });
-  await page.getByTestId("imap-mode-Support").selectOption("off");
+  await expect(page.getByTestId("imap-mode-Support").locator('option[value="off"]')).toHaveCount(0);
+  await page.getByTestId("imap-mode-Support").selectOption("flags_and_triage");
   await page.getByTestId("imap-save-Support").click();
 
   await page.getByTestId("settings-tab-general").click();

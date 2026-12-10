@@ -115,11 +115,11 @@ const savingImapAccount = ref<string | null>(null);
 
 function makeEditableImap(cfg: ImapSyncConfig | undefined): EditableImapConfig {
   return {
-    mode: cfg?.mode ?? "off",
+    mode: cfg?.mode ?? "flags_and_triage",
     inbox_folder: cfg?.inbox_folder ?? "INBOX",
-    archive_folder: cfg?.archive_folder ?? "Archive",
-    trash_folder: cfg?.trash_folder ?? "Trash",
-    snoozed_folder: cfg?.snoozed_folder ?? "Snoozed",
+    archive_folder: cfg?.archive_folder ?? "",
+    trash_folder: cfg?.trash_folder ?? "",
+    snoozed_folder: cfg?.snoozed_folder ?? "",
     updates_folder: cfg?.split_folders.updates ?? "",
     forums_folder: cfg?.split_folders.forums ?? "",
     promotions_folder: cfg?.split_folders.promotions ?? "",
@@ -594,7 +594,6 @@ function setTab(tab: SettingsTab): void {
                         class="w-full rounded-md border border-[#d6d6d0] bg-white px-2.5 py-1 text-[12px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none sm:w-auto"
                         :data-testid="`imap-mode-${acct.name}`"
                       >
-                        <option value="off">Off (Frappe only)</option>
                         <option value="flags_and_triage">Flags &amp; Archive / Trash / Snoozed</option>
                         <option value="full_with_splits">Full (incl. Split Inbox folders)</option>
                       </select>
@@ -631,10 +630,7 @@ function setTab(tab: SettingsTab): void {
                     />
                   </datalist>
 
-                  <div
-                    v-if="getImapDraft(acct.name).mode !== 'off'"
-                    class="mt-3 space-y-2.5"
-                  >
+                  <div class="mt-3 space-y-2.5">
                     <div class="grid grid-cols-1 gap-2.5 md:grid-cols-3">
                       <div>
                         <label class="block text-[11px] font-medium text-[#5c5c57]">Archive folder</label>
@@ -642,7 +638,7 @@ function setTab(tab: SettingsTab): void {
                           v-model="getImapDraft(acct.name).archive_folder"
                           type="text"
                           :list="`imap-folders-${acct.name}`"
-                          placeholder="Archive"
+                          placeholder="Auto-detect"
                           class="mt-1 w-full rounded border border-[#d6d6d0] bg-white px-2.5 py-1 text-[12px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
                           :data-testid="`imap-archive-${acct.name}`"
                         />
@@ -653,7 +649,7 @@ function setTab(tab: SettingsTab): void {
                           v-model="getImapDraft(acct.name).trash_folder"
                           type="text"
                           :list="`imap-folders-${acct.name}`"
-                          placeholder="Trash"
+                          placeholder="Auto-detect"
                           class="mt-1 w-full rounded border border-[#d6d6d0] bg-white px-2.5 py-1 text-[12px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
                           :data-testid="`imap-trash-${acct.name}`"
                         />
@@ -664,7 +660,7 @@ function setTab(tab: SettingsTab): void {
                           v-model="getImapDraft(acct.name).snoozed_folder"
                           type="text"
                           :list="`imap-folders-${acct.name}`"
-                          placeholder="Snoozed"
+                          placeholder="Auto-detect"
                           class="mt-1 w-full rounded border border-[#d6d6d0] bg-white px-2.5 py-1 text-[12px] text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
                           :data-testid="`imap-snoozed-${acct.name}`"
                         />

@@ -162,7 +162,7 @@ export interface ConversationDetail {
 export type ReaderLayoutMode = "bottom" | "modal" | "right";
 export type SettingsTab = "general" | "accounts" | "splits";
 
-export type ImapSyncMode = "off" | "flags_and_triage" | "full_with_splits";
+export type ImapSyncMode = "flags_and_triage" | "full_with_splits";
 
 export interface ImapSyncConfig {
   readonly mode: ImapSyncMode;

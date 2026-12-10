@@ -1277,7 +1277,7 @@ export const useMailStore = defineStore("mail", () => {
       imapSyncConfigs.value = {
         ...imapSyncConfigs.value,
         [emailAccount]: {
-          mode: existing?.mode ?? "off",
+          mode: existing?.mode ?? "flags_and_triage",
           inbox_folder: res.suggested.inbox_folder,
           archive_folder: res.suggested.archive_folder,
           trash_folder: res.suggested.trash_folder,
