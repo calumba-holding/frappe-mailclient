@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from email.parser import BytesHeaderParser
+from itertools import pairwise
 from typing import Any, Literal
 
 from mailclient.mail._core.errors import ValidationError
@@ -247,6 +249,58 @@ def extract_copyuid_new_uid(response_lines: list[Any], old_uid: int) -> int | No
         if len(dst_tokens) == 1 and dst_tokens[0].isdigit():
             return int(dst_tokens[0])
     return None
+
+
+def normalize_message_id(raw: Any) -> str:
+    """Message-ID as Frappe stores it: no angle brackets, no folding whitespace."""
+    return "".join(str(raw or "").split()).strip("<>")
+
+
+def _uid_token(text: str) -> int | None:
+    tokens = text.replace("(", " ").replace(")", " ").split()
+    for key, val in pairwise(tokens):
+        if key.upper() == "UID" and val.isdigit():
+            return int(val)
+    return None
+
+
+def imap_examine(imap: Any, folder: str) -> bool:
+    """Read-only SELECT (EXAMINE): verification and lookup never change server state."""
+    status, _ = imap.select(quote_imap_mailbox(folder), readonly=True)
+    return bool(status == "OK")
+
+
+def imap_fetch_message_ids(imap: Any, uid_set: str) -> dict[int, str]:
+    """UID -> normalized Message-ID for uid_set in the selected folder. BODY.PEEK never sets \\Seen."""
+    status, data = imap.uid("FETCH", uid_set, "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+    if status != "OK":
+        return {}
+    items = list(data or [])
+    out: dict[int, str] = {}
+    for idx, part in enumerate(items):
+        if not isinstance(part, tuple) or len(part) < 2:
+            continue
+        nxt = items[idx + 1] if idx + 1 < len(items) else b""
+        # Servers may send UID after the literal, in the trailing ")" chunk.
+        uid = _uid_token(decode_imap_bytes(part[0])) or _uid_token(
+            decode_imap_bytes(nxt) if isinstance(nxt, (bytes, str)) else ""
+        )
+        if uid is None:
+            continue
+        raw = part[1] if isinstance(part[1], bytes) else str(part[1]).encode()
+        out[uid] = normalize_message_id(BytesHeaderParser().parsebytes(raw).get("Message-ID"))
+    return out
+
+
+def imap_search_message_id(imap: Any, message_id: str) -> list[int]:
+    """UIDs in the selected folder whose Message-ID header contains <message_id>."""
+    needle = f"<{normalize_message_id(message_id)}>"
+    if needle == "<>" or not needle.isascii() or any(ch in needle for ch in '"\\'):
+        return []
+    status, data = imap.uid("SEARCH", "HEADER", "Message-ID", f'"{needle}"')
+    if status != "OK":
+        return []
+    return [int(tok) for raw in data or [] if raw for tok in decode_imap_bytes(raw).split() if tok.isdigit()]
 
 
 def imap_ensure_folder(imap: Any, folder_name: str, existing: set[str] | None = None) -> None:

@@ -313,28 +313,81 @@ def test_move_failure_and_missing_copyuid_write_error_log(sync_mod: tuple[Any, d
     assert log["set_value"][-1][2] == {"imap_folder": "Archive", "uid": 0}
 
 
-class FakeListImap:
-    def __init__(self) -> None:
-        self.calls: list[str] = []
+class FakeServerImap:
+    """IMAP server with real per-folder UIDs: {folder: {uid: message_id}}."""
+
+    def __init__(self, boxes: dict[str, dict[int, str]]) -> None:
+        self.boxes = boxes
+        self.selected = ""
+        self.calls: list[tuple[Any, ...]] = []
 
     def list(self, *_args: Any) -> tuple[str, list[bytes]]:
-        self.calls.append("LIST")
-        return "OK", [
-            b'(\\HasNoChildren) "/" "INBOX"',
-            b'(\\HasNoChildren \\Archive) "/" "Archive"',
-            b'(\\HasNoChildren \\Trash) "/" "Trash"',
-        ]
+        self.calls.append(("LIST",))
+        flags = {"Archive": "\\Archive ", "Trash": "\\Trash ", "Deleted Items": "\\Trash "}
+        return "OK", [f'({flags.get(b, "")}\\HasNoChildren) "/" "{b}"'.encode() for b in self.boxes]
+
+    def select(self, mailbox: str, readonly: bool = False) -> tuple[str, list[bytes]]:
+        self.calls.append(("SELECT", mailbox, readonly))
+        name = mailbox.strip('"')
+        if name not in self.boxes:
+            return "NO", [b"No such mailbox"]
+        self.selected = name
+        return "OK", [str(len(self.boxes[name])).encode()]
+
+    def uid(self, command: str, *args: str) -> tuple[str, list[Any]]:
+        self.calls.append(("UID", command, *args))
+        box = self.boxes[self.selected]
+        if command == "FETCH":
+            wanted = sorted(box) if args[0] == "1:*" else [int(u) for u in args[0].split(",")]
+            data: list[Any] = []
+            for seq, uid in enumerate(wanted, 1):
+                if uid in box:
+                    header = f"Message-ID: <{box[uid]}>\r\n\r\n".encode()
+                    data += [(f"{seq} (UID {uid} BODY[HEADER.FIELDS (MESSAGE-ID)] {{{len(header)}}}".encode(), header), b")"]
+            return "OK", data
+        if command == "SEARCH":
+            needle = args[2].strip('"')
+            return "OK", [" ".join(str(u) for u, m in box.items() if f"<{m}>" == needle).encode()]
+        return "OK", [None]
+
+    def response(self, code: str) -> tuple[str, list[Any]]:
+        return code, []
 
     def logout(self) -> None:
-        self.calls.append("LOGOUT")
+        self.calls.append(("LOGOUT",))
 
-    def __getattr__(self, name: str) -> Any:
-        raise AssertionError(f"backfill planning must not call IMAP {name}")
+    def writes(self) -> list[tuple[Any, ...]]:
+        return [
+            c for c in self.calls
+            if (c[0] == "UID" and c[1] not in ("FETCH", "SEARCH")) or (c[0] == "SELECT" and not c[2])
+            or c[0] in ("CREATE", "EXPUNGE")
+        ]
+
+    def create(self, mailbox: str) -> tuple[str, list[bytes]]:
+        self.calls.append(("CREATE", mailbox))
+        return "OK", [b"Created"]
+
+    def expunge(self) -> tuple[str, list[bytes]]:
+        self.calls.append(("EXPUNGE",))
+        return "OK", [b"1"]
+
+
+class FakeAccount:
+    def __init__(self, imap: Any, folders: tuple[str, ...], use_imap: int = 1) -> None:
+        self.use_imap = use_imap
+        self.email_server = "imap.example"
+        self.imap_folder = [types.SimpleNamespace(folder_name=f) for f in folders]
+        self.flags = types.SimpleNamespace(validate_imap_pop_connection=False)
+        self._imap = imap
+
+    def get_incoming_server(self, in_receive: bool = False) -> Any:
+        return types.SimpleNamespace(imap=self._imap)
 
 
 @pytest.fixture
 def backfill_env(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, dict[str, Any]]:
-    imap = FakeListImap()
+    imap = FakeServerImap({"INBOX": {11: "T-ARCH", 14: "T-READ", 16: "T-UNREAD"}, "Archive": {12: "m2"},
+                           "Trash": {7: "T-TRASH"}})
     env: dict[str, Any] = {"enqueue": [], "writes": [], "imap": imap}
     threads = [
         # archived, one message still in INBOX (imap_folder NULL), one already in Archive
@@ -369,15 +422,13 @@ def backfill_env(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, dict[str, Any]]:
     }
     seen_rows = [{"thread_id": "T-READ", "user": "a@x", "seen": 1}, {"thread_id": "T-UNREAD", "user": "a@x", "seen": 0}]
 
-    class Account:
+    class Account(FakeAccount):
         def __init__(self, name: str) -> None:
-            self.use_imap = 1 if name == "Acct" else 0
-            self.email_server = "imap.example"
-            self.flags = types.SimpleNamespace()
+            super().__init__(imap, ("INBOX", "Archive", "Trash"), use_imap=1 if name == "Acct" else 0)
 
         def get_incoming_server(self, in_receive: bool = False) -> Any:
             assert self.flags.validate_imap_pop_connection is True
-            return types.SimpleNamespace(imap=imap)
+            return super().get_incoming_server(in_receive)
 
     def get_all(doctype: str, filters: Any = None, fields: Any = None, pluck: str = "", **_kw: Any) -> list[Any]:
         filters = filters or {}
@@ -414,7 +465,7 @@ def backfill_env(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, dict[str, Any]]:
     fake.get_all = get_all
     fake.get_doc = lambda doctype, name: Account(name)
     fake.enqueue = lambda method, **kw: env["enqueue"].append((method, kw))
-    fake.log_error = lambda **kw: None
+    fake.log_error = lambda **kw: env["writes"].append(("log_error", kw))
     monkeypatch.setitem(sys.modules, "frappe", fake)
     sys.modules.pop("mailclient.mail._core.imap_sync", None)
     import mailclient.mail._core.imap_sync as mod
@@ -429,12 +480,14 @@ def test_backfill_dry_run_counts_without_writes_or_enqueues(backfill_env: tuple[
     report = mod.backfill_imap_state()
     assert report["dry_run"] is True and report["jobs"] == 0
     assert env["enqueue"] == [] and env["writes"] == []
-    assert env["imap"].calls == ["LIST", "LOGOUT"]
+    assert env["imap"].writes() == []  # only LIST, EXAMINE, UID FETCH BODY.PEEK, UID SEARCH
     acct = report["accounts"]["Acct"]
-    assert acct["moves"] == {"Archive": 1}  # C1 moves, C2 is already in Archive
-    assert acct["already_in_target"] == 1
-    assert acct["flags"] == 2  # T-READ: C4 + C4b; T-UNREAD is not read
-    assert acct["skipped"] == {"no_uid": 1}  # C3 in the trashed thread
+    assert acct["identity"] == {"verified": 3, "looked_up": 1}  # C3 has no uid, found in Trash by Message-ID
+    assert acct["lookup_by_message_id"] == 1
+    assert acct["moves"] == {"Archive": 1}  # C1 moves; C2 already in Archive, C3 already in Trash
+    assert acct["already_in_target"] == 2
+    assert acct["flags"] == 1  # T-READ: C4 only, sent C4b is never fetched from IMAP
+    assert acct["skipped"] == {}
     assert acct["threads"] == 2
     assert report["accounts"]["Pop"]["skipped"] == {"imap_disabled_threads": 1}
 
@@ -481,3 +534,106 @@ def test_backfill_read_source_is_the_ui_flag_table() -> None:
     get_user_flags = ui_source[ui_source.index("def get_user_flags") : ui_source.index("def upsert_user_flag")]
     assert '"Mail User Thread Flag"' in get_user_flags and '"seen"' in get_user_flags
     assert '"Mail User Thread Flag", filters={"seen": 1}' in inspect.getsource(imap_sync.backfill_imap_state)
+
+
+@pytest.fixture
+def writeback_env(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Live writeback jobs against FakeServerImap; env.comms feeds get_thread_communications."""
+    env = types.SimpleNamespace(comms=[], errors=[], set_value=[], imap=None)
+    fake: Any = types.ModuleType("frappe")
+
+    class FakeDB:
+        def get_value(self, *_a: Any, **_kw: Any) -> None:
+            return None
+
+        def exists(self, *_a: Any) -> bool:
+            return True
+
+        def set_value(self, *args: Any, **_kw: Any) -> None:
+            env.set_value.append(args)
+
+        def commit(self) -> None:
+            pass
+
+    fake.db = FakeDB()
+    fake.get_doc = lambda doctype, name: FakeAccount(env.imap, ("INBOX", "Archive", "Deleted Items"))
+    fake.log_error = lambda **kw: env.errors.append(kw)
+    monkeypatch.setitem(sys.modules, "frappe", fake)
+    conv: Any = types.ModuleType("mailclient.mail._core.conversations")
+    conv.get_thread_communications = lambda thread_id, email_account: [dict(c) for c in env.comms]
+    monkeypatch.setitem(sys.modules, "mailclient.mail._core.conversations", conv)
+    sys.modules.pop("mailclient.mail._core.imap_sync", None)
+    import mailclient.mail._core.imap_sync as mod
+
+    monkeypatch.setattr(mod, "frappe", fake)
+    env.mod = mod
+    return env
+
+
+def _received(name: str, uid: int, message_id: str, folder: str | None = None) -> dict[str, Any]:
+    return {"name": name, "uid": uid, "message_id": message_id, "imap_folder": folder, "sent_or_received": "Received"}
+
+
+def _archive_and_read(env: Any) -> tuple[dict[str, int], dict[str, int]]:
+    flag = env.mod.run_imap_flag_sync(email_account="Acct", thread_id="T", action="mark_read")
+    move = env.mod.run_imap_triage_sync(
+        email_account="Acct", thread_id="T", folder_state="archived", split_category="primary"
+    )
+    return flag, move
+
+
+def test_uid_of_another_message_never_stores_or_moves(writeback_env: Any) -> None:
+    # Frappe stored UID 1 from some folder, but INBOX UID 1 is a different message and ours is gone.
+    writeback_env.imap = FakeServerImap({"INBOX": {1: "someone-else"}, "Archive": {}, "Deleted Items": {}})
+    writeback_env.comms = [_received("C1", 1, "mine@x")]
+    assert _archive_and_read(writeback_env) == ({"updated": 0}, {"moved": 0})
+    assert writeback_env.imap.writes() == []
+    assert writeback_env.set_value == []
+    assert len(writeback_env.errors) == 2 and "not found" in writeback_env.errors[0]["title"]
+
+
+def test_ambiguous_message_id_is_skipped(writeback_env: Any) -> None:
+    writeback_env.imap = FakeServerImap({"INBOX": {3: "dup@x"}, "Archive": {9: "dup@x"}, "Deleted Items": {}})
+    writeback_env.comms = [_received("C1", 0, "<dup@x>")]
+    assert _archive_and_read(writeback_env) == ({"updated": 0}, {"moved": 0})
+    assert writeback_env.imap.writes() == [] and len(writeback_env.errors) == 2
+
+
+def test_lookup_finds_message_in_other_folder_and_persists(writeback_env: Any) -> None:
+    # Frappe fetched C1 from "Deleted Items" (UID 2) but left imap_folder empty; INBOX UID 2 is another mail.
+    writeback_env.imap = FakeServerImap(
+        {"INBOX": {2: "someone-else"}, "Archive": {5: "no-uid@x"}, "Deleted Items": {2: "mine@x"}}
+    )
+    writeback_env.comms = [_received("C1", 2, "mine@x"), _received("C2", 0, "no-uid@x")]
+    flag = writeback_env.mod.run_imap_flag_sync(email_account="Acct", thread_id="T", action="mark_read")
+    assert flag == {"updated": 2}
+    assert writeback_env.imap.writes() == [
+        ("SELECT", '"Deleted Items"', False), ("UID", "STORE", "2", "+FLAGS.SILENT", "(\\Seen)"),
+        ("SELECT", '"Archive"', False), ("UID", "STORE", "5", "+FLAGS.SILENT", "(\\Seen)"),
+    ]
+    assert sorted((a[1], a[2]["imap_folder"], a[2]["uid"]) for a in writeback_env.set_value) == [
+        ("C1", "Deleted Items", 2),
+        ("C2", "Archive", 5),
+    ]
+    assert writeback_env.errors == []
+
+
+def test_verified_uid_moves_without_lookup(writeback_env: Any) -> None:
+    writeback_env.imap = FakeServerImap({"INBOX": {4: "mine@x"}, "Archive": {}, "Deleted Items": {}})
+    writeback_env.comms = [_received("C1", 4, "mine@x"), {**_received("S1", 0, "sent@x"), "sent_or_received": "Sent"}]
+    move = writeback_env.mod.run_imap_triage_sync(
+        email_account="Acct", thread_id="T", folder_state="archived", split_category="primary"
+    )
+    assert move == {"moved": 1}
+    assert ("UID", "COPY", "4", '"Archive"') in writeback_env.imap.calls
+    assert not any(c[:2] == ("UID", "SEARCH") for c in writeback_env.imap.calls)
+
+
+def test_fetch_parser_reads_uid_after_literal() -> None:
+    from mailclient.mail._core.imap_protocol import imap_fetch_message_ids
+
+    class TrailingUidImap:
+        def uid(self, *_a: Any) -> tuple[str, list[Any]]:
+            return "OK", [(b"1 (BODY[HEADER.FIELDS (MESSAGE-ID)] {30}", b"Message-ID:\r\n <a@b>\r\n\r\n"), b" UID 7)"]
+
+    assert imap_fetch_message_ids(TrailingUidImap(), "7") == {7: "a@b"}
