@@ -20,7 +20,6 @@ from mailclient.mail._core.imap_protocol import (
     imap_examine,
     imap_fetch_message_ids,
     imap_move_uid,
-    imap_search_message_id,
     imap_update_flag,
     match_inbound_split_folder,
     normalize_message_id,
@@ -354,8 +353,6 @@ def _writeback_candidates(comms: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 _FETCH_CHUNK = 500
-# Above this many lookups in one folder, one UID FETCH 1:* of all Message-IDs beats one SEARCH each.
-_FULL_SCAN_MIN = 50
 
 
 def _known_folders(ea_doc: Any, cfg: dict[str, Any]) -> list[str]:
@@ -383,8 +380,8 @@ def _locate_messages(
 
     Frappe core stores the UID of whichever folder it fetched a message from but never sets
     Communication.imap_folder, and UIDs are only unique per folder. So uid + folder is verified by
-    Message-ID first; on mismatch or missing uid the Message-ID is searched in every known folder and
-    used only if found exactly once. Read-only on the server (EXAMINE, BODY.PEEK, SEARCH). With
+    Message-ID first; on mismatch or missing uid the Message-ID is looked up in every known folder and
+    used only if found exactly once. Read-only on the server (EXAMINE, UID FETCH BODY.PEEK). With
     persist, corrections are saved and unresolved messages go to the Error Log; they are never touched.
     """
     located: dict[str, tuple[str, int]] = {}
@@ -398,7 +395,7 @@ def _locate_messages(
 
     for folder, rows in by_folder.items():
         on_server: dict[int, str] = {}
-        if imap_examine(imap, folder):
+        if imap_examine(imap, folder):  # missing or empty folder: nothing to verify
             uids = sorted({int(c["uid"]) for c in rows})
             for i in range(0, len(uids), _FETCH_CHUNK):
                 on_server.update(imap_fetch_message_ids(imap, ",".join(map(str, uids[i : i + _FETCH_CHUNK]))))
@@ -409,34 +406,27 @@ def _locate_messages(
             else:
                 pending.append(comm)
 
-    wanted = [c for c in pending if normalize_message_id(c.get("message_id"))]
+    # Stalwart answers UID SEARCH HEADER Message-ID with nothing, so index each folder's Message-IDs instead.
+    # ponytail: one FETCH of every Message-ID per folder per lookup; cache per UIDVALIDITY if folders get huge.
     hits: dict[str, list[tuple[str, int]]] = {}
-    if wanted:
+    if any(normalize_message_id(c.get("message_id")) for c in pending):
         for folder in folders:
-            if not imap_examine(imap, folder):
+            if not imap_examine(imap, folder):  # missing or empty: nothing to index
                 continue
-            if len(wanted) >= _FULL_SCAN_MIN:
-                index: dict[str, list[int]] = {}
-                for uid, mid in imap_fetch_message_ids(imap, "1:*").items():
-                    index.setdefault(mid, []).append(uid)
-                for comm in wanted:
-                    found = index.get(normalize_message_id(comm.get("message_id")), [])
-                    hits.setdefault(str(comm["name"]), []).extend((folder, u) for u in found)
-            else:
-                for comm in wanted:
-                    found = imap_search_message_id(imap, str(comm.get("message_id")))
-                    hits.setdefault(str(comm["name"]), []).extend((folder, u) for u in found)
+            for uid, mid in imap_fetch_message_ids(imap, "1:*").items():
+                hits.setdefault(mid, []).append((folder, uid))
 
     for comm in pending:
         name = str(comm["name"])
-        matches = hits.get(name, [])
+        mid = normalize_message_id(comm.get("message_id"))
+        matches = hits.get(mid, []) if mid else []
         if len(matches) != 1:
             stats["unresolved"] = stats.get("unresolved", 0) + 1
             if persist:
                 frappe.log_error(
                     title=f"IMAP message not found for {email_account} / {name}",
                     message=(
-                        f"Message-ID <{normalize_message_id(comm.get('message_id'))}> matched {len(matches)} "
+                        f"Message-ID <{mid}> matched {len(matches)} "
                         f"messages in {folders} (stored uid {comm.get('uid')} in "
                         f"'{comm.get('imap_folder') or inbox}'); skipped, nothing changed on the server."
                     ),
@@ -754,7 +744,7 @@ def backfill_imap_state(
     the UI's read state), and a move for received messages outside the folder of the thread's
     archived/trashed/snoozed state. Every message is first located on the server by Message-ID
     (see _locate_messages); "identity" counts verified/corrected/looked_up/unresolved and unresolved
-    messages are never acted on. dry_run only counts (read-only LIST, EXAMINE, FETCH, SEARCH); a real
+    messages are never acted on. dry_run only counts (read-only LIST, EXAMINE, UID FETCH); a real
     run enqueues run_imap_backfill_batch jobs on the long queue. Safe to re-run: moved mail is skipped.
     """
     filters: dict[str, Any] = {"email_account": email_account} if email_account else {}

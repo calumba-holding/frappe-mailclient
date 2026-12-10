@@ -264,10 +264,13 @@ def _uid_token(text: str) -> int | None:
     return None
 
 
-def imap_examine(imap: Any, folder: str) -> bool:
-    """Read-only SELECT (EXAMINE): verification and lookup never change server state."""
-    status, _ = imap.select(quote_imap_mailbox(folder), readonly=True)
-    return bool(status == "OK")
+def imap_examine(imap: Any, folder: str) -> int | None:
+    """Read-only SELECT (EXAMINE); returns the message count, None if the folder can't be opened."""
+    status, data = imap.select(quote_imap_mailbox(folder), readonly=True)
+    if status != "OK":
+        return None
+    count = decode_imap_bytes((data or [b"0"])[0] or b"0").strip()
+    return int(count) if count.isdigit() else 0
 
 
 def imap_fetch_message_ids(imap: Any, uid_set: str) -> dict[int, str]:
@@ -290,17 +293,6 @@ def imap_fetch_message_ids(imap: Any, uid_set: str) -> dict[int, str]:
         raw = part[1] if isinstance(part[1], bytes) else str(part[1]).encode()
         out[uid] = normalize_message_id(BytesHeaderParser().parsebytes(raw).get("Message-ID"))
     return out
-
-
-def imap_search_message_id(imap: Any, message_id: str) -> list[int]:
-    """UIDs in the selected folder whose Message-ID header contains <message_id>."""
-    needle = f"<{normalize_message_id(message_id)}>"
-    if needle == "<>" or not needle.isascii() or any(ch in needle for ch in '"\\'):
-        return []
-    status, data = imap.uid("SEARCH", "HEADER", "Message-ID", f'"{needle}"')
-    if status != "OK":
-        return []
-    return [int(tok) for raw in data or [] if raw for tok in decode_imap_bytes(raw).split() if tok.isdigit()]
 
 
 def imap_ensure_folder(imap: Any, folder_name: str, existing: set[str] | None = None) -> None:

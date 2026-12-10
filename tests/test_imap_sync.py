@@ -355,9 +355,6 @@ class FakeServerImap:
                     header = f"Message-ID: <{box[uid]}>\r\n\r\n".encode()
                     data += [(f"{seq} (UID {uid} BODY[HEADER.FIELDS (MESSAGE-ID)] {{{len(header)}}}".encode(), header), b")"]
             return "OK", data
-        if command == "SEARCH":
-            needle = args[2].strip('"')
-            return "OK", [" ".join(str(u) for u, m in box.items() if f"<{m}>" == needle).encode()]
         return "OK", [None]
 
     def response(self, code: str) -> tuple[str, list[Any]]:
@@ -490,7 +487,7 @@ def test_backfill_dry_run_counts_without_writes_or_enqueues(backfill_env: tuple[
     report = mod.backfill_imap_state()
     assert report["dry_run"] is True and report["jobs"] == 0
     assert env["enqueue"] == [] and env["writes"] == []
-    assert env["imap"].writes() == []  # only LIST, EXAMINE, UID FETCH BODY.PEEK, UID SEARCH
+    assert env["imap"].writes() == []  # only LIST, EXAMINE, UID FETCH BODY.PEEK
     acct = report["accounts"]["Acct"]
     assert acct["identity"] == {"verified": 3, "looked_up": 1}  # C3 has no uid, found in Trash by Message-ID
     assert acct["lookup_by_message_id"] == 1
@@ -636,7 +633,9 @@ def test_verified_uid_moves_without_lookup(writeback_env: Any) -> None:
     )
     assert move == {"moved": 1}
     assert ("UID", "COPY", "4", '"Archive"') in writeback_env.imap.calls
-    assert not any(c[:2] == ("UID", "SEARCH") for c in writeback_env.imap.calls)
+    assert [c for c in writeback_env.imap.calls if c[0] == "UID" and c[1] == "FETCH"] == [
+        ("UID", "FETCH", "4", "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+    ]
 
 
 def test_fetch_parser_reads_uid_after_literal() -> None:
