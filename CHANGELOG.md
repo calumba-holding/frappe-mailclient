@@ -18,6 +18,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - **imap:** Archive/Trash/Snoozed folders resolve against the server LIST (RFC 6154 special-use, then exact name, honoring `INBOX.` prefix and delimiter) instead of creating wrong top-level folders.
 - **imap:** failed moves and flag stores, and moves without COPYUID, are written to Error Log; COPY fallback uses `UID EXPUNGE` when UIDPLUS is available.
+- **imap:** writeback verifies each message by Message-ID before any STORE/MOVE/COPY (Frappe core stores per-folder UIDs but leaves `Communication.imap_folder` empty); on mismatch or missing uid it searches all known folders, uses a unique hit and persists folder + uid, otherwise skips and logs to Error Log. The backfill plan reports `identity` and `lookup_by_message_id` counts.
+- **imap:** MOVE reads COPYUID from imaplib's untagged `OK` response, so moved messages keep their new UID.
 
 ## [0.1.1] - 2026-12-09
 
