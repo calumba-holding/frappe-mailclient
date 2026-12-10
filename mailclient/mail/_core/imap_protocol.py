@@ -312,6 +312,13 @@ def imap_ensure_folder(imap: Any, folder_name: str, existing: set[str] | None = 
     imap.create(quote_imap_mailbox(clean))
 
 
+def _untagged_copyuid(imap: Any) -> list[Any]:
+    """RFC 6851 MOVE sends COPYUID in an untagged OK, which imaplib files under "OK", not "COPYUID"."""
+    if not hasattr(imap, "response"):
+        return []
+    return [*(imap.response("COPYUID")[1] or []), *(imap.response("OK")[1] or [])]
+
+
 def imap_move_uid(
     imap: Any,
     *,
@@ -336,14 +343,12 @@ def imap_move_uid(
     if supports_move:
         move_status, move_data = imap.uid("MOVE", str(uid), quoted_dst)
         if move_status == "OK":
-            untagged = imap.response("COPYUID")[1] if hasattr(imap, "response") else []
-            return extract_copyuid_new_uid(list(move_data or []) + list(untagged or []), uid)
+            return extract_copyuid_new_uid(list(move_data or []) + _untagged_copyuid(imap), uid)
 
     copy_status, copy_data = imap.uid("COPY", str(uid), quoted_dst)
     if copy_status != "OK":
         raise ImapWritebackError(f"UID COPY {uid} from {src} to {dst} failed ({copy_status}).")
-    untagged_copy = imap.response("COPYUID")[1] if hasattr(imap, "response") else []
-    new_uid = extract_copyuid_new_uid(list(copy_data or []) + list(untagged_copy or []), uid)
+    new_uid = extract_copyuid_new_uid(list(copy_data or []) + _untagged_copyuid(imap), uid)
     store_status, _ = imap.uid("STORE", str(uid), "+FLAGS.SILENT", "(\\Deleted)")
     if store_status != "OK":
         raise ImapWritebackError(f"UID STORE \\Deleted {uid} in {src} failed after COPY ({store_status}).")

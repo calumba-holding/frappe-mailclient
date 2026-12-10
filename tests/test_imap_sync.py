@@ -111,6 +111,16 @@ def test_imap_move_falls_back_to_copy_delete_expunge() -> None:
     assert ("EXPUNGE",) in imap.calls
 
 
+def test_imap_move_reads_copyuid_from_untagged_ok() -> None:
+    class ImaplibStyleMove(FakeImapClient):
+        def uid(self, command: str, *args: str) -> tuple[str, list[Any]]:
+            self.calls.append(("UID", command, *args))
+            self._responses["OK"] = [b"[UIDVALIDITY 9] ok", f"[COPYUID 9 {args[0]} 14] Moved".encode()]
+            return "OK", [None]  # imaplib returns untagged FETCH data for MOVE, not the tagged text
+
+    assert imap_move_uid(ImaplibStyleMove(), uid=31, source_folder="INBOX", target_folder="Archive", supports_move=True) == 14
+
+
 def test_imap_flag_update_and_copyuid_parser() -> None:
     imap = FakeImapClient()
     assert imap_update_flag(imap, uid=19, folder="INBOX", flag="\\Seen", add=True) is True
