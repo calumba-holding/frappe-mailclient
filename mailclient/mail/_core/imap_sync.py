@@ -36,6 +36,7 @@ _STATE_ROLE: dict[str, SpecialFolderRole] = {
 }
 
 __all__ = [
+    "backfill_imap_state",
     "discover_imap_folders",
     "enqueue_imap_flag_sync",
     "enqueue_imap_inbound_split_move",
@@ -44,6 +45,7 @@ __all__ = [
     "list_imap_sync_configs",
     "match_inbound_split_folder",
     "resolve_inbound_folder_mapping",
+    "run_imap_backfill_batch",
     "run_imap_flag_sync",
     "run_imap_move_communication",
     "run_imap_triage_sync",
@@ -532,3 +534,197 @@ def run_imap_move_communication(
         if server and getattr(server, "imap", None):
             with contextlib.suppress(Exception):
                 server.imap.logout()
+
+
+BACKFILL_BATCH_SIZE = 50
+
+
+def _probe_special_folders(ea_doc: Any, cfg: dict[str, Any]) -> dict[str, str] | None:
+    """Read-only LIST to resolve Archive/Trash/Snoozed like run_imap_triage_sync does. None = unreachable."""
+    # A failed probe must raise, not count towards Frappe's auto-disable of the incoming account.
+    ea_doc.flags.validate_imap_pop_connection = True
+    server = None
+    try:
+        server = ea_doc.get_incoming_server(in_receive=True)
+        if not server or not getattr(server, "imap", None):
+            return None
+        entries = _list_folder_entries(server.imap)
+    except Exception:
+        return None
+    finally:
+        if server and getattr(server, "imap", None):
+            with contextlib.suppress(Exception):
+                server.imap.logout()
+    return {
+        state: resolve_special_folder(entries, role, str(cfg.get(role) or ""))
+        for state, role in _STATE_ROLE.items()
+    }
+
+
+def _group_comms_by_thread(
+    comms: list[dict[str, Any]], threads: list[dict[str, Any]]
+) -> dict[str, list[dict[str, Any]]]:
+    """Single-pass version of conversations.get_thread_communications for all threads of one account."""
+    thread_ids = {str(t["thread_id"]) for t in threads}
+    roots = {str(t["root_communication"]): str(t["thread_id"]) for t in threads if t.get("root_communication")}
+    owner: dict[str, str] = {}
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in comms:
+        name = str(row["name"])
+        msg_id = str(row.get("message_id") or "").strip().strip("<>")
+        in_reply = str(row.get("in_reply_to") or "")
+        tid = (
+            roots.get(name)
+            or (msg_id if msg_id in thread_ids else None)
+            or owner.get(in_reply)
+            or owner.get(in_reply.strip("<>"))
+        )
+        if not tid:
+            continue
+        owner[name] = tid
+        if msg_id:
+            owner[msg_id] = tid
+        grouped.setdefault(tid, []).append(row)
+    return grouped
+
+
+def backfill_imap_state(
+    email_account: str | None = None,
+    dry_run: bool = True,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """Replay folder state and read state that never reached IMAP (writeback was off before 2026-12-10).
+
+    Plans one item per thread: a \\Seen store if any user has the thread read (Mail User Thread Flag,
+    the UI's read state), and a move for received messages outside the folder of the thread's
+    archived/trashed/snoozed state. dry_run only counts (one read-only LIST per account); a real run
+    enqueues run_imap_backfill_batch jobs on the long queue. Safe to re-run: moved mail is skipped.
+    """
+    filters: dict[str, Any] = {"email_account": email_account} if email_account else {}
+    threads = frappe.get_all(
+        "Mail Thread State",
+        filters=filters,
+        fields=["thread_id", "email_account", "folder_state", "split_category", "root_communication"],
+        order_by="last_message_at desc",
+    )
+    seen_threads = {str(t) for t in frappe.get_all("Mail User Thread Flag", filters={"seen": 1}, pluck="thread_id")}
+
+    by_account: dict[str, list[dict[str, Any]]] = {}
+    for t in threads:
+        by_account.setdefault(str(t["email_account"]), []).append(t)
+
+    report: dict[str, Any] = {"dry_run": bool(dry_run), "accounts": {}, "jobs": 0}
+    budget = limit if limit and limit > 0 else None
+    for acct, acct_threads in sorted(by_account.items()):
+        stats: dict[str, Any] = {
+            "threads": 0,
+            "moves": {},
+            "already_in_target": 0,
+            "flags": 0,
+            "skipped": {},
+        }
+        report["accounts"][acct] = stats
+        skipped: dict[str, int] = stats["skipped"]
+        candidates = [
+            t for t in acct_threads if t["folder_state"] != "inbox" or str(t["thread_id"]) in seen_threads
+        ]
+        if not candidates:
+            continue
+        ea_doc = frappe.get_doc("Email Account", acct) if frappe.db.exists("Email Account", acct) else None
+        if not ea_doc or not getattr(ea_doc, "use_imap", 0) or not getattr(ea_doc, "email_server", None):
+            skipped["imap_disabled_threads"] = len(candidates)
+            continue
+        cfg = get_imap_sync_config(acct, check_access=False)
+        inbox = str(cfg.get("inbox_folder") or "INBOX")
+        targets: dict[str, str] | None = {}
+        if any(t["folder_state"] != "inbox" for t in candidates):
+            targets = _probe_special_folders(ea_doc, cfg)
+        comms = _group_comms_by_thread(
+            frappe.get_all(
+                "Communication",
+                filters={"email_account": acct, "communication_medium": "Email"},
+                fields=["name", "sent_or_received", "message_id", "in_reply_to", "uid", "imap_folder"],
+                order_by="communication_date asc, creation asc",
+            ),
+            acct_threads,
+        )
+
+        items: list[dict[str, Any]] = []
+        for t in candidates:
+            if budget is not None and budget <= 0:
+                break
+            tid = str(t["thread_id"])
+            state = str(t["folder_state"])
+            thread_comms = comms.get(tid, [])
+            with_uid = [c for c in thread_comms if int(c.get("uid") or 0) > 0]
+            if len(with_uid) < len(thread_comms):
+                skipped["no_uid"] = skipped.get("no_uid", 0) + len(thread_comms) - len(with_uid)
+            item = {"thread_id": tid, "folder_state": state, "move": False, "mark_read": False}
+
+            if state != "inbox":
+                to_move = [c for c in with_uid if c.get("sent_or_received") == "Received"]
+                target = None if targets is None else targets.get(state, "")
+                if target is None:
+                    skipped["imap_unreachable"] = skipped.get("imap_unreachable", 0) + len(to_move)
+                elif not target:
+                    key = f"no_target_folder:{state}"
+                    skipped[key] = skipped.get(key, 0) + len(to_move)
+                else:
+                    pending = [
+                        c for c in to_move if str(c.get("imap_folder") or inbox).lower() != target.lower()
+                    ]
+                    stats["already_in_target"] += len(to_move) - len(pending)
+                    if pending:
+                        stats["moves"][target] = stats["moves"].get(target, 0) + len(pending)
+                        item["move"] = True
+
+            if tid in seen_threads and with_uid:
+                stats["flags"] += len(with_uid)
+                item["mark_read"] = True
+
+            if item["move"] or item["mark_read"]:
+                items.append(item)
+                if budget is not None:
+                    budget -= 1
+
+        stats["threads"] = len(items)
+        if not dry_run:
+            for i in range(0, len(items), BACKFILL_BATCH_SIZE):
+                frappe.enqueue(
+                    "mailclient.mail._core.imap_sync.run_imap_backfill_batch",
+                    queue="long",
+                    timeout=3600,
+                    email_account=acct,
+                    items=items[i : i + BACKFILL_BATCH_SIZE],
+                )
+                report["jobs"] += 1
+
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return report
+
+
+def run_imap_backfill_batch(*, email_account: str, items: list[dict[str, Any]]) -> dict[str, int]:
+    """Flag first, then move, per thread, so the two never race on the same UID.
+
+    Re-checks state at run time: a thread re-triaged or marked unread since planning is left to live writeback.
+    """
+    totals = {"moved": 0, "updated": 0}
+    for item in items:
+        tid = str(item["thread_id"])
+        row = frappe.db.get_value(
+            "Mail Thread State", tid, ["folder_state", "split_category"], as_dict=True
+        )
+        if not row:
+            continue
+        if item.get("mark_read") and frappe.db.exists("Mail User Thread Flag", {"thread_id": tid, "seen": 1}):
+            totals["updated"] += run_imap_flag_sync(
+                email_account=email_account, thread_id=tid, action="mark_read"
+            )["updated"]
+        if item.get("move") and row["folder_state"] == item["folder_state"]:
+            totals["moved"] += run_imap_triage_sync(
+                email_account=email_account,
+                thread_id=tid,
+                folder_state=row["folder_state"],
+                split_category=row["split_category"] or "primary",
+            )["moved"]
+    return totals

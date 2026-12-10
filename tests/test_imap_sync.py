@@ -311,3 +311,173 @@ def test_move_failure_and_missing_copyuid_write_error_log(sync_mod: tuple[Any, d
     assert mod._move_communication(NoUidPlusImap(), set(), "Acct", comm, "INBOX", "Archive") is True
     assert len(log["errors"]) == 2
     assert log["set_value"][-1][2] == {"imap_folder": "Archive", "uid": 0}
+
+
+class FakeListImap:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def list(self, *_args: Any) -> tuple[str, list[bytes]]:
+        self.calls.append("LIST")
+        return "OK", [
+            b'(\\HasNoChildren) "/" "INBOX"',
+            b'(\\HasNoChildren \\Archive) "/" "Archive"',
+            b'(\\HasNoChildren \\Trash) "/" "Trash"',
+        ]
+
+    def logout(self) -> None:
+        self.calls.append("LOGOUT")
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"backfill planning must not call IMAP {name}")
+
+
+@pytest.fixture
+def backfill_env(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, dict[str, Any]]:
+    imap = FakeListImap()
+    env: dict[str, Any] = {"enqueue": [], "writes": [], "imap": imap}
+    threads = [
+        # archived, one message still in INBOX (imap_folder NULL), one already in Archive
+        {"thread_id": "T-ARCH", "email_account": "Acct", "folder_state": "archived",
+         "split_category": "primary", "root_communication": "C1"},
+        {"thread_id": "T-TRASH", "email_account": "Acct", "folder_state": "trashed",
+         "split_category": "primary", "root_communication": "C3"},
+        {"thread_id": "T-READ", "email_account": "Acct", "folder_state": "inbox",
+         "split_category": "primary", "root_communication": "C4"},
+        {"thread_id": "T-UNREAD", "email_account": "Acct", "folder_state": "inbox",
+         "split_category": "primary", "root_communication": "C5"},
+        {"thread_id": "T-POP", "email_account": "Pop", "folder_state": "archived",
+         "split_category": "primary", "root_communication": "P1"},
+    ]
+    comms = {
+        "Acct": [
+            {"name": "C1", "sent_or_received": "Received", "message_id": "<T-ARCH>", "in_reply_to": "",
+             "uid": 11, "imap_folder": None},
+            {"name": "C2", "sent_or_received": "Received", "message_id": "<m2>", "in_reply_to": "<T-ARCH>",
+             "uid": 12, "imap_folder": "Archive"},
+            {"name": "C3", "sent_or_received": "Received", "message_id": "<T-TRASH>", "in_reply_to": "",
+             "uid": 0, "imap_folder": None},
+            {"name": "C4", "sent_or_received": "Received", "message_id": "<T-READ>", "in_reply_to": "",
+             "uid": 14, "imap_folder": None},
+            {"name": "C4b", "sent_or_received": "Sent", "message_id": "<m4b>", "in_reply_to": "C4",
+             "uid": 15, "imap_folder": "Sent"},
+            {"name": "C5", "sent_or_received": "Received", "message_id": "<T-UNREAD>", "in_reply_to": "",
+             "uid": 16, "imap_folder": None},
+        ],
+        "Pop": [{"name": "P1", "sent_or_received": "Received", "message_id": "<T-POP>", "in_reply_to": "",
+                 "uid": 1, "imap_folder": None}],
+    }
+    seen_rows = [{"thread_id": "T-READ", "user": "a@x", "seen": 1}, {"thread_id": "T-UNREAD", "user": "a@x", "seen": 0}]
+
+    class Account:
+        def __init__(self, name: str) -> None:
+            self.use_imap = 1 if name == "Acct" else 0
+            self.email_server = "imap.example"
+            self.flags = types.SimpleNamespace()
+
+        def get_incoming_server(self, in_receive: bool = False) -> Any:
+            assert self.flags.validate_imap_pop_connection is True
+            return types.SimpleNamespace(imap=imap)
+
+    def get_all(doctype: str, filters: Any = None, fields: Any = None, pluck: str = "", **_kw: Any) -> list[Any]:
+        filters = filters or {}
+        if doctype == "Mail Thread State":
+            return [t for t in threads if all(t[k] == v for k, v in filters.items())]
+        if doctype == "Mail User Thread Flag":
+            return [r[pluck] for r in seen_rows if all(r[k] == v for k, v in filters.items())]
+        if doctype == "Communication":
+            return [dict(c) for c in comms[filters["email_account"]]]
+        raise AssertionError(doctype)
+
+    class FakeDB:
+        def get_value(self, doctype: str, name: Any, *_a: Any, **_kw: Any) -> Any:
+            if doctype == "Mail Thread State":
+                t = next((t for t in threads if t["thread_id"] == name), None)
+                return dict(t) if t else None
+            return None
+
+        def exists(self, doctype: str, name: Any) -> bool:
+            if doctype == "Email Account":
+                return name in ("Acct", "Pop")
+            if doctype == "Mail User Thread Flag":
+                return any(r["thread_id"] == name["thread_id"] and r["seen"] for r in seen_rows)
+            return False
+
+        def set_value(self, *args: Any, **_kw: Any) -> None:
+            env["writes"].append(args)
+
+        def commit(self) -> None:
+            env["writes"].append("commit")
+
+    fake: Any = types.ModuleType("frappe")
+    fake.db = FakeDB()
+    fake.get_all = get_all
+    fake.get_doc = lambda doctype, name: Account(name)
+    fake.enqueue = lambda method, **kw: env["enqueue"].append((method, kw))
+    fake.log_error = lambda **kw: None
+    monkeypatch.setitem(sys.modules, "frappe", fake)
+    sys.modules.pop("mailclient.mail._core.imap_sync", None)
+    import mailclient.mail._core.imap_sync as mod
+
+    monkeypatch.setattr(mod, "frappe", fake)
+    env["threads"] = threads
+    return mod, env
+
+
+def test_backfill_dry_run_counts_without_writes_or_enqueues(backfill_env: tuple[Any, dict[str, Any]]) -> None:
+    mod, env = backfill_env
+    report = mod.backfill_imap_state()
+    assert report["dry_run"] is True and report["jobs"] == 0
+    assert env["enqueue"] == [] and env["writes"] == []
+    assert env["imap"].calls == ["LIST", "LOGOUT"]
+    acct = report["accounts"]["Acct"]
+    assert acct["moves"] == {"Archive": 1}  # C1 moves, C2 is already in Archive
+    assert acct["already_in_target"] == 1
+    assert acct["flags"] == 2  # T-READ: C4 + C4b; T-UNREAD is not read
+    assert acct["skipped"] == {"no_uid": 1}  # C3 in the trashed thread
+    assert acct["threads"] == 2
+    assert report["accounts"]["Pop"]["skipped"] == {"imap_disabled_threads": 1}
+
+
+def test_backfill_real_run_enqueues_batches_and_respects_limit(backfill_env: tuple[Any, dict[str, Any]]) -> None:
+    mod, env = backfill_env
+    report = mod.backfill_imap_state(email_account="Acct", dry_run=False)
+    assert report["jobs"] == 1 and env["writes"] == []
+    method, kw = env["enqueue"][0]
+    assert method == "mailclient.mail._core.imap_sync.run_imap_backfill_batch"
+    assert kw["queue"] == "long" and kw["email_account"] == "Acct"
+    assert [(i["thread_id"], i["move"], i["mark_read"]) for i in kw["items"]] == [
+        ("T-ARCH", True, False),
+        ("T-READ", False, True),
+    ]
+    env["enqueue"].clear()
+    assert mod.backfill_imap_state(dry_run=False, limit=1)["accounts"]["Acct"]["threads"] == 1
+    assert len(env["enqueue"][0][1]["items"]) == 1
+
+
+def test_backfill_batch_flags_then_moves_and_skips_changed_threads(
+    backfill_env: tuple[Any, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod, _env = backfill_env
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(mod, "run_imap_flag_sync", lambda **kw: calls.append(("flag", kw["thread_id"])) or {"updated": 1})
+    monkeypatch.setattr(mod, "run_imap_triage_sync", lambda **kw: calls.append(("move", kw["thread_id"])) or {"moved": 1})
+    items = [
+        {"thread_id": "T-READ", "folder_state": "archived", "move": True, "mark_read": True},  # now inbox: no move
+        {"thread_id": "T-ARCH", "folder_state": "archived", "move": True, "mark_read": True},  # no seen row: no flag
+        {"thread_id": "GONE", "folder_state": "archived", "move": True, "mark_read": True},
+    ]
+    assert mod.run_imap_backfill_batch(email_account="Acct", items=items) == {"moved": 1, "updated": 1}
+    assert calls == [("flag", "T-READ"), ("move", "T-ARCH")]
+
+
+def test_backfill_read_source_is_the_ui_flag_table() -> None:
+    import inspect
+    from pathlib import Path
+
+    from mailclient.mail._core import imap_sync
+
+    ui_source = Path(imap_sync.__file__).with_name("conversations.py").read_text()
+    get_user_flags = ui_source[ui_source.index("def get_user_flags") : ui_source.index("def upsert_user_flag")]
+    assert '"Mail User Thread Flag"' in get_user_flags and '"seen"' in get_user_flags
+    assert '"Mail User Thread Flag", filters={"seen": 1}' in inspect.getsource(imap_sync.backfill_imap_state)
