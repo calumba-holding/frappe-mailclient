@@ -12,6 +12,8 @@ from mailclient.mail._core.accounts import assert_account_access, is_agent_user,
 from mailclient.mail._core.errors import PolicyDeniedError, ValidationError
 from mailclient.mail._core.imap_protocol import (
     ImapFolderEntry,
+    ImapWritebackError,
+    SpecialFolderRole,
     decode_imap_bytes,
     default_imap_sync_config,
     detect_special_folders,
@@ -20,12 +22,18 @@ from mailclient.mail._core.imap_protocol import (
     match_inbound_split_folder,
     parse_imap_list_line,
     resolve_inbound_folder_mapping,
+    resolve_special_folder,
     sanitize_custom_rules,
     sanitize_imap_sync_config,
 )
 from mailclient.mail._core.triage_policy import ActorVia, FlagActionKind, FolderState, SplitCategory
 
 IMAP_SYNC_CONFIG_KEY = "mailclient_imap_sync_config"
+_STATE_ROLE: dict[str, SpecialFolderRole] = {
+    "archived": "archive_folder",
+    "trashed": "trash_folder",
+    "snoozed": "snoozed_folder",
+}
 
 __all__ = [
     "discover_imap_folders",
@@ -59,6 +67,13 @@ def _parse_capabilities(imap: Any) -> set[str]:
     return caps
 
 
+def _list_folder_entries(imap: Any) -> list[ImapFolderEntry]:
+    status, raw_lines = imap.list('""', "*")
+    if status != "OK":
+        raise ImapWritebackError(f"IMAP LIST failed ({status}).")
+    return [e for e in (parse_imap_list_line(line) for line in raw_lines or []) if e is not None]
+
+
 def get_imap_sync_config(
     email_account: str,
     *,
@@ -90,7 +105,7 @@ def list_imap_sync_configs(user: str | None = None) -> dict[str, dict[str, Any]]
 
 
 def _sync_email_account_imap_folders(email_account: str, config: dict[str, Any]) -> None:
-    if config.get("mode") == "off" or not frappe.db.exists("Email Account", email_account):
+    if not frappe.db.exists("Email Account", email_account):
         return
     ea_doc = frappe.get_doc("Email Account", email_account)
     if not getattr(ea_doc, "use_imap", 0):
@@ -220,14 +235,10 @@ def discover_imap_folders(
     imap = server.imap
     try:
         caps = _parse_capabilities(imap)
-        status, raw_lines = imap.list('""', "*")
-        if status != "OK":
-            raise ValidationError(f"IMAP LIST failed for '{email_account}'.")
-        entries: list[ImapFolderEntry] = []
-        for raw_line in raw_lines or []:
-            parsed = parse_imap_list_line(raw_line)
-            if parsed is not None:
-                entries.append(parsed)
+        try:
+            entries = _list_folder_entries(imap)
+        except ImapWritebackError as exc:
+            raise ValidationError(f"IMAP LIST failed for '{email_account}'.") from exc
     finally:
         with contextlib.suppress(Exception):
             imap.logout()
@@ -259,12 +270,9 @@ def _target_folder_for_state(
     folder_state: FolderState,
     split_category: SplitCategory,
 ) -> str:
-    if folder_state == "archived":
-        return str(config.get("archive_folder") or "Archive")
-    if folder_state == "trashed":
-        return str(config.get("trash_folder") or "Trash")
-    if folder_state == "snoozed":
-        return str(config.get("snoozed_folder") or "Snoozed")
+    role = _STATE_ROLE.get(folder_state)
+    if role:
+        return str(config.get(role) or "")
     if config.get("mode") == "full_with_splits":
         split_folders = config.get("split_folders") or {}
         if isinstance(split_folders, dict):
@@ -281,9 +289,6 @@ def enqueue_imap_triage_sync(
     folder_state: FolderState,
     split_category: SplitCategory,
 ) -> None:
-    cfg = get_imap_sync_config(email_account, check_access=False)
-    if cfg.get("mode") == "off":
-        return
     frappe.enqueue(
         "mailclient.mail._core.imap_sync.run_imap_triage_sync",
         queue="short",
@@ -302,9 +307,6 @@ def enqueue_imap_flag_sync(
     action: FlagActionKind,
 ) -> None:
     if action in ("pin", "unpin"):
-        return
-    cfg = get_imap_sync_config(email_account, check_access=False)
-    if cfg.get("mode") == "off":
         return
     frappe.enqueue(
         "mailclient.mail._core.imap_sync.run_imap_flag_sync",
@@ -335,6 +337,44 @@ def enqueue_imap_inbound_split_move(
     )
 
 
+def _move_communication(
+    imap: Any,
+    caps: set[str],
+    email_account: str,
+    comm: dict[str, Any],
+    src_folder: str,
+    target_folder: str,
+) -> bool:
+    """Move one Communication's IMAP message and persist its new folder/UID. Failures go to Error Log."""
+    uid = int(comm["uid"])
+    title = f"IMAP move failed for {email_account} / {comm['name']}"
+    try:
+        new_uid = imap_move_uid(
+            imap,
+            uid=uid,
+            source_folder=src_folder,
+            target_folder=target_folder,
+            supports_move="MOVE" in caps,
+            supports_uidplus="UIDPLUS" in caps,
+        )
+    except ImapWritebackError as exc:
+        frappe.log_error(title=title, message=str(exc))
+        return False
+    if not new_uid:
+        # Moved, but the server sent no COPYUID: the old UID now points at nothing (or another message).
+        frappe.log_error(
+            title=f"IMAP move without COPYUID for {email_account} / {comm['name']}",
+            message=f"UID {uid} moved {src_folder} -> {target_folder}; new UID unknown, cleared locally.",
+        )
+    frappe.db.set_value(
+        "Communication",
+        str(comm["name"]),
+        {"imap_folder": target_folder, "uid": new_uid or 0},
+        update_modified=False,
+    )
+    return True
+
+
 def run_imap_triage_sync(
     *,
     email_account: str,
@@ -343,7 +383,7 @@ def run_imap_triage_sync(
     split_category: SplitCategory,
 ) -> dict[str, int]:
     cfg = get_imap_sync_config(email_account, check_access=False)
-    if cfg.get("mode") == "off" or not frappe.db.exists("Email Account", email_account):
+    if not frappe.db.exists("Email Account", email_account):
         return {"moved": 0}
     ea_doc = frappe.get_doc("Email Account", email_account)
     if not getattr(ea_doc, "use_imap", 0) or not getattr(ea_doc, "email_server", None):
@@ -368,24 +408,22 @@ def run_imap_triage_sync(
         if not server or not getattr(server, "imap", None):
             return {"moved": 0}
         imap = server.imap
-        supports_move = "MOVE" in _parse_capabilities(imap)
+        caps = _parse_capabilities(imap)
+        role = _STATE_ROLE.get(folder_state)
+        if role:
+            target_folder = resolve_special_folder(_list_folder_entries(imap), role, target_folder)
+        if not target_folder:
+            frappe.log_error(
+                title=f"IMAP triage sync skipped for {email_account} / {thread_id}",
+                message=f"No IMAP folder for '{folder_state}' found on the server; configure it in Settings.",
+            )
+            return {"moved": 0}
         for comm in candidates:
-            uid = int(comm["uid"])
             src_folder = str(comm.get("imap_folder") or cfg.get("inbox_folder") or "INBOX")
             if src_folder.lower() == target_folder.lower():
                 continue
-            new_uid = imap_move_uid(
-                imap,
-                uid=uid,
-                source_folder=src_folder,
-                target_folder=target_folder,
-                supports_move=supports_move,
-            )
-            updates: dict[str, Any] = {"imap_folder": target_folder}
-            if new_uid is not None and new_uid > 0:
-                updates["uid"] = new_uid
-            frappe.db.set_value("Communication", str(comm["name"]), updates, update_modified=False)
-            moved += 1
+            if _move_communication(imap, caps, email_account, comm, src_folder, target_folder):
+                moved += 1
         if moved > 0:
             frappe.db.commit()
     except Exception:
@@ -404,7 +442,7 @@ def run_imap_flag_sync(
     action: FlagActionKind,
 ) -> dict[str, int]:
     cfg = get_imap_sync_config(email_account, check_access=False)
-    if cfg.get("mode") == "off" or not frappe.db.exists("Email Account", email_account):
+    if not frappe.db.exists("Email Account", email_account):
         return {"updated": 0}
     ea_doc = frappe.get_doc("Email Account", email_account)
     if not getattr(ea_doc, "use_imap", 0) or not getattr(ea_doc, "email_server", None):
@@ -439,6 +477,11 @@ def run_imap_flag_sync(
             folder = str(comm.get("imap_folder") or cfg.get("inbox_folder") or "INBOX")
             if imap_update_flag(imap, uid=int(comm["uid"]), folder=folder, flag=flag, add=add):
                 updated += 1
+            else:
+                frappe.log_error(
+                    title=f"IMAP flag sync failed for {email_account} / {thread_id}",
+                    message=f"UID STORE {flag} add={add} on UID {comm['uid']} in {folder} was rejected.",
+                )
     except Exception:
         frappe.log_error(title=f"IMAP flag sync failed for {email_account} / {thread_id}")
     finally:
@@ -475,18 +518,11 @@ def run_imap_move_communication(
         if not server or not getattr(server, "imap", None):
             return {"moved": 0}
         imap = server.imap
-        supports_move = "MOVE" in _parse_capabilities(imap)
-        new_uid = imap_move_uid(
-            imap,
-            uid=uid,
-            source_folder=src_folder,
-            target_folder=target_folder,
-            supports_move=supports_move,
-        )
-        updates: dict[str, Any] = {"imap_folder": target_folder}
-        if new_uid is not None and new_uid > 0:
-            updates["uid"] = new_uid
-        frappe.db.set_value("Communication", comm_name, updates, update_modified=False)
+        comm_row = {"name": comm_name, "uid": uid}
+        if not _move_communication(
+            imap, _parse_capabilities(imap), email_account, comm_row, src_folder, target_folder
+        ):
+            return {"moved": 0}
         frappe.db.commit()
         return {"moved": 1}
     except Exception:

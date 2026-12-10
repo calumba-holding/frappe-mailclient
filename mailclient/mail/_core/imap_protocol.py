@@ -8,7 +8,8 @@ from typing import Any, Literal
 from mailclient.mail._core.errors import ValidationError
 from mailclient.mail._core.triage_policy import FolderState, SplitCategory
 
-ImapSyncMode = Literal["off", "flags_and_triage", "full_with_splits"]
+ImapSyncMode = Literal["flags_and_triage", "full_with_splits"]
+SpecialFolderRole = Literal["archive_folder", "trash_folder", "snoozed_folder"]
 
 SPECIAL_USE_FLAGS = frozenset(
     {"\\archive", "\\trash", "\\sent", "\\junk", "\\drafts", "\\all", "\\flagged"}
@@ -23,13 +24,31 @@ class ImapFolderEntry:
     special_use: str | None
 
 
+class ImapWritebackError(RuntimeError):
+    """An IMAP server rejected a writeback command (SELECT, COPY, STORE)."""
+
+
+# Bare names the pre-autodetect config stored by default; they are only honored when the server has them.
+LEGACY_DEFAULT_FOLDERS: dict[str, str] = {
+    "archive_folder": "Archive",
+    "trash_folder": "Trash",
+    "snoozed_folder": "Snoozed",
+}
+_ROLE_SPECIAL_USE: dict[str, str] = {"archive_folder": "\\archive", "trash_folder": "\\trash"}
+_ROLE_NAMES: dict[str, tuple[str, ...]] = {
+    "archive_folder": ("archive", "archiv", "archives"),
+    "trash_folder": ("trash", "deleted items", "deleted messages", "papierkorb"),
+    "snoozed_folder": ("snoozed",),
+}
+
+
 def default_imap_sync_config() -> dict[str, Any]:
     return {
-        "mode": "off",
+        "mode": "flags_and_triage",
         "inbox_folder": "INBOX",
-        "archive_folder": "Archive",
-        "trash_folder": "Trash",
-        "snoozed_folder": "Snoozed",
+        "archive_folder": "",
+        "trash_folder": "",
+        "snoozed_folder": "",
         "split_folders": {
             "updates": "",
             "forums": "",
@@ -139,59 +158,67 @@ def parse_imap_list_line(raw_line: str | bytes) -> ImapFolderEntry | None:
     return ImapFolderEntry(name=name, delimiter=delimiter or "/", flags=flags, special_use=special_use)
 
 
+def _selectable(entries: list[ImapFolderEntry]) -> list[ImapFolderEntry]:
+    return [
+        e
+        for e in entries
+        if not ({f.lower() for f in e.flags} & {"\\noselect", "\\nonexistent"})
+    ]
+
+
+def resolve_special_folder(
+    entries: list[ImapFolderEntry],
+    role: SpecialFolderRole,
+    configured: str = "",
+) -> str:
+    """Resolve Archive/Trash/Snoozed against the server LIST (RFC 6154 SPECIAL-USE first, then name).
+
+    Returns "" when no Archive/Trash folder exists; a missing Snoozed folder is placed under the
+    server's personal hierarchy (e.g. INBOX.Snoozed) so it can be created there.
+    """
+    selectable = _selectable(entries)
+    by_lower = {e.name.lower(): e.name for e in selectable}
+    wanted = configured.strip()
+    if wanted and (wanted.lower() in by_lower or wanted != LEGACY_DEFAULT_FOLDERS[role]):
+        return by_lower.get(wanted.lower(), wanted)
+
+    special = _ROLE_SPECIAL_USE.get(role)
+    if special:
+        hit = next((e.name for e in selectable if e.special_use == special), "")
+        if hit:
+            return hit
+
+    names = _ROLE_NAMES[role]
+    candidates: list[tuple[int, int, str]] = []
+    for e in selectable:
+        parent, _, leaf = e.name.rpartition(e.delimiter) if e.delimiter else ("", "", e.name)
+        if leaf.lower() in names and parent.lower() in ("", "inbox"):
+            candidates.append((names.index(leaf.lower()), len(e.name), e.name))
+    if candidates:
+        return min(candidates)[2]
+
+    if role != "snoozed_folder":
+        return ""
+    inbox = next((e for e in selectable if e.name.lower() == "inbox"), None)
+    if inbox and inbox.delimiter:
+        prefix = f"{inbox.name}{inbox.delimiter}".lower()
+        if any(e.name.lower().startswith(prefix) for e in selectable):
+            return f"{inbox.name}{inbox.delimiter}Snoozed"
+    return "Snoozed"
+
+
 def detect_special_folders(entries: list[ImapFolderEntry]) -> dict[str, Any]:
-    selectable: list[ImapFolderEntry] = []
-    for entry in entries:
-        lower_flags = {f.lower() for f in entry.flags}
-        if "\\noselect" in lower_flags or "\\nonexistent" in lower_flags:
-            continue
-        selectable.append(entry)
-
+    selectable = _selectable(entries)
     delimiter = next((e.delimiter for e in selectable if e.delimiter), "/")
-    folder_names = [e.name for e in selectable]
-
     inbox = next((e.name for e in selectable if e.name.lower() == "inbox"), "INBOX")
-
-    archive = next((e.name for e in selectable if e.special_use == "\\archive"), "")
-    if not archive:
-        archive = next(
-            (
-                e.name
-                for e in selectable
-                if e.name.lower() in ("archive", "archiv", "inbox/archive", "inbox.archive", "[gmail]/all mail")
-            ),
-            "Archive",
-        )
-
-    trash = next((e.name for e in selectable if e.special_use == "\\trash"), "")
-    if not trash:
-        trash = next(
-            (
-                e.name
-                for e in selectable
-                if e.name.lower()
-                in ("trash", "deleted items", "deleted messages", "papierkorb", "inbox/trash", "[gmail]/trash")
-            ),
-            "Trash",
-        )
-
-    snoozed = next(
-        (
-            e.name
-            for e in selectable
-            if e.name.lower() in ("snoozed", "inbox/snoozed", "inbox.snoozed")
-        ),
-        "Snoozed",
-    )
-
     return {
         "delimiter": delimiter,
-        "folders": folder_names,
+        "folders": [e.name for e in selectable],
         "suggested": {
             "inbox_folder": inbox,
-            "archive_folder": archive,
-            "trash_folder": trash,
-            "snoozed_folder": snoozed,
+            "archive_folder": resolve_special_folder(entries, "archive_folder"),
+            "trash_folder": resolve_special_folder(entries, "trash_folder"),
+            "snoozed_folder": resolve_special_folder(entries, "snoozed_folder"),
         },
     }
 
@@ -238,6 +265,7 @@ def imap_move_uid(
     source_folder: str,
     target_folder: str,
     supports_move: bool,
+    supports_uidplus: bool = False,
 ) -> int | None:
     src = sanitize_folder_name(source_folder, "INBOX")
     dst = sanitize_folder_name(target_folder)
@@ -246,7 +274,7 @@ def imap_move_uid(
 
     status, _ = imap.select(quote_imap_mailbox(src), readonly=False)
     if status != "OK":
-        return None
+        raise ImapWritebackError(f"SELECT {src} failed ({status}).")
 
     imap_ensure_folder(imap, dst)
     quoted_dst = quote_imap_mailbox(dst)
@@ -259,11 +287,18 @@ def imap_move_uid(
 
     copy_status, copy_data = imap.uid("COPY", str(uid), quoted_dst)
     if copy_status != "OK":
-        return None
+        raise ImapWritebackError(f"UID COPY {uid} from {src} to {dst} failed ({copy_status}).")
     untagged_copy = imap.response("COPYUID")[1] if hasattr(imap, "response") else []
     new_uid = extract_copyuid_new_uid(list(copy_data or []) + list(untagged_copy or []), uid)
-    imap.uid("STORE", str(uid), "+FLAGS.SILENT", "(\\Deleted)")
-    imap.expunge()
+    store_status, _ = imap.uid("STORE", str(uid), "+FLAGS.SILENT", "(\\Deleted)")
+    if store_status != "OK":
+        raise ImapWritebackError(f"UID STORE \\Deleted {uid} in {src} failed after COPY ({store_status}).")
+    if supports_uidplus:
+        # RFC 4315 UID EXPUNGE removes only this message.
+        imap.uid("EXPUNGE", str(uid))
+    else:
+        # ponytail: plain EXPUNGE also purges other \Deleted messages in src; unavoidable without UIDPLUS.
+        imap.expunge()
     return new_uid
 
 
@@ -313,12 +348,8 @@ def sanitize_custom_rules(raw: Any) -> list[dict[str, Any]]:
 
 
 def _parse_sync_mode(raw: Any) -> ImapSyncMode:
-    text = str(raw or "off")
-    if text == "flags_and_triage":
-        return "flags_and_triage"
-    if text == "full_with_splits":
-        return "full_with_splits"
-    return "off"
+    # Writeback is always on: legacy "off" and unknown values fall back to flags_and_triage.
+    return "full_with_splits" if raw == "full_with_splits" else "flags_and_triage"
 
 
 def sanitize_imap_sync_config(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -337,9 +368,9 @@ def sanitize_imap_sync_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     return {
         "mode": mode,
         "inbox_folder": sanitize_folder_name(raw.get("inbox_folder"), "INBOX"),
-        "archive_folder": sanitize_folder_name(raw.get("archive_folder"), "Archive"),
-        "trash_folder": sanitize_folder_name(raw.get("trash_folder"), "Trash"),
-        "snoozed_folder": sanitize_folder_name(raw.get("snoozed_folder"), "Snoozed"),
+        "archive_folder": sanitize_folder_name(raw.get("archive_folder"), ""),
+        "trash_folder": sanitize_folder_name(raw.get("trash_folder"), ""),
+        "snoozed_folder": sanitize_folder_name(raw.get("snoozed_folder"), ""),
         "split_folders": {
             "updates": sanitize_folder_name(raw_splits.get("updates"), ""),
             "forums": sanitize_folder_name(raw_splits.get("forums"), ""),
