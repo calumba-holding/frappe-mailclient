@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
-import { Lock, Paperclip, Send, Undo2, X } from "lucide-vue-next";
+import { Lock, Maximize2, Minimize2, Paperclip, Send, Undo2, X } from "lucide-vue-next";
 import { buildReplyBody, composerTitle, htmlToText, splitRecipients, textToHtml } from "@/client/compose";
 import type { AttachmentRef } from "@/client/types";
 import { useMailStore } from "@/stores/mail";
@@ -15,7 +15,10 @@ const attachments = ref<AttachmentRef[]>([]);
 // Thread-listed drafts omit attachments; only send the list when we actually loaded it.
 const attachmentsKnown = ref<boolean>(false);
 const countdown = ref<number>(0);
+// Desktop only: large centered dialog by default, small bottom-right dock when minimized.
+const minimized = ref<boolean>(false);
 const bodyRef = ref<HTMLTextAreaElement | null>(null);
+const docked = computed(() => !store.isMobileViewport && minimized.value);
 let timerHandle: ReturnType<typeof setInterval> | null = null;
 
 function clearTimer(): void {
@@ -32,6 +35,7 @@ watch(
       clearTimer();
       return;
     }
+    minimized.value = false;
     const draft = store.activeDraft;
     const prefill = store.composePrefill;
     const conv = store.activeConversation;
@@ -138,13 +142,22 @@ onUnmounted(clearTimer);
 
 <template>
   <div
+    v-if="store.showComposer && !store.isMobileViewport && !minimized"
+    class="fixed inset-0 z-40 bg-black/25"
+    data-testid="composer-backdrop"
+  />
+  <div
     v-if="store.showComposer"
     class="fixed flex flex-col bg-white"
     :class="
       store.isMobileViewport
         ? 'inset-0 z-50 h-dvh w-full rounded-none'
-        : 'bottom-4 right-4 z-40 w-[560px] rounded-lg border border-[#d6d6d0] shadow-xl'
+        : minimized
+          ? 'bottom-4 right-4 z-40 w-[560px] rounded-lg border border-[#d6d6d0] shadow-xl'
+          : 'left-1/2 top-1/2 z-50 h-[88vh] w-[68vw] min-w-[640px] max-w-[1200px] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-[#d6d6d0] shadow-2xl'
     "
+    role="dialog"
+    :aria-label="title"
     data-testid="composer-sheet"
   >
     <div class="flex items-center justify-between border-b border-[#e5e5e0] bg-[#f6f6f3] px-4 py-2.5">
@@ -160,14 +173,28 @@ onUnmounted(clearTimer);
           {{ store.activeDraft.payload_sha256.slice(0, 12) }}
         </span>
       </div>
-      <button
-        type="button"
-        class="rounded p-1 text-[#5c5c57] hover:bg-[#e5e5e0]"
-        aria-label="Close composer"
-        @click="store.showComposer = false"
-      >
-        <X class="h-4 w-4" />
-      </button>
+      <div class="flex items-center gap-1">
+        <button
+          v-if="!store.isMobileViewport"
+          type="button"
+          class="rounded p-1 text-[#5c5c57] hover:bg-[#e5e5e0]"
+          :aria-label="minimized ? 'Expand composer' : 'Minimize composer'"
+          :title="minimized ? 'Expand' : 'Minimize'"
+          data-testid="composer-size-toggle"
+          @click="minimized = !minimized"
+        >
+          <Maximize2 v-if="minimized" class="h-4 w-4" />
+          <Minimize2 v-else class="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          class="rounded p-1 text-[#5c5c57] hover:bg-[#e5e5e0]"
+          aria-label="Close composer"
+          @click="store.showComposer = false"
+        >
+          <X class="h-4 w-4" />
+        </button>
+      </div>
     </div>
 
     <div class="space-y-2 border-b border-[#efefe9] px-4 py-2.5 text-[12.5px]">
@@ -221,7 +248,7 @@ onUnmounted(clearTimer);
           : 'Write your message. Press ⌘Enter to create a human Send Seal...'
       "
       class="w-full resize-none px-4 py-3 text-[13.5px] leading-relaxed text-[#141413] focus:outline-none"
-      :class="store.isMobileViewport ? 'min-h-0 flex-1' : ''"
+      :class="docked ? '' : 'min-h-0 flex-1'"
       data-testid="composer-body"
       @keydown.meta.enter.prevent="handleSealAndSend"
       @keydown.ctrl.enter.prevent="handleSealAndSend"
