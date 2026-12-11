@@ -47,16 +47,17 @@ class FakeImapClient:
         if command == self.fail:
             return "NO", [b"Rejected"]
         if command in ("MOVE", "COPY"):
-            old_uid = args[0]
-            self._responses["COPYUID"] = [f"12345 {old_uid} {self.copyuid_value}".encode()]
-            return "OK", [f"[COPYUID 12345 {old_uid} {self.copyuid_value}] Done".encode()]
+            # Like imaplib: the tagged "OK [COPYUID 12345 old new]" text is dropped, its code data filed
+            # under "COPYUID" without the marker, and UID MOVE/COPY return the absent FETCH data [None].
+            self._responses["COPYUID"] = [f"12345 {args[0]} {self.copyuid_value}".encode()]
+            return "OK", [None]
         return "OK", [b"Done"]
 
     def expunge(self) -> tuple[str, list[bytes]]:
         raise AssertionError("plain EXPUNGE purges every \\Deleted message in the folder")
 
-    def response(self, code: str) -> tuple[str, list[bytes]]:
-        return code, self._responses.get(code, [])
+    def response(self, code: str) -> tuple[str, list[Any]]:
+        return code, self._responses.pop(code, [None])
 
 
 def test_parse_stalwart_special_use_list_and_detect() -> None:
@@ -325,9 +326,11 @@ class FakeServerImap:
 
     capabilities = ("IMAP4REV1", "AUTH=PLAIN")  # imaplib's pre-login list: must never be trusted
 
-    def __init__(self, boxes: dict[str, dict[int, str]], caps: bytes = b"IMAP4rev1") -> None:
+    def __init__(self, boxes: dict[str, dict[int, str]], caps: bytes = b"IMAP4rev1", copyuid: bool = True) -> None:
         self.boxes = boxes
         self.caps = caps
+        self.copyuid = copyuid
+        self.codes: dict[str, list[bytes]] = {}
         self.selected = ""
         self.calls: list[tuple[Any, ...]] = []
 
@@ -359,10 +362,16 @@ class FakeServerImap:
                     header = f"Message-ID: <{box[uid]}>\r\n\r\n".encode()
                     data += [(f"{seq} (UID {uid} BODY[HEADER.FIELDS (MESSAGE-ID)] {{{len(header)}}}".encode(), header), b")"]
             return "OK", data
+        if command in ("COPY", "MOVE"):
+            dst = self.boxes[args[1].strip('"')]
+            new_uid = max(dst, default=100) + 1
+            dst[new_uid] = box.pop(int(args[0])) if command == "MOVE" else box[int(args[0])]
+            if self.copyuid:  # tagged OK [COPYUID ...], as imaplib files it
+                self.codes["COPYUID"] = [f"9 {args[0]} {new_uid}".encode()]
         return "OK", [None]
 
     def response(self, code: str) -> tuple[str, list[Any]]:
-        return code, []
+        return code, self.codes.pop(code, [None])
 
     def logout(self) -> None:
         self.calls.append(("LOGOUT",))
@@ -664,3 +673,28 @@ def test_post_login_capabilities_pick_uid_move(writeback_env: Any) -> None:
     assert ("CAPABILITY",) in writeback_env.imap.calls
     assert ("UID", "MOVE", "4", '"Archive"') in writeback_env.imap.calls
     assert not [c for c in writeback_env.imap.calls if c[0] == "UID" and c[1] in ("COPY", "STORE", "EXPUNGE")]
+
+
+@pytest.mark.parametrize("caps", [b"IMAP4rev1 MOVE UIDPLUS", b"IMAP4rev1 UIDPLUS"])
+def test_tagged_copyuid_is_persisted(writeback_env: Any, caps: bytes) -> None:
+    writeback_env.imap = FakeServerImap({"INBOX": {4: "mine@x"}, "Archive": {}, "Deleted Items": {}}, caps=caps)
+    writeback_env.comms = [_received("C1", 4, "mine@x")]
+    writeback_env.mod.run_imap_triage_sync(
+        email_account="Acct", thread_id="T", folder_state="archived", split_category="primary"
+    )
+    assert writeback_env.set_value[-1][2] == {"imap_folder": "Archive", "uid": 101}
+    assert writeback_env.errors == []
+
+
+@pytest.mark.parametrize("caps", [b"IMAP4rev1 MOVE UIDPLUS", b"IMAP4rev1 UIDPLUS", b"IMAP4rev1"])
+def test_missing_copyuid_falls_back_to_message_id_in_target(writeback_env: Any, caps: bytes) -> None:
+    writeback_env.imap = FakeServerImap(
+        {"INBOX": {4: "mine@x"}, "Archive": {101: "other@x"}, "Deleted Items": {}}, caps=caps, copyuid=False
+    )
+    writeback_env.comms = [_received("C1", 4, "mine@x")]
+    move = writeback_env.mod.run_imap_triage_sync(
+        email_account="Acct", thread_id="T", folder_state="archived", split_category="primary"
+    )
+    assert move == {"moved": 1}
+    assert writeback_env.set_value[-1][2] == {"imap_folder": "Archive", "uid": 102}
+    assert writeback_env.errors == []

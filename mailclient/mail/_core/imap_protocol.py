@@ -307,11 +307,16 @@ def imap_ensure_folder(imap: Any, folder_name: str, existing: set[str] | None = 
     imap.create(quote_imap_mailbox(clean))
 
 
-def _untagged_copyuid(imap: Any) -> list[Any]:
-    """RFC 6851 MOVE sends COPYUID in an untagged OK, which imaplib files under "OK", not "COPYUID"."""
+def _copyuid_lines(imap: Any) -> list[Any]:
+    """COPYUID from the last UID COPY/MOVE, wherever imaplib filed it.
+
+    imaplib drops the tagged OK text but files any [CODE data] of a tagged or untagged OK under CODE, without
+    the "COPYUID" marker. RFC 6851 MOVE may also send it as an untagged OK, kept whole under "OK".
+    """
     if not hasattr(imap, "response"):
         return []
-    return [*(imap.response("COPYUID")[1] or []), *(imap.response("OK")[1] or [])]
+    coded = [f"COPYUID {decode_imap_bytes(raw)}" for raw in imap.response("COPYUID")[1] or [] if raw is not None]
+    return [*coded, *(imap.response("OK")[1] or [])]
 
 
 def imap_move_uid(
@@ -334,16 +339,17 @@ def imap_move_uid(
 
     imap_ensure_folder(imap, dst)
     quoted_dst = quote_imap_mailbox(dst)
+    _copyuid_lines(imap)  # drop stale COPYUID codes so they can't be read as this move's
 
     if supports_move:
         move_status, move_data = imap.uid("MOVE", str(uid), quoted_dst)
         if move_status == "OK":
-            return extract_copyuid_new_uid(list(move_data or []) + _untagged_copyuid(imap), uid)
+            return extract_copyuid_new_uid(list(move_data or []) + _copyuid_lines(imap), uid)
 
     copy_status, copy_data = imap.uid("COPY", str(uid), quoted_dst)
     if copy_status != "OK":
         raise ImapWritebackError(f"UID COPY {uid} from {src} to {dst} failed ({copy_status}).")
-    new_uid = extract_copyuid_new_uid(list(copy_data or []) + _untagged_copyuid(imap), uid)
+    new_uid = extract_copyuid_new_uid(list(copy_data or []) + _copyuid_lines(imap), uid)
     store_status, _ = imap.uid("STORE", str(uid), "+FLAGS.SILENT", "(\\Deleted)")
     if store_status != "OK":
         raise ImapWritebackError(f"UID STORE \\Deleted {uid} in {src} failed after COPY ({store_status}).")

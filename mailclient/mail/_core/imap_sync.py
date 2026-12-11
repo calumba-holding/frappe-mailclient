@@ -461,8 +461,13 @@ def _move_communication(
     except ImapWritebackError as exc:
         frappe.log_error(title=title, message=str(exc))
         return False
+    mid = normalize_message_id(comm.get("message_id"))
+    if not new_uid and mid and imap_examine(imap, target_folder):
+        # No COPYUID: find the moved message by Message-ID, accepted only if unique in the target folder.
+        found = [u for u, m in imap_fetch_message_ids(imap, "1:*").items() if m == mid]
+        new_uid = found[0] if len(found) == 1 else None
     if not new_uid:
-        # Moved, but the server sent no COPYUID: the old UID now points at nothing (or another message).
+        # Moved, but its new UID is unknown: the old UID now points at nothing (or another message).
         frappe.log_error(
             title=f"IMAP move without COPYUID for {email_account} / {comm['name']}",
             message=f"UID {uid} moved {src_folder} -> {target_folder}; new UID unknown, cleared locally.",
