@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import { Lock, Send, Undo2, X } from "lucide-vue-next";
-import { splitRecipients } from "@/client/compose";
+import { htmlToText, splitRecipients, textToHtml } from "@/client/compose";
 import { useMailStore } from "@/stores/mail";
 
 const store = useMailStore();
@@ -43,7 +43,7 @@ watch(
         "";
       toField.value = draft.recipients.join(", ");
       subjectField.value = draft.subject;
-      bodyField.value = draft.body_html.replaceAll("<p>", "").replaceAll("</p>", "\n").trim();
+      bodyField.value = htmlToText(draft.body_html);
     } else if (conv) {
       account.value = conv.thread.email_account;
       const lastInbound = conv.messages
@@ -69,12 +69,7 @@ const isQueued = computed(() => store.activeDraft?.draft_state === "queued_undo"
 
 async function handleSaveDraft(): Promise<{ name: string; payload_sha256: string } | null> {
   const recipients = splitRecipients(toField.value);
-  const paragraphs = bodyField.value
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => `<p>${line}</p>`)
-    .join("");
+  const paragraphs = textToHtml(bodyField.value);
   const saved = await store.saveDraft({
     email_account: account.value,
     thread_id: store.composePrefill ? null : (store.activeConversation?.thread.thread_id ?? null),
