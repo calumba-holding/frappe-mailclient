@@ -260,6 +260,7 @@ CONTRACT_SCHEMA: dict[str, Any] = {
                     "subject": {"type": "string"},
                     "body_html": {"type": "string"},
                     "rationale": {"type": "string"},
+                    "attachment_files": {"type": "array", "items": {"type": "string"}},
                 },
                 "additionalProperties": False,
             },

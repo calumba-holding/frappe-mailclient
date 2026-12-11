@@ -666,6 +666,24 @@ def get_conversation_detail(
         thread_id, {"seen": False, "starred": False, "pinned": False}
     )
 
+    attachments_by_comm: dict[str, list[dict[str, Any]]] = {}
+    comm_names = [str(c["name"]) for c in comms]
+    if comm_names:
+        for f in frappe.get_all(
+            "File",
+            filters={"attached_to_doctype": "Communication", "attached_to_name": ["in", comm_names]},
+            fields=["name", "file_name", "file_size", "attached_to_name"],
+            order_by="creation asc",
+            ignore_permissions=True,
+        ):
+            attachments_by_comm.setdefault(str(f["attached_to_name"]), []).append(
+                {
+                    "name": str(f["name"]),
+                    "file_name": str(f.get("file_name") or f["name"]),
+                    "file_size": int(f.get("file_size") or 0),
+                }
+            )
+
     messages: list[dict[str, Any]] = []
     for comm in comms:
         raw_html = str(comm.get("content") or comm.get("text_content") or "")
@@ -689,6 +707,7 @@ def get_conversation_detail(
                 "body_html": safe_html,
                 "untrusted_content": untrusted,
                 "has_attachment": bool(comm.get("has_attachment")),
+                "attachments": attachments_by_comm.get(str(comm["name"]), []),
             }
         )
 

@@ -147,6 +147,15 @@ def _ensure_comm(
     return str(comm.name)
 
 
+def _ensure_attachment(comm_name: str, file_name: str, content: bytes) -> None:
+    filters = {"attached_to_doctype": "Communication", "attached_to_name": comm_name, "file_name": file_name}
+    if not frappe.db.exists("File", filters):
+        frappe.get_doc({"doctype": "File", "is_private": 1, "content": content, **filters}).insert(
+            ignore_permissions=True
+        )
+    frappe.db.set_value("Communication", comm_name, "has_attachment", 1)
+
+
 def _purge_demo_mail_state() -> None:
     for dt in (
         "Mail Handoff",
@@ -272,7 +281,7 @@ def seed_demo_site(clean: bool = False) -> dict[str, Any]:
         content="<p>Quick addition: dock B accepts express pallets until 15:30 CET.</p>",
         in_reply_to=c1,
     )
-    _ensure_comm(
+    renewal_comm = _ensure_comm(
         message_id="msg-renewal-root@acmegmbh.example",
         email_account="Support",
         sender="lukas.brandt@acmegmbh.example",
@@ -284,6 +293,9 @@ def seed_demo_site(clean: bool = False) -> dict[str, Any]:
             "<p>Finance approved the Q4 renewal for EUR 48,000. Please link this thread to our renewal record "
             "and confirm activation date.</p>"
         ),
+    )
+    _ensure_attachment(
+        renewal_comm, "PO-48000-Q4.txt", b"Purchase order PO-48000 for Q4 enterprise renewal, EUR 48,000.\n"
     )
     _ensure_comm(
         message_id="msg-injection-test@untrusted.example",

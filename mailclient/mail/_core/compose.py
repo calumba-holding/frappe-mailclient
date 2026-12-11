@@ -75,6 +75,37 @@ def _recompute_payload_hash(doc: Any) -> str:
     )
 
 
+def _validate_attachment_files(files: list[str], user: str) -> list[str]:
+    """Accept only File docs attached to a Communication on an account the user can read."""
+    clean = sorted({str(f).strip() for f in files if str(f).strip()})
+    if len(clean) > 50:
+        raise ValidationError("Too many attachments.")
+    for file_name in clean:
+        row = frappe.db.get_value(
+            "File", file_name, ["attached_to_doctype", "attached_to_name"], as_dict=True
+        )
+        if not row or row.get("attached_to_doctype") != "Communication" or not row.get("attached_to_name"):
+            raise ValidationError(f"Attachment '{file_name}' is not a mail attachment.")
+        comm_account = frappe.db.get_value("Communication", row["attached_to_name"], "email_account")
+        if not comm_account:
+            raise ValidationError(f"Attachment '{file_name}' is not a mail attachment.")
+        assert_account_access(str(comm_account), user=user)
+    return clean
+
+
+def _serialize_attachments(doc: Any) -> list[dict[str, str]]:
+    names = json.loads(str(doc.attachment_files_json or "[]"))
+    if not names:
+        return []
+    rows = frappe.get_all(
+        "File",
+        filters={"name": ["in", names]},
+        fields=["name", "file_name"],
+        ignore_permissions=True,
+    )
+    return [{"name": str(r["name"]), "file_name": str(r["file_name"] or r["name"])} for r in rows]
+
+
 def _serialize_draft(doc: Any) -> dict[str, Any]:
     return {
         "name": str(doc.name),
@@ -93,6 +124,7 @@ def _serialize_draft(doc: Any) -> dict[str, Any]:
         "blocks": json.loads(str(doc.blocks_json or "[]")),
         "body_html": str(doc.body_html or ""),
         "cited_entities": json.loads(str(doc.cited_entities_json or "[]")),
+        "attachments": _serialize_attachments(doc),
         "rationale": str(doc.rationale or ""),
         "payload_sha256": str(doc.payload_sha256 or ""),
         "sealed_by": str(doc.sealed_by) if doc.sealed_by else None,
@@ -116,11 +148,15 @@ def create_or_update_draft(
     blocks: list[dict[str, str]] | None = None,
     cited_entities: list[dict[str, str]] | None = None,
     rationale: str = "",
+    attachment_files: list[str] | None = None,
     user: str | None = None,
     via: ActorVia = "human_ui",
 ) -> dict[str, Any]:
     resolved_user = user or frappe.session.user
     assert_account_access(email_account, user=resolved_user)
+    clean_attachments = (
+        None if attachment_files is None else _validate_attachment_files(attachment_files, resolved_user)
+    )
 
     clean_subject = validate_no_header_injection("subject", subject)
     clean_recipients = normalize_email_list(recipients)
@@ -206,6 +242,8 @@ def create_or_update_draft(
         doc.body_html = rendered_html
         doc.cited_entities_json = json.dumps(cited_entities or [])
         doc.rationale = rationale
+        if clean_attachments is not None:
+            doc.attachment_files_json = json.dumps(clean_attachments)
         doc.draft_revision = int(doc.draft_revision or 1) + 1
         doc.base_thread_rev = base_thread_rev
         doc.base_inbound_rev = base_inbound_rev
@@ -242,7 +280,7 @@ def create_or_update_draft(
                 "subject": clean_subject,
                 "blocks_json": blocks_json,
                 "body_html": rendered_html,
-                "attachment_files_json": "[]",
+                "attachment_files_json": json.dumps(clean_attachments or []),
                 "cited_entities_json": json.dumps(cited_entities or []),
                 "rationale": rationale,
                 "message_id_header": msg_id,
@@ -584,6 +622,7 @@ def release_sealed_draft(
     recipients = json.loads(str(doc.recipients_json or "[]"))
     cc = json.loads(str(doc.cc_json or "[]"))
     bcc = json.loads(str(doc.bcc_json or "[]"))
+    attachment_files = json.loads(str(doc.attachment_files_json or "[]"))
     signature = str(acct_info.get("signature") or "")
     full_body = str(doc.body_html or "")
     if signature:
@@ -607,9 +646,14 @@ def release_sealed_draft(
             "message_id": str(doc.message_id_header or ""),
             "user": sealer,
             "seen": 1,
+            "has_attachment": 1 if attachment_files else 0,
         }
     )
     comm.insert(ignore_permissions=True)
+    if attachment_files:
+        from frappe.core.doctype.communication.email import add_attachments
+
+        add_attachments(str(comm.name), attachment_files)
 
     # Enqueue one idempotent Frappe Email Queue entry with RFC 5322 UTF-8 MIME and all recipients.
     existing_queue = frappe.db.get_value(
@@ -640,6 +684,9 @@ def release_sealed_draft(
                 mime_msg["In-Reply-To"] = formatted_parent
                 mime_msg["References"] = formatted_parent
         mime_msg.set_content(full_body, subtype="html", charset="utf-8")
+        if attachment_files:
+            # Frappe's Email Queue attaches fid files at send time and needs a multipart root.
+            mime_msg.make_mixed()
         all_envelope_recipients = list(dict.fromkeys([*recipients, *cc, *bcc]))
 
         eq = frappe.get_doc(
@@ -654,6 +701,7 @@ def release_sealed_draft(
                 "add_unsubscribe_link": 0,
                 "status": "Not Sent",
                 "message": mime_msg.as_string(),
+                "attachments": json.dumps([{"fid": f} for f in attachment_files]),
                 "recipients": [{"recipient": r, "status": "Not Sent"} for r in all_envelope_recipients],
             }
         )

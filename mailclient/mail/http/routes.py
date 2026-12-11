@@ -238,6 +238,7 @@ def upsert_draft(
     blocks: Any = None,
     cited_entities: Any = None,
     rationale: str = "",
+    attachment_files: Any = None,
 ) -> dict[str, Any]:
     return _run_facade(
         lambda: mail.create_or_update_draft(
@@ -252,6 +253,9 @@ def upsert_draft(
             blocks=_parse_json_arg(blocks, None),
             cited_entities=_parse_json_arg(cited_entities, None),
             rationale=rationale,
+            attachment_files=(
+                None if attachment_files is None else list(_parse_json_arg(attachment_files, []))
+            ),
             via=_via_header(),
         )
     )

@@ -424,6 +424,12 @@
           },
           "rationale": {
             "type": "string"
+          },
+          "attachment_files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "additionalProperties": false

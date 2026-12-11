@@ -127,6 +127,7 @@ def _dispatch_tool(tool_name: str, args: dict[str, Any]) -> Any:
             cc=args.get("cc"),
             bcc=args.get("bcc"),
             rationale=str(args.get("rationale", "")),
+            attachment_files=args.get("attachment_files"),
             via="mcp",
         )
     if op == "patch_draft_block":
