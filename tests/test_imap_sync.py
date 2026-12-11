@@ -308,7 +308,7 @@ def test_unconfigured_account_enqueues_triage_and_flag_sync(sync_mod: tuple[Any,
 def test_move_failure_and_missing_copyuid_write_error_log(sync_mod: tuple[Any, dict[str, list[Any]]]) -> None:
     mod, log = sync_mod
     comm = {"name": "COMM-1", "uid": 7}
-    assert mod._move_communication(FakeImapClient(fail="COPY"), set(), "Acct", comm, "INBOX", "Archive") is False
+    assert mod._move_communication(FakeImapClient(fail="COPY"), set(), "Acct", comm, "INBOX", "Archive", "INBOX") is False
     assert len(log["errors"]) == 1 and not log["set_value"]
 
     class NoUidPlusImap(FakeImapClient):
@@ -316,9 +316,9 @@ def test_move_failure_and_missing_copyuid_write_error_log(sync_mod: tuple[Any, d
             self.calls.append(("UID", command, *args))
             return "OK", [b"Done"]
 
-    assert mod._move_communication(NoUidPlusImap(), set(), "Acct", comm, "INBOX", "Archive") is True
+    assert mod._move_communication(NoUidPlusImap(), set(), "Acct", comm, "Archive", "INBOX", "INBOX") is True
     assert len(log["errors"]) == 2
-    assert log["set_value"][-1][2] == {"imap_folder": "Archive", "uid": 0}
+    assert log["set_value"][-1][2] == {"imap_folder": "INBOX", "uid": 0}
 
 
 class FakeServerImap:
@@ -631,8 +631,8 @@ def test_lookup_finds_message_in_other_folder_and_persists(writeback_env: Any) -
         ("SELECT", '"Archive"', False), ("UID", "STORE", "5", "+FLAGS.SILENT", "(\\Seen)"),
     ]
     assert sorted((a[1], a[2]["imap_folder"], a[2]["uid"]) for a in writeback_env.set_value) == [
-        ("C1", "Deleted Items", 2),
-        ("C2", "Archive", 5),
+        ("C1", "Deleted Items", 0),  # only INBOX UIDs are stored
+        ("C2", "Archive", 0),
     ]
     assert writeback_env.errors == []
 
@@ -675,26 +675,46 @@ def test_post_login_capabilities_pick_uid_move(writeback_env: Any) -> None:
     assert not [c for c in writeback_env.imap.calls if c[0] == "UID" and c[1] in ("COPY", "STORE", "EXPUNGE")]
 
 
-@pytest.mark.parametrize("caps", [b"IMAP4rev1 MOVE UIDPLUS", b"IMAP4rev1 UIDPLUS"])
-def test_tagged_copyuid_is_persisted(writeback_env: Any, caps: bytes) -> None:
-    writeback_env.imap = FakeServerImap({"INBOX": {4: "mine@x"}, "Archive": {}, "Deleted Items": {}}, caps=caps)
-    writeback_env.comms = [_received("C1", 4, "mine@x")]
-    writeback_env.mod.run_imap_triage_sync(
-        email_account="Acct", thread_id="T", folder_state="archived", split_category="primary"
+def _unarchive(env: Any) -> dict[str, int]:
+    return env.mod.run_imap_triage_sync(
+        email_account="Acct", thread_id="T", folder_state="inbox", split_category="primary"
     )
-    assert writeback_env.set_value[-1][2] == {"imap_folder": "Archive", "uid": 101}
+
+
+@pytest.mark.parametrize("caps", [b"IMAP4rev1 MOVE UIDPLUS", b"IMAP4rev1 UIDPLUS"])
+def test_tagged_copyuid_is_persisted_for_inbox(writeback_env: Any, caps: bytes) -> None:
+    writeback_env.imap = FakeServerImap({"INBOX": {}, "Archive": {4: "mine@x"}, "Deleted Items": {}}, caps=caps)
+    writeback_env.comms = [_received("C1", 0, "mine@x", "Archive")]
+    assert _unarchive(writeback_env) == {"moved": 1}
+    assert writeback_env.set_value[-1][2] == {"imap_folder": "INBOX", "uid": 101}
     assert writeback_env.errors == []
 
 
 @pytest.mark.parametrize("caps", [b"IMAP4rev1 MOVE UIDPLUS", b"IMAP4rev1 UIDPLUS", b"IMAP4rev1"])
-def test_missing_copyuid_falls_back_to_message_id_in_target(writeback_env: Any, caps: bytes) -> None:
+def test_missing_copyuid_falls_back_to_message_id_in_inbox(writeback_env: Any, caps: bytes) -> None:
     writeback_env.imap = FakeServerImap(
-        {"INBOX": {4: "mine@x"}, "Archive": {101: "other@x"}, "Deleted Items": {}}, caps=caps, copyuid=False
+        {"INBOX": {101: "other@x"}, "Archive": {4: "mine@x"}, "Deleted Items": {}}, caps=caps, copyuid=False
+    )
+    writeback_env.comms = [_received("C1", 0, "mine@x", "Archive")]
+    assert _unarchive(writeback_env) == {"moved": 1}
+    assert writeback_env.set_value[-1][2] == {"imap_folder": "INBOX", "uid": 102}
+    assert writeback_env.errors == []
+
+
+def test_move_out_of_inbox_stores_folder_without_uid_then_flags_by_message_id(writeback_env: Any) -> None:
+    # Frappe core pulls INBOX from max(Communication.uid)+1: an Archive UID above INBOX's would hide new mail.
+    writeback_env.imap = FakeServerImap(
+        {"INBOX": {4: "mine@x"}, "Archive": {}, "Deleted Items": {}}, caps=b"IMAP4rev1 MOVE UIDPLUS"
     )
     writeback_env.comms = [_received("C1", 4, "mine@x")]
-    move = writeback_env.mod.run_imap_triage_sync(
-        email_account="Acct", thread_id="T", folder_state="archived", split_category="primary"
-    )
+    _, move = _archive_and_read(writeback_env)
     assert move == {"moved": 1}
-    assert writeback_env.set_value[-1][2] == {"imap_folder": "Archive", "uid": 102}
+    assert writeback_env.set_value[-1][2] == {"imap_folder": "Archive", "uid": 0}
+
+    writeback_env.comms = [_received("C1", 0, "mine@x", "Archive")]
+    writeback_env.imap.calls.clear()
+    flag = writeback_env.mod.run_imap_flag_sync(email_account="Acct", thread_id="T", action="star")
+    assert flag == {"updated": 1}
+    assert ("UID", "STORE", "101", "+FLAGS.SILENT", "(\\Flagged)") in writeback_env.imap.calls
+    assert writeback_env.set_value[-1][2] == {"imap_folder": "Archive", "uid": 0}
     assert writeback_env.errors == []

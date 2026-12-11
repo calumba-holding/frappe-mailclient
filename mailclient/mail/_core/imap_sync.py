@@ -432,10 +432,16 @@ def _locate_messages(
             frappe.db.set_value(
                 "Communication",
                 name,
-                {"imap_folder": matches[0][0], "uid": matches[0][1]},
+                {"imap_folder": matches[0][0], "uid": _stored_uid(matches[0][0], matches[0][1], inbox)},
                 update_modified=False,
             )
     return located
+
+
+def _stored_uid(folder: str, uid: int, inbox: str) -> int:
+    """Communication.uid keeps only INBOX UIDs: Frappe core pulls INBOX from max(Communication.uid)+1,
+    so a higher UID from another folder would hide new INBOX mail. Elsewhere 0 = look up by Message-ID."""
+    return uid if folder.lower() == inbox.lower() else 0
 
 
 def _move_communication(
@@ -445,6 +451,7 @@ def _move_communication(
     comm: dict[str, Any],
     src_folder: str,
     target_folder: str,
+    inbox: str,
 ) -> bool:
     """Move one Communication's IMAP message and persist its new folder/UID. Failures go to Error Log."""
     uid = int(comm["uid"])
@@ -461,12 +468,14 @@ def _move_communication(
     except ImapWritebackError as exc:
         frappe.log_error(title=title, message=str(exc))
         return False
+    new_uid = _stored_uid(target_folder, new_uid or 0, inbox)
     mid = normalize_message_id(comm.get("message_id"))
-    if not new_uid and mid and imap_examine(imap, target_folder):
+    to_inbox = target_folder.lower() == inbox.lower()
+    if to_inbox and not new_uid and mid and imap_examine(imap, target_folder):
         # No COPYUID: find the moved message by Message-ID, accepted only if unique in the target folder.
         found = [u for u, m in imap_fetch_message_ids(imap, "1:*").items() if m == mid]
-        new_uid = found[0] if len(found) == 1 else None
-    if not new_uid:
+        new_uid = found[0] if len(found) == 1 else 0
+    if to_inbox and not new_uid:
         # Moved, but its new UID is unknown: the old UID now points at nothing (or another message).
         frappe.log_error(
             title=f"IMAP move without COPYUID for {email_account} / {comm['name']}",
@@ -475,7 +484,7 @@ def _move_communication(
     frappe.db.set_value(
         "Communication",
         str(comm["name"]),
-        {"imap_folder": target_folder, "uid": new_uid or 0},
+        {"imap_folder": target_folder, "uid": new_uid},
         update_modified=False,
     )
     return True
@@ -489,6 +498,7 @@ def run_imap_triage_sync(
     split_category: SplitCategory,
 ) -> dict[str, int]:
     cfg = get_imap_sync_config(email_account, check_access=False)
+    inbox = str(cfg.get("inbox_folder") or "INBOX")
     if not frappe.db.exists("Email Account", email_account):
         return {"moved": 0}
     ea_doc = frappe.get_doc("Email Account", email_account)
@@ -524,7 +534,7 @@ def run_imap_triage_sync(
             imap,
             candidates,
             email_account=email_account,
-            inbox=str(cfg.get("inbox_folder") or "INBOX"),
+            inbox=inbox,
             folders=_known_folders(ea_doc, cfg),
             stats={},
             persist=True,
@@ -535,7 +545,9 @@ def run_imap_triage_sync(
             src_folder, uid = located[str(comm["name"])]
             if src_folder.lower() == target_folder.lower():
                 continue
-            if _move_communication(imap, caps, email_account, {**comm, "uid": uid}, src_folder, target_folder):
+            if _move_communication(
+                imap, caps, email_account, {**comm, "uid": uid}, src_folder, target_folder, inbox
+            ):
                 moved += 1
         frappe.db.commit()
     except Exception:
@@ -619,6 +631,7 @@ def run_imap_move_communication(
     target_folder: str,
 ) -> dict[str, int]:
     cfg = get_imap_sync_config(email_account, check_access=False)
+    inbox = str(cfg.get("inbox_folder") or "INBOX")
     if cfg.get("mode") != "full_with_splits" or not frappe.db.exists("Communication", comm_name):
         return {"moved": 0}
     ea_doc = frappe.get_doc("Email Account", email_account)
@@ -643,7 +656,7 @@ def run_imap_move_communication(
             imap,
             [comm_row],
             email_account=email_account,
-            inbox=str(cfg.get("inbox_folder") or "INBOX"),
+            inbox=inbox,
             folders=_known_folders(ea_doc, cfg),
             stats={},
             persist=True,
@@ -653,7 +666,13 @@ def run_imap_move_communication(
             return {"moved": 0}
         src_folder, uid = located[comm_name]
         if src_folder.lower() == target_folder.lower() or not _move_communication(
-            imap, _parse_capabilities(imap), email_account, {**comm_row, "uid": uid}, src_folder, target_folder
+            imap,
+            _parse_capabilities(imap),
+            email_account,
+            {**comm_row, "uid": uid},
+            src_folder,
+            target_folder,
+            inbox,
         ):
             return {"moved": 0}
         frappe.db.commit()
