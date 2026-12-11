@@ -13,10 +13,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 
+- **compose:** on desktop the composer opens as a large centered dialog (68% width, 88% height); a minimize control docks it bottom-right and restores it without losing text. Mobile keeps the full-screen sheet.
+- **compose:** the composer title names the mode: "New message", "Reply" or "Forward".
+- **compose:** replies quote the original under an "On <date>, <sender> wrote:" line with `> ` prefixes; new text goes above the quote and the quote is sent escaped.
 - **imap:** IMAP writeback is always on; the "Off (Frappe only)" mode is removed and stored legacy `off` configs behave as `flags_and_triage`.
 
 ### Fixed
 
+- **compose:** the command palette "Compose new message", the `c` shortcut and the web sidebar Compose button open a new message instead of a reply to the selected thread.
 - **compose:** recipients split on `;` as well as `,` (a `;` list was rejected with HTTP 400).
 - **compose:** typed text is HTML-escaped, so `Name <a@x>` keeps the address instead of being stripped by the sanitizer.
 - **imap:** Archive/Trash/Snoozed folders resolve against the server LIST (RFC 6154 special-use, then exact name, honoring `INBOX.` prefix and delimiter) instead of creating wrong top-level folders.
