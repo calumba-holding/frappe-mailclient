@@ -233,7 +233,7 @@ function handleKeydown(event: KeyboardEvent): void {
     listRef.value?.focusSearch();
   } else if (event.key === "c") {
     event.preventDefault();
-    void store.openReplyComposer();
+    store.openNewComposer();
   } else if (event.key === "r" && tid) {
     event.preventDefault();
     void store.openReplyComposer(tid);

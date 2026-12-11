@@ -149,16 +149,8 @@ function selectAccountFilter(accountName: string | null): void {
 }
 
 function handleComposeClick(): void {
-  if (store.isMobileViewport) {
-    store.mobileNavOpen = false;
-    store.openNewComposer();
-    return;
-  }
-  if (store.isDesktop) {
-    store.openNewComposer();
-  } else {
-    void store.openReplyComposer();
-  }
+  if (store.isMobileViewport) store.mobileNavOpen = false;
+  store.openNewComposer();
 }
 
 function unreadCountForAccount(accountName: string | null): number {

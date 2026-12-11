@@ -17,7 +17,7 @@ interface PaletteCommand {
 const commands = computed<PaletteCommand[]>(() => {
   const tid = store.selectedThreadId;
   const list: PaletteCommand[] = [
-    { id: "compose", label: "Compose new message", shortcut: "c", run: () => store.openReplyComposer() },
+    { id: "compose", label: "Compose new message", shortcut: "c", run: () => store.openNewComposer() },
     { id: "go-inbox", label: "Go to Inbox", shortcut: "g i", run: () => { store.activeFolder = "inbox"; } },
     { id: "go-proposals", label: "Go to Agent Proposal Lane", shortcut: "g p", run: () => { store.activeFolder = "proposals"; } },
     { id: "go-todos", label: "Go to Assigned ToDos", shortcut: "g t", run: () => { store.activeFolder = "todos"; } },
