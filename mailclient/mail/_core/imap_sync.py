@@ -109,11 +109,10 @@ def _sync_email_account_imap_folders(email_account: str, config: dict[str, Any])
     if not getattr(ea_doc, "use_imap", 0):
         return
 
-    wanted: list[str] = []
-    for key in ("inbox_folder", "archive_folder", "trash_folder", "snoozed_folder"):
-        val = str(config.get(key) or "").strip()
-        if val:
-            wanted.append(val)
+    # Only folders Frappe must pull. Core fetches every IMAP Folder row with one UID range (max uid over
+    # all of the account's Communications), so archive/trash/snoozed rows would let their UIDs hide new
+    # INBOX mail. Special folders come from the sync config and server LIST (see _known_folders).
+    wanted: list[str] = [str(config.get("inbox_folder") or "").strip() or "INBOX"]
     if config.get("mode") == "full_with_splits":
         split_folders = config.get("split_folders") or {}
         if isinstance(split_folders, dict):
@@ -348,9 +347,11 @@ def _writeback_candidates(comms: list[dict[str, Any]]) -> list[dict[str, Any]]:
 _FETCH_CHUNK = 500
 
 
-def _known_folders(ea_doc: Any, cfg: dict[str, Any]) -> list[str]:
-    """Folders a Communication can live in: the ones Frappe fetches from plus our special folders."""
-    names = [str(cfg.get(k) or "") for k in ("inbox_folder", "archive_folder", "trash_folder", "snoozed_folder")]
+def _known_folders(ea_doc: Any, cfg: dict[str, Any], entries: list[ImapFolderEntry]) -> list[str]:
+    """Folders a Communication can live in: the ones Frappe fetches from plus our special folders,
+    resolved against the server LIST (they are not IMAP Folder rows, and may be unset in the config)."""
+    names = [str(cfg.get("inbox_folder") or "INBOX")]
+    names += [resolve_special_folder(entries, role, str(cfg.get(role) or "")) for role in _STATE_ROLE.values()]
     names += [str(getattr(r, "folder_name", "") or "") for r in getattr(ea_doc, "imap_folder", None) or []]
     out: list[str] = []
     for name in (n.strip() for n in names):
@@ -402,6 +403,12 @@ def _locate_messages(
     # Stalwart answers UID SEARCH HEADER Message-ID with nothing, so index each folder's Message-IDs instead.
     # ponytail: one FETCH of every Message-ID per folder per lookup; cache per UIDVALIDITY if folders get huge.
     hits: dict[str, list[tuple[str, int]]] = {}
+    seen = {f.lower() for f in folders}
+    for comm in pending:  # the folder we last moved it to, even if no longer configured
+        stored = str(comm.get("imap_folder") or "").strip()
+        if stored and stored.lower() not in seen:
+            folders = [*folders, stored]
+            seen.add(stored.lower())
     if any(normalize_message_id(c.get("message_id")) for c in pending):
         for folder in folders:
             if not imap_examine(imap, folder):  # missing or empty: nothing to index
@@ -521,9 +528,10 @@ def run_imap_triage_sync(
             return {"moved": 0}
         imap = server.imap
         caps = _parse_capabilities(imap)
+        entries = _list_folder_entries(imap)
         role = _STATE_ROLE.get(folder_state)
         if role:
-            target_folder = resolve_special_folder(_list_folder_entries(imap), role, target_folder)
+            target_folder = resolve_special_folder(entries, role, target_folder)
         if not target_folder:
             frappe.log_error(
                 title=f"IMAP triage sync skipped for {email_account} / {thread_id}",
@@ -535,7 +543,7 @@ def run_imap_triage_sync(
             candidates,
             email_account=email_account,
             inbox=inbox,
-            folders=_known_folders(ea_doc, cfg),
+            folders=_known_folders(ea_doc, cfg, entries),
             stats={},
             persist=True,
         )
@@ -602,7 +610,7 @@ def run_imap_flag_sync(
             candidates,
             email_account=email_account,
             inbox=str(cfg.get("inbox_folder") or "INBOX"),
-            folders=_known_folders(ea_doc, cfg),
+            folders=_known_folders(ea_doc, cfg, _list_folder_entries(imap)),
             stats={},
             persist=True,
         )
@@ -657,7 +665,7 @@ def run_imap_move_communication(
             [comm_row],
             email_account=email_account,
             inbox=inbox,
-            folders=_known_folders(ea_doc, cfg),
+            folders=_known_folders(ea_doc, cfg, _list_folder_entries(imap)),
             stats={},
             persist=True,
         )
@@ -706,7 +714,7 @@ def _probe_account(
             comms,
             email_account=str(getattr(ea_doc, "name", "")),
             inbox=str(cfg.get("inbox_folder") or "INBOX"),
-            folders=_known_folders(ea_doc, cfg),
+            folders=_known_folders(ea_doc, cfg, entries),
             stats=identity,
             persist=False,
         )

@@ -718,3 +718,47 @@ def test_move_out_of_inbox_stores_folder_without_uid_then_flags_by_message_id(wr
     assert ("UID", "STORE", "101", "+FLAGS.SILENT", "(\\Flagged)") in writeback_env.imap.calls
     assert writeback_env.set_value[-1][2] == {"imap_folder": "Archive", "uid": 0}
     assert writeback_env.errors == []
+
+
+def test_special_folders_are_found_without_imap_folder_rows(writeback_env: Any, monkeypatch: Any) -> None:
+    writeback_env.imap = FakeServerImap({"INBOX": {}, "Archive": {7: "mine@x"}})
+    monkeypatch.setattr(writeback_env.mod.frappe, "get_doc", lambda *_a: FakeAccount(writeback_env.imap, ("INBOX",)))
+    writeback_env.comms = [_received("C1", 0, "mine@x")]
+    flag = writeback_env.mod.run_imap_flag_sync(email_account="Acct", thread_id="T", action="mark_read")
+    assert flag == {"updated": 1}
+    assert writeback_env.set_value[-1][2] == {"imap_folder": "Archive", "uid": 0}
+
+
+def test_saving_config_registers_only_inbox_and_split_folders(sync_mod: tuple[Any, dict[str, list[Any]]]) -> None:
+    mod, _log = sync_mod
+    saved: list[list[str]] = []
+
+    class Doc:
+        use_imap = 1
+        flags = types.SimpleNamespace()
+
+        def __init__(self) -> None:
+            self.imap_folder: list[Any] = [types.SimpleNamespace(folder_name="INBOX")]
+
+        def append(self, _field: str, row: dict[str, str]) -> None:
+            self.imap_folder.append(types.SimpleNamespace(**row))
+
+        def save(self, **_kw: Any) -> None:
+            saved.append([r.folder_name for r in self.imap_folder])
+
+    doc = Doc()
+    mod.frappe.db.exists = lambda *_a: True
+    mod.frappe.get_doc = lambda *_a: doc
+    cfg = {"inbox_folder": "INBOX", "archive_folder": "Archive", "trash_folder": "Trash", "snoozed_folder": "Snoozed"}
+    mod._sync_email_account_imap_folders("Acct", {**cfg, "mode": "flags_and_triage"})
+    assert saved == []
+    mod._sync_email_account_imap_folders(
+        "Acct",
+        {
+            **cfg,
+            "mode": "full_with_splits",
+            "split_folders": {"updates": "Updates", "forums": "", "promotions": ""},
+            "custom_split_rules": [{"imap_folder": "Billing", "enabled": True}],
+        },
+    )
+    assert saved == [["INBOX", "Updates", "Billing"]]
