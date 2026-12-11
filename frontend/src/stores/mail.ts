@@ -12,6 +12,7 @@ import {
   setRuntimeBootPayload,
   type FrappeLoginOutcome,
 } from "@/client/api";
+import { buildForwardBody, forwardSubject } from "@/client/compose";
 import type { MailOperationName } from "@/client/generated";
 import type {
   ActiveSplitSelection,
@@ -2121,6 +2122,21 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
+  function openForwardComposer(threadId?: string): void {
+    const targetId = threadId ?? selectedThreadId.value;
+    const detail = targetId ? detailCache.value[targetId] : null;
+    const source = detail?.messages.at(-1);
+    if (!detail || !source) return;
+    openNewComposer({
+      to: "",
+      subject: forwardSubject(source.subject || detail.thread.subject),
+      body: buildForwardBody(source),
+      account: detail.thread.email_account,
+      attachments: source.attachments ?? [],
+      forward: true,
+    });
+  }
+
   async function saveDraft(
     payload: {
       email_account: string;
@@ -2130,6 +2146,7 @@ export const useMailStore = defineStore("mail", () => {
       subject: string;
       body_html: string;
       rationale?: string;
+      attachment_files?: string[] | undefined;
     },
     via: ActorVia = "human_ui",
   ): Promise<DraftItem | null> {
@@ -2315,6 +2332,7 @@ export const useMailStore = defineStore("mail", () => {
     activeDraft,
     composePrefill,
     openNewComposer,
+    openForwardComposer,
     settings,
     modalReaderOpen,
     isMobileViewport,

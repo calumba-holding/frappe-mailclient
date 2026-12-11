@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { openMailclient } from "./support";
+import { BASE_URL, openMailclient } from "./support";
 
 test("GP-03: collaborative draft, human Send Seal, Undo Send cancel, and clean outbound delivery", async ({
   browser,
@@ -57,5 +57,56 @@ test("GP-03: collaborative draft, human Send Seal, Undo Send cancel, and clean o
   }
 
   await page.screenshot({ path: "proof/e2e/gp03-sent-confirmed.png" });
+  await ctx.close();
+});
+
+test("GP-03: forward uses the thread account and queues the original attachment", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await openMailclient(ctx, "alice@acme.example", "AlicePass123!");
+
+  await page.getByTestId("thread-row-msg-renewal-root@acmegmbh.example").click();
+  await expect(page.getByTestId("reader-subject")).toContainText("Q4 Enterprise Renewal");
+
+  await page.keyboard.press("f");
+  const composer = page.getByTestId("composer-sheet");
+  await expect(composer).toContainText("Forward message");
+  await expect(page.getByTestId("composer-account")).toHaveValue("Support");
+  await expect(page.getByTestId("composer-to")).toHaveValue("");
+  await expect(page.getByTestId("composer-subject")).toHaveValue(
+    "Fwd: Q4 Enterprise Renewal — Updated PO attached",
+  );
+  const body = await page.getByTestId("composer-body").inputValue();
+  expect(body).toContain("---------- Forwarded message ---------");
+  expect(body).toContain("From: Lukas Brandt <lukas.brandt@acmegmbh.example>");
+  expect(body).toContain("Finance approved the Q4 renewal");
+  await expect(page.getByTestId("composer-attachment")).toHaveCount(1);
+  await expect(page.getByTestId("composer-attachment")).toContainText("PO-48000-Q4.txt");
+
+  await page.getByTestId("composer-to").fill("finance@acme.example; controller@acme.example");
+  fs.mkdirSync(path.resolve("proof/e2e"), { recursive: true });
+  await page.screenshot({ path: "proof/e2e/gp03-forward-composer.png" });
+
+  await page.getByTestId("seal-send-button").click();
+  await expect(page.getByTestId("send-now-button")).toBeVisible();
+  const releaseResponsePromise = page.waitForResponse(
+    (resp) => resp.url().includes("mailclient.mail.http.routes.release_send") && resp.status() === 200,
+  );
+  await page.getByTestId("send-now-button").click();
+  const releasePayload = (await (await releaseResponsePromise).json()) as {
+    message: { ok: boolean; data: { status: string; email_queue: string } };
+  };
+  expect(releasePayload.message.data.status).toBe("sent");
+
+  const queueRes = await ctx.request.get(
+    `${BASE_URL}/api/resource/Email Queue/${encodeURIComponent(releasePayload.message.data.email_queue)}`,
+  );
+  expect(queueRes.ok()).toBe(true);
+  const queue = ((await queueRes.json()) as { data: { attachments: string; message: string } }).data;
+  const queued = JSON.parse(queue.attachments) as { fid: string }[];
+  expect(queued).toHaveLength(1);
+  expect(queue.message).toContain("multipart/mixed");
+  expect(queue.message).not.toContain("In-Reply-To");
+  expect(queue.message).toContain("To: finance@acme.example, controller@acme.example");
+
   await ctx.close();
 });

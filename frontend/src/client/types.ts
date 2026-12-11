@@ -55,6 +55,13 @@ export interface MessageItem {
   readonly message_id: string;
   readonly body_html: string;
   readonly has_attachment: boolean;
+  readonly attachments?: readonly AttachmentRef[];
+}
+
+export interface AttachmentRef {
+  readonly name: string;
+  readonly file_name: string;
+  readonly file_size?: number;
 }
 
 export interface DraftBlockItem {
@@ -79,6 +86,7 @@ export interface DraftItem {
   readonly subject: string;
   readonly blocks: readonly DraftBlockItem[];
   readonly body_html: string;
+  readonly attachments?: readonly AttachmentRef[];
   readonly rationale: string;
   readonly payload_sha256: string;
   readonly sealed_by: string | null;
@@ -220,6 +228,9 @@ export interface ComposePrefill {
   readonly to: string;
   readonly subject: string;
   readonly body: string;
+  readonly account?: string;
+  readonly attachments?: readonly AttachmentRef[];
+  readonly forward?: boolean;
 }
 
 export interface BootPayload {

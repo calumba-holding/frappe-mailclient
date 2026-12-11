@@ -7,6 +7,7 @@ import {
   Check,
   CheckSquare,
   Clock,
+  Forward,
   Layers,
   Link2,
   Maximize2,
@@ -385,6 +386,17 @@ defineExpose({ focusComment });
             >
               <Reply class="h-3.5 w-3.5" />
               <span>Reply</span>
+            </button>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-md border border-[#d6d6d0] bg-white px-2.5 py-1 text-[12px] font-medium text-[#141413] hover:bg-[#f0f0ec]"
+              title="Forward (f)"
+              aria-label="Forward"
+              data-testid="action-forward"
+              @click="store.openForwardComposer(store.activeConversation.thread.thread_id)"
+            >
+              <Forward class="h-3.5 w-3.5" />
+              <span v-if="!store.isMobileViewport">Forward</span>
             </button>
             <template v-if="!store.isMobileViewport">
               <button

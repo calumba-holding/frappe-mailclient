@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
-import { Lock, Send, Undo2, X } from "lucide-vue-next";
+import { Lock, Paperclip, Send, Undo2, X } from "lucide-vue-next";
 import { htmlToText, splitRecipients, textToHtml } from "@/client/compose";
+import type { AttachmentRef } from "@/client/types";
 import { useMailStore } from "@/stores/mail";
 
 const store = useMailStore();
@@ -10,6 +11,9 @@ const account = ref<string>("");
 const toField = ref<string>("");
 const subjectField = ref<string>("");
 const bodyField = ref<string>("");
+const attachments = ref<AttachmentRef[]>([]);
+// Thread-listed drafts omit attachments; only send the list when we actually loaded it.
+const attachmentsKnown = ref<boolean>(false);
 const countdown = ref<number>(0);
 let timerHandle: ReturnType<typeof setInterval> | null = null;
 
@@ -30,8 +34,11 @@ watch(
     const draft = store.activeDraft;
     const prefill = store.composePrefill;
     const conv = store.activeConversation;
+    attachments.value = [...(draft?.attachments ?? prefill?.attachments ?? [])];
+    attachmentsKnown.value = Boolean(prefill) || draft?.attachments !== undefined;
     if (prefill) {
-      account.value = store.selectedAccount || store.enabledAccounts[0]?.name || "";
+      account.value =
+        prefill.account || store.selectedAccount || store.enabledAccounts[0]?.name || "";
       toField.value = prefill.to;
       subjectField.value = prefill.subject;
       bodyField.value = prefill.body;
@@ -77,6 +84,7 @@ async function handleSaveDraft(): Promise<{ name: string; payload_sha256: string
     recipients,
     subject: subjectField.value,
     body_html: paragraphs || "<p></p>",
+    attachment_files: attachmentsKnown.value ? attachments.value.map((a) => a.name) : undefined,
   });
   return saved ? { name: saved.name, payload_sha256: saved.payload_sha256 } : null;
 }
@@ -133,7 +141,9 @@ onUnmounted(clearTimer);
           {{
             store.activeDraft?.actor_kind === "mcp_agent"
               ? "Review agent draft"
-              : store.composePrefill
+              : store.composePrefill?.forward
+                ? "Forward message"
+                : store.composePrefill
                 ? "New message"
                 : "Compose reply"
           }}
@@ -211,6 +221,32 @@ onUnmounted(clearTimer);
       @keydown.meta.enter.prevent="handleSealAndSend"
       @keydown.ctrl.enter.prevent="handleSealAndSend"
     />
+
+    <ul
+      v-if="attachments.length > 0"
+      class="flex flex-wrap gap-1.5 border-t border-[#efefe9] px-4 py-2"
+      data-testid="composer-attachments"
+    >
+      <li
+        v-for="att in attachments"
+        :key="att.name"
+        class="inline-flex max-w-full items-center gap-1 rounded border border-[#e5e5e0] bg-[#fafaf8] py-0.5 pl-2 pr-0.5 text-[12px] text-[#141413]"
+        data-testid="composer-attachment"
+      >
+        <Paperclip class="h-3 w-3 shrink-0 text-[#7a7a74]" />
+        <span class="truncate">{{ att.file_name }}</span>
+        <button
+          type="button"
+          class="rounded p-0.5 text-[#5c5c57] hover:bg-[#e5e5e0]"
+          :aria-label="`Remove attachment ${att.file_name}`"
+          :disabled="isQueued"
+          data-testid="composer-attachment-remove"
+          @click="attachments = attachments.filter((a) => a.name !== att.name)"
+        >
+          <X class="h-3 w-3" />
+        </button>
+      </li>
+    </ul>
 
     <div
       class="flex flex-wrap items-center gap-2 border-t border-[#e5e5e0] bg-[#fafaf8] px-4 py-2.5"

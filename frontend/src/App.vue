@@ -237,6 +237,9 @@ function handleKeydown(event: KeyboardEvent): void {
   } else if (event.key === "r" && tid) {
     event.preventDefault();
     void store.openReplyComposer(tid);
+  } else if (event.key === "f" && tid) {
+    event.preventDefault();
+    store.openForwardComposer(tid);
   } else if (event.key === "e" && hasTarget) {
     event.preventDefault();
     void store.runBulkTriage("archive");

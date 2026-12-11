@@ -30,6 +30,7 @@ const commands = computed<PaletteCommand[]>(() => {
   ];
   if (tid) {
     list.push(
+      { id: "forward", label: "Forward message", shortcut: "f", run: () => store.openForwardComposer(tid) },
       { id: "archive", label: "Archive conversation(s)", shortcut: "e", run: () => store.runBulkTriage("archive") },
       {
         id: "snooze",
