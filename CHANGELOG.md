@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- **compose:** forward a conversation (reader button, `f`, command palette). The forward opens on the thread's account with an empty To, a single `Fwd:` prefix, a forwarded-message header and the original text, and the original attachments, each removable. Attachments must belong to a Communication on an account the user can read and are queued on the Email Queue as `fid` entries.
 - **imap:** `backfill_imap_state` replays archive/trash/snooze moves and read (`\Seen`) state that never reached IMAP while writeback was off; dry run by default, real run enqueues batches on the `long` queue.
 
 ### Changed
@@ -16,6 +17,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- **compose:** recipients split on `;` as well as `,` (a `;` list was rejected with HTTP 400).
+- **compose:** typed text is HTML-escaped, so `Name <a@x>` keeps the address instead of being stripped by the sanitizer.
 - **imap:** Archive/Trash/Snoozed folders resolve against the server LIST (RFC 6154 special-use, then exact name, honoring `INBOX.` prefix and delimiter) instead of creating wrong top-level folders.
 - **imap:** failed moves and flag stores, and moves without COPYUID, are written to Error Log; COPY fallback uses `UID EXPUNGE` when UIDPLUS is available.
 - **imap:** writeback verifies each message by Message-ID before any STORE/MOVE/COPY (Frappe core stores per-folder UIDs but leaves `Communication.imap_folder` empty); on mismatch or missing uid it searches all known folders, uses a unique hit and persists folder + uid, otherwise skips and logs to Error Log. The backfill plan reports `identity` and `lookup_by_message_id` counts.
