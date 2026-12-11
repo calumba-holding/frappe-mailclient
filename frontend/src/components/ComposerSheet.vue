@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import { Lock, Send, Undo2, X } from "lucide-vue-next";
+import { splitRecipients } from "@/client/compose";
 import { useMailStore } from "@/stores/mail";
 
 const store = useMailStore();
@@ -67,10 +68,7 @@ watch(
 const isQueued = computed(() => store.activeDraft?.draft_state === "queued_undo");
 
 async function handleSaveDraft(): Promise<{ name: string; payload_sha256: string } | null> {
-  const recipients = toField.value
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const recipients = splitRecipients(toField.value);
   const paragraphs = bodyField.value
     .split("\n")
     .map((line) => line.trim())
