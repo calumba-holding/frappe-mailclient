@@ -20,6 +20,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **imap:** failed moves and flag stores, and moves without COPYUID, are written to Error Log; COPY fallback uses `UID EXPUNGE` when UIDPLUS is available.
 - **imap:** writeback verifies each message by Message-ID before any STORE/MOVE/COPY (Frappe core stores per-folder UIDs but leaves `Communication.imap_folder` empty); on mismatch or missing uid it searches all known folders, uses a unique hit and persists folder + uid, otherwise skips and logs to Error Log. The backfill plan reports `identity` and `lookup_by_message_id` counts.
 - **imap:** MOVE reads COPYUID from imaplib's untagged `OK` response, so moved messages keep their new UID.
+- **imap:** capabilities are read with `CAPABILITY` after login; Stalwart advertises MOVE and UIDPLUS only post-login, so moves had fallen back to COPY + plain `EXPUNGE`.
+- **imap:** a plain `EXPUNGE` is never issued (it purged every `\Deleted` message in the source folder); without UIDPLUS the copied message stays flagged `\Deleted`.
+- **imap:** COPYUID from the tagged `OK` of UID COPY/MOVE is parsed; if it is still missing the new UID is found by Message-ID in the target folder instead of being cleared to 0.
 
 ## [0.1.1] - 2026-12-09
 
