@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { Lock, Paperclip, Send, Undo2, X } from "lucide-vue-next";
-import { htmlToText, splitRecipients, textToHtml } from "@/client/compose";
+import { buildReplyBody, composerTitle, htmlToText, splitRecipients, textToHtml } from "@/client/compose";
 import type { AttachmentRef } from "@/client/types";
 import { useMailStore } from "@/stores/mail";
 
@@ -15,6 +15,7 @@ const attachments = ref<AttachmentRef[]>([]);
 // Thread-listed drafts omit attachments; only send the list when we actually loaded it.
 const attachmentsKnown = ref<boolean>(false);
 const countdown = ref<number>(0);
+const bodyRef = ref<HTMLTextAreaElement | null>(null);
 let timerHandle: ReturnType<typeof setInterval> | null = null;
 
 function clearTimer(): void {
@@ -61,7 +62,14 @@ watch(
       subjectField.value = conv.thread.subject.startsWith("Re:")
         ? conv.thread.subject
         : `Re: ${conv.thread.subject}`;
-      bodyField.value = "";
+      const quoted = lastInbound ?? conv.messages.at(-1);
+      bodyField.value = quoted ? buildReplyBody(quoted) : "";
+      // New text goes above the quote.
+      void nextTick(() => {
+        bodyRef.value?.focus();
+        bodyRef.value?.setSelectionRange(0, 0);
+        if (bodyRef.value) bodyRef.value.scrollTop = 0;
+      });
     } else {
       account.value = store.selectedAccount || store.enabledAccounts[0]?.name || "";
       toField.value = "";
@@ -70,6 +78,10 @@ watch(
     }
   },
   { immediate: true },
+);
+
+const title = computed(() =>
+  composerTitle(store.composePrefill, store.activeDraft?.actor_kind === "mcp_agent"),
 );
 
 const isQueued = computed(() => store.activeDraft?.draft_state === "queued_undo");
@@ -137,16 +149,8 @@ onUnmounted(clearTimer);
   >
     <div class="flex items-center justify-between border-b border-[#e5e5e0] bg-[#f6f6f3] px-4 py-2.5">
       <div class="flex items-center gap-2">
-        <span class="text-[13px] font-semibold text-[#141413]">
-          {{
-            store.activeDraft?.actor_kind === "mcp_agent"
-              ? "Review agent draft"
-              : store.composePrefill?.forward
-                ? "Forward message"
-                : store.composePrefill
-                ? "New message"
-                : "Compose reply"
-          }}
+        <span class="text-[13px] font-semibold text-[#141413]" data-testid="composer-title">
+          {{ title }}
         </span>
         <span
           v-if="store.activeDraft?.payload_sha256"
@@ -208,6 +212,7 @@ onUnmounted(clearTimer);
     </div>
 
     <textarea
+      ref="bodyRef"
       v-model="bodyField"
       rows="7"
       :placeholder="

@@ -2104,6 +2104,10 @@ export const useMailStore = defineStore("mail", () => {
     composePrefill.value = null;
     pendingOfflineDraftOpId = null;
     const targetId = threadId ?? selectedThreadId.value;
+    // The composer prefills (recipient, quote) from the active conversation, so it must be loaded.
+    if (targetId && (selectedThreadId.value !== targetId || !detailCache.value[targetId])) {
+      await selectThread(targetId, undefined, false, via);
+    }
     const detail = targetId ? detailCache.value[targetId] : null;
     if (detail && detail.drafts.length > 0 && detail.drafts[0]) {
       activeDraft.value = detail.drafts[0];

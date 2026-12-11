@@ -12,11 +12,25 @@ test("GP-03: collaborative draft, human Send Seal, Undo Send cancel, and clean o
   await page.getByTestId("thread-row-msg-so1042-root@nordwerk.example").click();
   await expect(page.getByTestId("reader-subject")).toContainText("SO-1042");
 
-  await page.keyboard.press("r");
-  await expect(page.getByTestId("composer-sheet")).toBeVisible();
+  // The command palette "Compose new message" opens a new message even with a thread selected.
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.getByTestId("palette-cmd-compose").click();
+  await expect(page.getByTestId("composer-title")).toHaveText("New message");
+  await expect(page.getByTestId("composer-subject")).toHaveValue("");
+  await page.getByLabel("Close composer").click();
 
+  await page.keyboard.press("r");
+  await expect(page.getByTestId("composer-title")).toHaveText("Reply");
+  const body = page.getByTestId("composer-body");
+  const quote = await body.inputValue();
+  expect(quote).toMatch(/^\n\nOn \d{4}-\d{2}-\d{2} [\d:]+, .+ wrote:\n> /);
+  const quotedLine = quote.split("\n").find((l) => l.startsWith("> ") && l.length > 6) ?? "";
+  expect(quotedLine).not.toBe("");
+
+  // Typed text lands above the quote (cursor starts at the top).
   const replyText = `Verified human-sealed confirmation ${Date.now()} for Dock B pickup.`;
-  await page.getByTestId("composer-body").fill(replyText);
+  await page.keyboard.type(replyText);
+  expect(await body.inputValue()).toBe(`${replyText}${quote}`);
   await page.getByTestId("seal-send-button").click();
 
   await expect(page.getByTestId("undo-send-bar")).toBeVisible();
@@ -45,6 +59,17 @@ test("GP-03: collaborative draft, human Send Seal, Undo Send cancel, and clean o
   expect(releasePayload.message.data.communication).toBeTruthy();
   expect(releasePayload.message.data.email_queue).toBeTruthy();
 
+  // The outgoing mail carries the quoted original below the new text.
+  const commRes = await ctx.request.get(
+    `${BASE_URL}/api/resource/Communication/${encodeURIComponent(releasePayload.message.data.communication)}`,
+  );
+  const sentHtml = ((await commRes.json()) as { data: { content: string } }).data.content;
+  expect(sentHtml).toContain(replyText);
+  expect(sentHtml).toContain(" wrote:</p>");
+  const escapedQuote = quotedLine.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  expect(sentHtml).toContain(`<p>${escapedQuote}</p>`);
+  expect(sentHtml.indexOf(replyText)).toBeLessThan(sentHtml.indexOf(" wrote:"));
+
   await expect(page.getByTestId("toast-notice")).toContainText("Message sent");
   await expect(page.getByTestId("conversation-reader")).toContainText(replyText);
 
@@ -68,8 +93,7 @@ test("GP-03: forward uses the thread account and queues the original attachment"
   await expect(page.getByTestId("reader-subject")).toContainText("Q4 Enterprise Renewal");
 
   await page.keyboard.press("f");
-  const composer = page.getByTestId("composer-sheet");
-  await expect(composer).toContainText("Forward message");
+  await expect(page.getByTestId("composer-title")).toHaveText("Forward");
   await expect(page.getByTestId("composer-account")).toHaveValue("Support");
   await expect(page.getByTestId("composer-to")).toHaveValue("");
   await expect(page.getByTestId("composer-subject")).toHaveValue(

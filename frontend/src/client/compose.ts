@@ -1,4 +1,4 @@
-import type { MessageItem } from "@/client/types";
+import type { ComposePrefill, MessageItem } from "@/client/types";
 
 const FORWARD_PREFIXES = ["fwd:", "fw:", "wg:"];
 
@@ -38,18 +38,39 @@ export function htmlToText(html: string): string {
   return (doc.body.textContent ?? "").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+function senderLabel(msg: MessageItem): string {
+  return msg.sender_full_name && msg.sender_full_name !== msg.sender
+    ? `${msg.sender_full_name} <${msg.sender}>`
+    : msg.sender;
+}
+
+function messageDate(msg: MessageItem): string {
+  return msg.communication_date.split(".")[0] ?? msg.communication_date;
+}
+
 export function buildForwardBody(msg: MessageItem): string {
-  const from =
-    msg.sender_full_name && msg.sender_full_name !== msg.sender
-      ? `${msg.sender_full_name} <${msg.sender}>`
-      : msg.sender;
+  const from = senderLabel(msg);
   const header = [
     "---------- Forwarded message ---------",
     `From: ${from}`,
-    `Date: ${msg.communication_date.split(".")[0]}`,
+    `Date: ${messageDate(msg)}`,
     `Subject: ${msg.subject}`,
     `To: ${msg.recipients}`,
     ...(msg.cc ? [`Cc: ${msg.cc}`] : []),
   ];
   return ["", "", ...header, "", htmlToText(msg.body_html)].join("\n");
+}
+
+/** Blank lines for the new text, then the original quoted with "> " prefixes. */
+export function buildReplyBody(msg: MessageItem): string {
+  const quoted = htmlToText(msg.body_html)
+    .split("\n")
+    .map((line) => (line.trim() ? `> ${line}` : ">"));
+  return ["", "", `On ${messageDate(msg)}, ${senderLabel(msg)} wrote:`, ...quoted].join("\n");
+}
+
+export function composerTitle(prefill: ComposePrefill | null, agentDraft: boolean): string {
+  if (agentDraft) return "Review agent draft";
+  if (prefill?.forward) return "Forward";
+  return prefill ? "New message" : "Reply";
 }
