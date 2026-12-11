@@ -58,18 +58,11 @@ __all__ = [
 
 
 def _parse_capabilities(imap: Any) -> set[str]:
-    caps: set[str] = set()
-    raw_caps = getattr(imap, "capabilities", None)
-    if isinstance(raw_caps, (tuple, list, set)):
-        for item in raw_caps:
-            caps.add(decode_imap_bytes(item).upper())
-    if not caps and hasattr(imap, "capability"):
-        status, data = imap.capability()
-        if status == "OK" and data:
-            for item in data:
-                for tok in decode_imap_bytes(item).split():
-                    caps.add(tok.upper())
-    return caps
+    """Post-login CAPABILITY. imaplib caches the pre-login list, which on Stalwart lacks MOVE and UIDPLUS."""
+    status, data = imap.capability()
+    if status != "OK":
+        return set()
+    return {tok.upper() for item in data or [] if item for tok in decode_imap_bytes(item).split()}
 
 
 def _list_folder_entries(imap: Any) -> list[ImapFolderEntry]:

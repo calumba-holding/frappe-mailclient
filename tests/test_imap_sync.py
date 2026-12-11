@@ -326,10 +326,17 @@ def test_move_failure_and_missing_copyuid_write_error_log(sync_mod: tuple[Any, d
 class FakeServerImap:
     """IMAP server with real per-folder UIDs: {folder: {uid: message_id}}."""
 
-    def __init__(self, boxes: dict[str, dict[int, str]]) -> None:
+    capabilities = ("IMAP4REV1", "AUTH=PLAIN")  # imaplib's pre-login list: must never be trusted
+
+    def __init__(self, boxes: dict[str, dict[int, str]], caps: bytes = b"IMAP4rev1") -> None:
         self.boxes = boxes
+        self.caps = caps
         self.selected = ""
         self.calls: list[tuple[Any, ...]] = []
+
+    def capability(self) -> tuple[str, list[bytes]]:
+        self.calls.append(("CAPABILITY",))
+        return "OK", [self.caps]
 
     def list(self, *_args: Any) -> tuple[str, list[bytes]]:
         self.calls.append(("LIST",))
@@ -646,3 +653,18 @@ def test_fetch_parser_reads_uid_after_literal() -> None:
             return "OK", [(b"1 (BODY[HEADER.FIELDS (MESSAGE-ID)] {30}", b"Message-ID:\r\n <a@b>\r\n\r\n"), b" UID 7)"]
 
     assert imap_fetch_message_ids(TrailingUidImap(), "7") == {7: "a@b"}
+
+
+def test_post_login_capabilities_pick_uid_move(writeback_env: Any) -> None:
+    # Stalwart: MOVE and UIDPLUS only after login; imaplib's cached pre-login list lacks both.
+    writeback_env.imap = FakeServerImap(
+        {"INBOX": {4: "mine@x"}, "Archive": {}, "Deleted Items": {}}, caps=b"IMAP4rev1 MOVE UIDPLUS"
+    )
+    writeback_env.comms = [_received("C1", 4, "mine@x")]
+    move = writeback_env.mod.run_imap_triage_sync(
+        email_account="Acct", thread_id="T", folder_state="archived", split_category="primary"
+    )
+    assert move == {"moved": 1}
+    assert ("CAPABILITY",) in writeback_env.imap.calls
+    assert ("UID", "MOVE", "4", '"Archive"') in writeback_env.imap.calls
+    assert not [c for c in writeback_env.imap.calls if c[0] == "UID" and c[1] in ("COPY", "STORE", "EXPUNGE")]
