@@ -53,8 +53,7 @@ class FakeImapClient:
         return "OK", [b"Done"]
 
     def expunge(self) -> tuple[str, list[bytes]]:
-        self.calls.append(("EXPUNGE",))
-        return "OK", [b"1"]
+        raise AssertionError("plain EXPUNGE purges every \\Deleted message in the folder")
 
     def response(self, code: str) -> tuple[str, list[bytes]]:
         return code, self._responses.get(code, [])
@@ -93,10 +92,9 @@ def test_imap_move_uses_rfc6851_move_when_supported() -> None:
     assert ("SELECT", '"INBOX"', False) in imap.calls
     assert ("CREATE", '"Archive"') in imap.calls
     assert ("UID", "MOVE", "42", '"Archive"') in imap.calls
-    assert ("EXPUNGE",) not in imap.calls
 
 
-def test_imap_move_falls_back_to_copy_delete_expunge() -> None:
+def test_imap_move_without_uidplus_copies_and_flags_but_never_expunges() -> None:
     imap = FakeImapClient(copyuid_value=888)
     new_uid = imap_move_uid(
         imap,
@@ -108,7 +106,7 @@ def test_imap_move_falls_back_to_copy_delete_expunge() -> None:
     assert new_uid == 888
     assert ("UID", "COPY", "55", '"Snoozed"') in imap.calls
     assert ("UID", "STORE", "55", "+FLAGS.SILENT", "(\\Deleted)") in imap.calls
-    assert ("EXPUNGE",) in imap.calls
+    assert not [c for c in imap.calls if "EXPUNGE" in c]  # left \Deleted for the user's client to purge
 
 
 def test_imap_move_reads_copyuid_from_untagged_ok() -> None:
@@ -267,7 +265,6 @@ def test_imap_move_failures_raise_and_uidplus_uses_uid_expunge() -> None:
         imap, uid=5, source_folder="INBOX", target_folder="Archive", supports_move=False, supports_uidplus=True
     )
     assert ("UID", "EXPUNGE", "5") in imap.calls
-    assert ("EXPUNGE",) not in imap.calls
 
 
 @pytest.fixture
@@ -374,7 +371,7 @@ class FakeServerImap:
         return [
             c for c in self.calls
             if (c[0] == "UID" and c[1] not in ("FETCH", "SEARCH")) or (c[0] == "SELECT" and not c[2])
-            or c[0] in ("CREATE", "EXPUNGE")
+            or c[0] == "CREATE"
         ]
 
     def create(self, mailbox: str) -> tuple[str, list[bytes]]:
@@ -382,8 +379,7 @@ class FakeServerImap:
         return "OK", [b"Created"]
 
     def expunge(self) -> tuple[str, list[bytes]]:
-        self.calls.append(("EXPUNGE",))
-        return "OK", [b"1"]
+        raise AssertionError("plain EXPUNGE purges every \\Deleted message in the folder")
 
 
 class FakeAccount:

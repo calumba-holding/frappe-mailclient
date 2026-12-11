@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from email.parser import BytesHeaderParser
 from itertools import pairwise
@@ -9,6 +10,8 @@ from typing import Any, Literal
 
 from mailclient.mail._core.errors import ValidationError
 from mailclient.mail._core.triage_policy import FolderState, SplitCategory
+
+_log = logging.getLogger(__name__)
 
 ImapSyncMode = Literal["flags_and_triage", "full_with_splits"]
 SpecialFolderRole = Literal["archive_folder", "trash_folder", "snoozed_folder"]
@@ -344,12 +347,12 @@ def imap_move_uid(
     store_status, _ = imap.uid("STORE", str(uid), "+FLAGS.SILENT", "(\\Deleted)")
     if store_status != "OK":
         raise ImapWritebackError(f"UID STORE \\Deleted {uid} in {src} failed after COPY ({store_status}).")
+    # Never plain EXPUNGE: it purges every \Deleted message in src, not just ours.
     if supports_uidplus:
-        # RFC 4315 UID EXPUNGE removes only this message.
-        imap.uid("EXPUNGE", str(uid))
+        imap.uid("EXPUNGE", str(uid))  # RFC 4315: removes only this UID
     else:
-        # ponytail: plain EXPUNGE also purges other \Deleted messages in src; unavoidable without UIDPLUS.
-        imap.expunge()
+        # SEARCH DELETED + EXPUNGE would race other clients; leave it flagged for the user's client to purge.
+        _log.warning("No UIDPLUS: UID %s left flagged \\Deleted in %s after COPY to %s.", uid, src, dst)
     return new_uid
 
 
