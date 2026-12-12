@@ -128,17 +128,19 @@ export function registerDesktopAgentBridge(store: ReturnType<typeof useMailStore
 
     if (name === "mail.ui.open_composer") {
       const threadId = asString(args.thread_id).trim();
-      if (threadId) {
-        await store.selectThread(threadId, undefined, false, "webmcp");
-        await store.openReplyComposer(threadId, "webmcp");
-        return { ok: true, mode: "reply", threadId };
+      const opened = threadId
+        ? await store.openReplyComposer(threadId, "webmcp")
+        : store.openNewComposer({
+            to: asString(args.to),
+            subject: asString(args.subject),
+            body: asString(args.body),
+          });
+      if (!opened) {
+        throw new Error(
+          threadId ? "Could not open a reply to this conversation." : "The composer is busy with another message.",
+        );
       }
-      store.openNewComposer({
-        to: asString(args.to),
-        subject: asString(args.subject),
-        body: asString(args.body),
-      });
-      return { ok: true, mode: "new" };
+      return threadId ? { ok: true, mode: "reply", threadId } : { ok: true, mode: "new" };
     }
 
     throw new Error(`Unsupported UI-plane tool '${name}'.`);

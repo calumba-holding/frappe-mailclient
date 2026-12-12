@@ -15,10 +15,8 @@ const attachments = ref<AttachmentRef[]>([]);
 // Thread-listed drafts omit attachments; only send the list when we actually loaded it.
 const attachmentsKnown = ref<boolean>(false);
 const countdown = ref<number>(0);
-// Desktop only: large centered dialog by default, small bottom-right dock when minimized.
-const minimized = ref<boolean>(false);
 const bodyRef = ref<HTMLTextAreaElement | null>(null);
-const docked = computed(() => !store.isMobileViewport && minimized.value);
+const docked = computed(() => !store.isMobileViewport && store.composerMinimized);
 let timerHandle: ReturnType<typeof setInterval> | null = null;
 
 function clearTimer(): void {
@@ -31,14 +29,17 @@ function clearTimer(): void {
 watch(
   () => store.showComposer,
   (open) => {
-    if (!open) {
-      clearTimer();
-      return;
-    }
-    minimized.value = false;
+    if (!open) clearTimer();
+  },
+);
+
+watch(
+  () => store.composeSession,
+  (session) => {
+    if (!session) return;
     const draft = store.activeDraft;
-    const prefill = store.composePrefill;
-    const conv = store.activeConversation;
+    const prefill = session.prefill;
+    const conv = session.threadId ? store.detailCache[session.threadId] : undefined;
     attachments.value = [...(draft?.attachments ?? prefill?.attachments ?? [])];
     attachmentsKnown.value = Boolean(prefill) || draft?.attachments !== undefined;
     if (prefill) {
@@ -85,17 +86,19 @@ watch(
 );
 
 const title = computed(() =>
-  composerTitle(store.composePrefill, store.activeDraft?.actor_kind === "mcp_agent"),
+  composerTitle(store.composeSession?.prefill ?? null, store.activeDraft?.actor_kind === "mcp_agent"),
 );
 
 const isQueued = computed(() => store.activeDraft?.draft_state === "queued_undo");
 
 async function handleSaveDraft(): Promise<{ name: string; payload_sha256: string } | null> {
+  const session = store.composeSession;
+  if (!session) return null;
   const recipients = splitRecipients(toField.value);
   const paragraphs = textToHtml(bodyField.value);
   const saved = await store.saveDraft({
     email_account: account.value,
-    thread_id: store.composePrefill ? null : (store.activeConversation?.thread.thread_id ?? null),
+    thread_id: session.threadId,
     draft_id: store.activeDraft?.name ?? null,
     recipients,
     subject: subjectField.value,
@@ -106,10 +109,11 @@ async function handleSaveDraft(): Promise<{ name: string; payload_sha256: string
 }
 
 async function handleSealAndSend(): Promise<void> {
+  const session = store.composeSession;
   const saved = await handleSaveDraft();
-  if (!saved) return;
+  if (!saved || store.composeSession !== session) return;
   const sealed = await store.sealAndQueueDraft(saved.name, 5, saved.payload_sha256);
-  if (!sealed) return;
+  if (!sealed || store.composeSession !== session) return;
   countdown.value = 5;
   clearTimer();
   timerHandle = setInterval(() => {
@@ -142,7 +146,7 @@ onUnmounted(clearTimer);
 
 <template>
   <div
-    v-if="store.showComposer && !store.isMobileViewport && !minimized"
+    v-if="store.showComposer && !store.isMobileViewport && !store.composerMinimized"
     class="fixed inset-0 z-40 bg-black/25"
     data-testid="composer-backdrop"
   />
@@ -152,7 +156,7 @@ onUnmounted(clearTimer);
     :class="
       store.isMobileViewport
         ? 'inset-0 z-50 h-dvh w-full rounded-none'
-        : minimized
+        : store.composerMinimized
           ? 'bottom-4 right-4 z-40 w-[560px] rounded-lg border border-[#d6d6d0] shadow-xl'
           : 'left-1/2 top-1/2 z-50 h-[88vh] w-[68vw] min-w-[640px] max-w-[1200px] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-[#d6d6d0] shadow-2xl'
     "
@@ -178,19 +182,20 @@ onUnmounted(clearTimer);
           v-if="!store.isMobileViewport"
           type="button"
           class="rounded p-1 text-[#5c5c57] hover:bg-[#e5e5e0]"
-          :aria-label="minimized ? 'Expand composer' : 'Minimize composer'"
-          :title="minimized ? 'Expand' : 'Minimize'"
+          :aria-label="store.composerMinimized ? 'Expand composer' : 'Minimize composer'"
+          :title="store.composerMinimized ? 'Expand' : 'Minimize'"
           data-testid="composer-size-toggle"
-          @click="minimized = !minimized"
+          @click="store.composerMinimized = !store.composerMinimized"
         >
-          <Maximize2 v-if="minimized" class="h-4 w-4" />
+          <Maximize2 v-if="store.composerMinimized" class="h-4 w-4" />
           <Minimize2 v-else class="h-4 w-4" />
         </button>
         <button
           type="button"
-          class="rounded p-1 text-[#5c5c57] hover:bg-[#e5e5e0]"
+          class="rounded p-1 text-[#5c5c57] hover:bg-[#e5e5e0] disabled:opacity-40"
           aria-label="Close composer"
-          @click="store.showComposer = false"
+          :disabled="store.composerSaving"
+          @click="store.closeComposer()"
         >
           <X class="h-4 w-4" />
         </button>
@@ -317,16 +322,18 @@ onUnmounted(clearTimer);
         <template v-else>
           <button
             type="button"
-            class="rounded border border-[#d6d6d0] bg-white px-2.5 py-1.5 text-[12px] text-[#444440]"
+            class="rounded border border-[#d6d6d0] bg-white px-2.5 py-1.5 text-[12px] text-[#444440] disabled:opacity-50"
             data-testid="save-draft-button"
+            :disabled="store.composerSaving"
             @click="handleSaveDraft"
           >
             Save draft
           </button>
           <button
             type="button"
-            class="inline-flex items-center gap-1.5 rounded bg-[#1d4ed8] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#1e40af]"
+            class="inline-flex items-center gap-1.5 rounded bg-[#1d4ed8] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#1e40af] disabled:opacity-50"
             data-testid="seal-send-button"
+            :disabled="store.composerSaving"
             @click="handleSealAndSend"
           >
             <Send class="h-3.5 w-3.5" /> Seal &amp; Send

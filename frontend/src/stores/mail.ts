@@ -20,6 +20,7 @@ import type {
   AppSettings,
   BootPayload,
   ComposePrefill,
+  ComposeSession,
   ContextEntity,
   ConversationDetail,
   ConversationRow,
@@ -74,6 +75,8 @@ interface PerfTelemetryHost {
     reset: () => void;
   };
 }
+
+type ThreadLoad = "fresh" | "cached" | "failed";
 
 function toStateModel(row: ConversationRow): ThreadStateModel {
   return {
@@ -312,7 +315,10 @@ export const useMailStore = defineStore("mail", () => {
   const syncingOutbox = ref<boolean>(false);
   const offlineFtsHitSet = ref<ReadonlySet<string> | null>(null);
   let lastBootForSnapshot: BootPayload | null = boot.user !== "Guest" ? boot : null;
-  let pendingOfflineDraftOpId: string | null = null;
+  let pendingOfflineDraft: { session: ComposeSession; opId: string } | null = null;
+  let threadLoadSeq = 0;
+  const appliedThreadLoad = new Map<string, number>();
+  const pendingThreadLoad = new Map<string, Promise<ThreadLoad>>();
   let refreshingBootPromise: Promise<void> | null = null;
 
   const currentUser = ref<string>(boot.user);
@@ -358,7 +364,10 @@ export const useMailStore = defineStore("mail", () => {
   const showTodoDialog = ref<boolean>(false);
   const showComposer = ref<boolean>(false);
   const activeDraft = ref<DraftItem | null>(null);
-  const composePrefill = ref<ComposePrefill | null>(null);
+  const composeSession = ref<ComposeSession | null>(null);
+  const composerMinimized = ref<boolean>(false);
+  const composerSaving = ref<boolean>(false);
+  let composeSessionSeq = 0;
   const settings = ref<AppSettings>(loadUserSettings(boot.user, boot.user_settings));
   const modalReaderOpen = ref<boolean>(false);
   const isMobileViewport = ref<boolean>(
@@ -417,7 +426,7 @@ export const useMailStore = defineStore("mail", () => {
     latestSeq.value = 0;
     showComposer.value = false;
     activeDraft.value = null;
-    composePrefill.value = null;
+    composeSession.value = null;
     modalReaderOpen.value = false;
     mobileNavOpen.value = false;
     mobileReaderOpen.value = false;
@@ -426,7 +435,8 @@ export const useMailStore = defineStore("mail", () => {
     conflictSyncCount.value = 0;
     isOffline.value = false;
     offlineFtsHitSet.value = null;
-    pendingOfflineDraftOpId = null;
+    pendingOfflineDraft = null;
+    composerSaving.value = false;
   }
 
   function applyOfflineSnapshot(snap: OfflineSnapshotData): void {
@@ -527,19 +537,22 @@ export const useMailStore = defineStore("mail", () => {
     params: Record<string, unknown>,
     via: ActorVia,
     opId: string = makeOpId(),
+    server: string = serverUrl.value,
+    user: string = currentUser.value,
   ): Promise<boolean> {
     const sqlite = platform.offlineStore;
-    if (!sqlite || !serverUrl.value || !currentUser.value || currentUser.value === "Guest") {
+    if (!sqlite || !server || !user || user === "Guest") {
       return false;
     }
     try {
-      const nextCount = await sqlite.enqueueOp(serverUrl.value, currentUser.value, {
+      const nextCount = await sqlite.enqueueOp(server, user, {
         op_id: opId,
         op_name: opName,
         method: "POST",
         params,
         via,
       });
+      if (serverUrl.value !== server || currentUser.value !== user) return true;
       pendingSyncCount.value = nextCount;
       isOffline.value = true;
       void persistCache();
@@ -569,7 +582,7 @@ export const useMailStore = defineStore("mail", () => {
       conflictSyncCount.value = res.conflicts;
       if (res.synced > 0) {
         isOffline.value = false;
-        pendingOfflineDraftOpId = null;
+        pendingOfflineDraft = null;
         await refreshLiveBootIfNeeded();
         await reloadFromSqlite();
         showToast({
@@ -1307,12 +1320,35 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
-  async function selectThread(
+  // A response may only replace a thread's detail when no later-started load already did.
+  function claimThreadWrite(threadId: string, seq: number): boolean {
+    if ((appliedThreadLoad.get(threadId) ?? 0) > seq) return false;
+    appliedThreadLoad.set(threadId, seq);
+    return true;
+  }
+
+  function selectThread(
     threadId: string,
     startMs?: number,
     markRead = true,
     via: ActorVia = "human_ui",
-  ): Promise<void> {
+  ): Promise<ThreadLoad> {
+    const load = loadThread(threadId, ++threadLoadSeq, startMs, markRead, via);
+    pendingThreadLoad.set(threadId, load);
+    const settle = (): void => {
+      if (pendingThreadLoad.get(threadId) === load) pendingThreadLoad.delete(threadId);
+    };
+    load.then(settle, settle);
+    return load;
+  }
+
+  async function loadThread(
+    threadId: string,
+    seq: number,
+    startMs: number | undefined,
+    markRead: boolean,
+    via: ActorVia,
+  ): Promise<ThreadLoad> {
     const t0 = startMs ?? performance.now();
     if (selectedThreadId.value !== threadId) {
       activeVerbs.value = [];
@@ -1324,12 +1360,13 @@ export const useMailStore = defineStore("mail", () => {
     if (!cached && platform.offlineStore && reqServer && reqUser !== "Guest") {
       const sqliteDetail = await platform.offlineStore.getDetail(reqServer, reqUser, threadId);
       if (serverUrl.value !== reqServer || currentUser.value !== reqUser) {
-        return;
+        return "failed";
       }
-      if (sqliteDetail) {
-        cached = sqliteDetail as unknown as ConversationDetail;
-        detailCache.value = { ...detailCache.value, [threadId]: cached };
+      // SQLite is a fallback: never replace detail a newer load wrote or invalidated meanwhile.
+      if (sqliteDetail && !detailCache.value[threadId] && (appliedThreadLoad.get(threadId) ?? 0) <= seq) {
+        detailCache.value = { ...detailCache.value, [threadId]: sqliteDetail as unknown as ConversationDetail };
       }
+      cached = detailCache.value[threadId];
     }
     if (cached) {
       recordLocalLatency("select_cached_thread", t0);
@@ -1347,9 +1384,10 @@ export const useMailStore = defineStore("mail", () => {
         "GET",
       );
       if (serverUrl.value !== reqServer || currentUser.value !== reqUser) {
-        return;
+        return "failed";
       }
       isOffline.value = false;
+      if (!claimThreadWrite(threadId, seq)) return "fresh";
       detailCache.value = { ...detailCache.value, [threadId]: detail };
       if (platform.offlineStore && reqServer && reqUser !== "Guest") {
         void platform.offlineStore.saveDetail(
@@ -1373,13 +1411,18 @@ export const useMailStore = defineStore("mail", () => {
       if (!platform.offlineStore) {
         void persistCache();
       }
+      return "fresh";
     } catch (err) {
+      if (serverUrl.value !== reqServer || currentUser.value !== reqUser) return "failed";
+      // A later load already replaced the detail, so this failure is stale.
+      if ((appliedThreadLoad.get(threadId) ?? 0) > seq && detailCache.value[threadId]) return "fresh";
       if (isDesktop.value && isNetworkError(err)) {
         isOffline.value = true;
-        if (cached) return;
+        if (cached) return "cached";
       }
       const msg = err instanceof MailApiError ? err.message : "Failed to load conversation.";
       showToast({ message: msg, tone: "error" });
+      return "failed";
     }
   }
 
@@ -1393,6 +1436,7 @@ export const useMailStore = defineStore("mail", () => {
     for (const row of targets) {
       if (detailCache.value[row.thread_id]) continue;
       if (serverUrl.value !== reqServer || currentUser.value !== reqUser) break;
+      const since = appliedThreadLoad.get(row.thread_id);
       try {
         const detail = await callMailApi<ConversationDetail>(
           "get_conversation",
@@ -1400,6 +1444,8 @@ export const useMailStore = defineStore("mail", () => {
           "GET",
         );
         if (serverUrl.value !== reqServer || currentUser.value !== reqUser) break;
+        // A prefetch never supersedes: an explicit load in flight or applied since owns the detail.
+        if (pendingThreadLoad.has(row.thread_id) || appliedThreadLoad.get(row.thread_id) !== since) continue;
         detailCache.value = { ...detailCache.value, [row.thread_id]: detail };
         if (platform.offlineStore && reqServer && reqUser !== "Guest") {
           void platform.offlineStore.saveDetail(
@@ -2093,28 +2139,50 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
-  function openNewComposer(prefill: ComposePrefill | null = null): void {
-    activeDraft.value = null;
-    pendingOfflineDraftOpId = null;
-    composePrefill.value = prefill ?? { to: "", subject: "", body: "" };
+  function composerBusy(): boolean {
+    if (!showComposer.value) return false;
+    composerMinimized.value = false;
+    showToast({ message: "Send or close the open message first.", tone: "neutral" });
+    return true;
+  }
+
+  function startComposeSession(threadId: string | null, prefill: ComposePrefill | null, draft: DraftItem | null): void {
+    activeDraft.value = draft;
+    composeSessionSeq += 1;
+    composeSession.value = { threadId, prefill };
+    composerMinimized.value = false;
     showComposer.value = true;
   }
 
-  async function openReplyComposer(threadId?: string, via: ActorVia = "human_ui"): Promise<void> {
-    composePrefill.value = null;
-    pendingOfflineDraftOpId = null;
+  function openNewComposer(prefill: ComposePrefill | null = null): boolean {
+    if (composerBusy()) return false;
+    startComposeSession(null, prefill ?? { to: "", subject: "", body: "" }, null);
+    return true;
+  }
+
+  function closeComposer(): void {
+    if (!composerSaving.value) showComposer.value = false;
+  }
+
+  async function openReplyComposer(threadId?: string, via: ActorVia = "human_ui"): Promise<boolean> {
+    if (composerBusy()) return false;
     const targetId = threadId ?? selectedThreadId.value;
-    // The composer prefills (recipient, quote) from the active conversation, so it must be loaded.
-    if (targetId && (selectedThreadId.value !== targetId || !detailCache.value[targetId])) {
-      await selectThread(targetId, undefined, false, via);
+    const requestSeq = ++composeSessionSeq;
+    // The composer prefills from the loaded conversation. Agents may have saved a newer draft since,
+    // so they need a fresh load; a human may reply from the cached copy (also offline), but only
+    // once a refresh already in flight has landed, since it may carry a newer draft.
+    if (targetId) {
+      const mustLoad = via !== "human_ui" || selectedThreadId.value !== targetId;
+      let load: ThreadLoad = "fresh";
+      if (!mustLoad) {
+        for (let p = pendingThreadLoad.get(targetId); p; p = pendingThreadLoad.get(targetId)) load = await p;
+      }
+      if (mustLoad || !detailCache.value[targetId]) load = await selectThread(targetId, undefined, false, via);
+      if (load === "failed" || (load === "cached" && via !== "human_ui")) return false;
     }
+    if (requestSeq !== composeSessionSeq || showComposer.value) return false;
     const detail = targetId ? detailCache.value[targetId] : null;
-    if (detail && detail.drafts.length > 0 && detail.drafts[0]) {
-      activeDraft.value = detail.drafts[0];
-    } else {
-      activeDraft.value = null;
-    }
-    showComposer.value = true;
+    startComposeSession(targetId, null, detail?.drafts[0] ?? null);
     if (targetId && via === "human_ui") {
       try {
         await callMailApi("acquire_claim", { thread_id: targetId, kind: "drafting" }, "POST", "human_ui");
@@ -2124,21 +2192,68 @@ export const useMailStore = defineStore("mail", () => {
         }
       }
     }
+    return true;
   }
 
   function openForwardComposer(threadId?: string): void {
     const targetId = threadId ?? selectedThreadId.value;
     const detail = targetId ? detailCache.value[targetId] : null;
     const source = detail?.messages.at(-1);
-    if (!detail || !source) return;
-    openNewComposer({
+    if (!detail || !source || composerBusy()) return;
+    startComposeSession(null, {
       to: "",
       subject: forwardSubject(source.subject || detail.thread.subject),
       body: buildForwardBody(source),
       account: detail.thread.email_account,
       attachments: source.attachments ?? [],
       forward: true,
-    });
+    }, null);
+  }
+
+  // A confirmed save goes into memory and SQLite so a later offline reopen edits this revision,
+  // not an older cached one. A newer load wins, and so does a cached copy of the draft at the same or
+  // a higher revision. A draft missing from a snapshot taken after its base_thread_rev stays removed.
+  // SQLite's verdict (OfflineDb::merge_saved_draft) wins when it ran, including a seal or removal at the
+  // saved revision; memory overrides it only with a strictly higher revision. Revisions cannot order two
+  // states at the same revision, so there the cached snapshot wins over the save's echo.
+  async function rememberSavedDraft(
+    threadId: string,
+    draft: DraftItem,
+    reqServer: string,
+    reqUser: string,
+  ): Promise<void> {
+    const seq = ++threadLoadSeq;
+    claimThreadWrite(threadId, seq);
+    const profileChanged = (): boolean => serverUrl.value !== reqServer || currentUser.value !== reqUser;
+    const sqlite = reqServer && reqUser !== "Guest" ? platform.offlineStore : null;
+    let stored: ConversationDetail | null = null;
+    try {
+      stored = ((await sqlite?.mergeSavedDraft(reqServer, reqUser, threadId, draft)) ?? null) as ConversationDetail | null;
+    } catch {
+      if (!profileChanged()) {
+        showToast({ message: "Draft saved, but the offline copy on this device is out of date.", tone: "amber" });
+      }
+    }
+    if (profileChanged() || (appliedThreadLoad.get(threadId) ?? 0) > seq) return;
+    const base = detailCache.value[threadId];
+    const known = base?.drafts.find((d) => d.name === draft.name);
+    const others = base?.drafts.filter((d) => d.name !== draft.name) ?? [];
+    if (stored) {
+      const winner = stored.drafts.find((d) => d.name === draft.name);
+      if (known && known.draft_revision > (winner ?? draft).draft_revision) return;
+      const active = activeDraft.value;
+      if (winner && active?.name === winner.name && active.draft_revision <= winner.draft_revision) {
+        activeDraft.value = winner;
+      }
+      detailCache.value = {
+        ...detailCache.value,
+        [threadId]: base ? { ...base, drafts: winner ? [winner, ...others] : others } : stored,
+      };
+      return;
+    }
+    if (!base) return;
+    if (known ? known.draft_revision >= draft.draft_revision : base.thread.thread_rev > draft.base_thread_rev) return;
+    detailCache.value = { ...detailCache.value, [threadId]: { ...base, drafts: [draft, ...others] } };
   }
 
   async function saveDraft(
@@ -2154,6 +2269,19 @@ export const useMailStore = defineStore("mail", () => {
     },
     via: ActorVia = "human_ui",
   ): Promise<DraftItem | null> {
+    const session = via === "human_ui" ? composeSession.value : null;
+    if (session) {
+      // One save at a time per composer: a second save or a close before the first returns
+      // would create a second draft, since neither knows the first one's draft_id yet.
+      if (composerSaving.value) return null;
+      composerSaving.value = true;
+    }
+    const reqServer = serverUrl.value;
+    const reqUser = currentUser.value;
+    const profileChanged = (): boolean => serverUrl.value !== reqServer || currentUser.value !== reqUser;
+    // Captured now: a profile switch during the request resets the pending op, and a retry of the
+    // same composer must reuse it so the original profile's queue keeps a single draft.
+    const offlineOpId = session && pendingOfflineDraft?.session === session ? pendingOfflineDraft.opId : makeOpId();
     try {
       const result = await callMailApi<DraftItem | { status: "proposed" }>(
         "upsert_draft",
@@ -2161,27 +2289,46 @@ export const useMailStore = defineStore("mail", () => {
         "POST",
         via,
       );
+      if (profileChanged()) return null;
       if (isProposalOutcome(result)) {
         await refreshProposals();
         showToast({ message: "Draft proposed for human review.", tone: "amber" });
         return null;
       }
-      pendingOfflineDraftOpId = null;
-      activeDraft.value = result;
-      if (payload.thread_id) {
+      if (session && session === composeSession.value) {
+        pendingOfflineDraft = null;
+        activeDraft.value = result;
+      }
+      if (payload.thread_id) await rememberSavedDraft(payload.thread_id, result, reqServer, reqUser);
+      if (payload.thread_id && payload.thread_id === selectedThreadId.value) {
         await selectThread(payload.thread_id, undefined, false);
       }
       return result;
     } catch (err) {
+      if (profileChanged()) {
+        if (isDesktop.value && isNetworkError(err)) {
+          await enqueueOfflineMutation(
+            "upsert_draft",
+            payload as unknown as Record<string, unknown>,
+            via,
+            offlineOpId,
+            reqServer,
+            reqUser,
+          );
+        }
+        return null;
+      }
       if (isDesktop.value && isNetworkError(err)) {
-        const opId = pendingOfflineDraftOpId ?? makeOpId();
-        pendingOfflineDraftOpId = opId;
+        if (session) pendingOfflineDraft = { session, opId: offlineOpId };
         const queued = await enqueueOfflineMutation(
           "upsert_draft",
           payload as unknown as Record<string, unknown>,
           via,
-          opId,
+          offlineOpId,
+          reqServer,
+          reqUser,
         );
+        if (profileChanged()) return null;
         if (queued) {
           showToast({
             message: "Draft saved offline — connect to seal and send.",
@@ -2193,6 +2340,8 @@ export const useMailStore = defineStore("mail", () => {
       const msg = err instanceof MailApiError ? err.message : "Failed to save draft.";
       showToast({ message: msg, tone: "error" });
       return null;
+    } finally {
+      if (session && session === composeSession.value) composerSaving.value = false;
     }
   }
 
@@ -2212,7 +2361,7 @@ export const useMailStore = defineStore("mail", () => {
         "POST",
         "human_ui",
       );
-      activeDraft.value = sealed;
+      if (activeDraft.value?.name === draftId) activeDraft.value = sealed;
       showToast({
         message: `Sealed (${sealed.sealed_sha256?.slice(0, 10) ?? ""}). Sending in ${undoWindowSeconds}s.`,
         tone: "success",
@@ -2235,8 +2384,10 @@ export const useMailStore = defineStore("mail", () => {
   async function releaseSealedDraftNow(draftId: string): Promise<boolean> {
     try {
       await callMailApi("release_send", { draft_id: draftId, force_immediate: true }, "POST", "human_ui");
-      showComposer.value = false;
-      activeDraft.value = null;
+      if (activeDraft.value?.name === draftId) {
+        showComposer.value = false;
+        activeDraft.value = null;
+      }
       await bootstrap();
       if (selectedThreadId.value) {
         await selectThread(selectedThreadId.value);
@@ -2253,7 +2404,7 @@ export const useMailStore = defineStore("mail", () => {
   async function cancelSealedSend(draftId: string): Promise<void> {
     try {
       const restored = await callMailApi<DraftItem>("cancel_send", { draft_id: draftId }, "POST", "human_ui");
-      activeDraft.value = restored;
+      if (activeDraft.value?.name === draftId) activeDraft.value = restored;
       showToast({ message: "Send canceled. Draft returned to editing.", tone: "neutral" });
     } catch (err) {
       const msg = err instanceof MailApiError ? err.message : "Cancel send failed.";
@@ -2334,7 +2485,10 @@ export const useMailStore = defineStore("mail", () => {
     showTodoDialog,
     showComposer,
     activeDraft,
-    composePrefill,
+    composeSession,
+    composerMinimized,
+    composerSaving,
+    closeComposer,
     openNewComposer,
     openForwardComposer,
     settings,

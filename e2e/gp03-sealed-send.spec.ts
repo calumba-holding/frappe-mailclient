@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { BASE_URL, openMailclient } from "./support";
+import { BASE_URL, authHeaders, loginFrappe, openMailclient } from "./support";
 
 test("GP-03: collaborative draft, human Send Seal, Undo Send cancel, and clean outbound delivery", async ({
   browser,
@@ -133,4 +133,98 @@ test("GP-03: forward uses the thread account and queues the original attachment"
   expect(queue.message).toContain("To: finance@acme.example, controller@acme.example");
 
   await ctx.close();
+});
+
+test("GP-03: a docked reply keeps its thread, text and quote while the user reads other mail", async ({
+  browser,
+}) => {
+  const ctx = await browser.newContext();
+  const threadId = "msg-updates-ci@noreply.github.example";
+  const openDraftsUrl = `${BASE_URL}/api/resource/Mail Draft?filters=${encodeURIComponent(
+    JSON.stringify([
+      ["thread_id", "=", threadId],
+      ["draft_state", "in", ["editing", "proposed", "queued_undo", "stale"]],
+    ]),
+  )}`;
+  await loginFrappe(ctx.request, "alice@acme.example", "AlicePass123!");
+  const listed = (await (await ctx.request.get(openDraftsUrl)).json()) as { data: { name: string }[] };
+  expect(listed.data, "an open draft on this thread would replace the fresh reply; this test never deletes it").toEqual([]);
+  let createReserved = false;
+  let createdDraftId: string | null = null;
+  const blockedDraftWrites: string[] = [];
+  const draftWriteOps = ["upsert_draft", "patch_draft_block", "seal_and_send", "cancel_send", "release_send"];
+  const draftWriteUrl = (url: URL) =>
+    draftWriteOps.some((op) => url.pathname === `/api/method/mailclient.mail.http.routes.${op}`);
+  await ctx.route(draftWriteUrl, async (route) => {
+    const request = route.request();
+    const sent = request.postDataJSON() as { draft_id?: string | null; thread_id?: string | null } | null;
+    const isIntendedCreate =
+      request.url().endsWith(".upsert_draft") && !sent?.draft_id && sent?.thread_id === threadId && !createReserved;
+    if (!isIntendedCreate) {
+      blockedDraftWrites.push(`${request.url()} ${request.postData() ?? ""}`);
+      await route.fulfill({ status: 409, json: { exc_type: "TestGuard" } });
+      return;
+    }
+    createReserved = true;
+    const response = await route.fetch();
+    if (response.ok()) {
+      createdDraftId = ((await response.json()) as { message: { data: { name: string } } }).message.data.name;
+    }
+    await route.fulfill({ response });
+  });
+  try {
+    const page = await openMailclient(ctx, "alice@acme.example", "AlicePass123!");
+
+    await page.getByTestId(`thread-row-${threadId}`).click();
+    await expect(page.getByTestId("reader-subject")).toContainText("Nightly ERP backup completed in 42s");
+    await page.keyboard.press("r");
+    await expect(page.getByTestId("composer-title")).toHaveText("Reply");
+    const body = page.getByTestId("composer-body");
+    const quote = await body.inputValue();
+    expect(quote.startsWith("\n\nOn ")).toBe(true);
+    expect(quote.endsWith(" wrote:\n> All MariaDB snapshots verified cleanly.")).toBe(true);
+    const replyText = `Docked reply ${Date.now()}`;
+    await page.keyboard.type(replyText);
+
+    await page.getByTestId("composer-size-toggle").click();
+    await expect(page.getByTestId("composer-backdrop")).toHaveCount(0);
+    await page.getByTestId("thread-row-msg-renewal-root@acmegmbh.example").click();
+    await expect(page.getByTestId("reader-subject")).toContainText("Q4 Enterprise Renewal");
+    await expect(page.getByTestId("composer-title")).toHaveText("Reply");
+    await expect(body).toHaveValue(`${replyText}${quote}`);
+
+    await page.keyboard.press("f");
+    await expect(page.getByTestId("toast-notice")).toContainText("Send or close the open message first.");
+    await expect(page.getByTestId("composer-backdrop")).toBeVisible();
+    await expect(page.getByTestId("composer-title")).toHaveText("Reply");
+    await expect(page.getByTestId("composer-subject")).toHaveValue("Re: Nightly ERP backup completed in 42s");
+    await expect(body).toHaveValue(`${replyText}${quote}`);
+    fs.mkdirSync(path.resolve("proof/e2e"), { recursive: true });
+    await page.screenshot({ path: "proof/e2e/gp03-docked-reply-kept.png" });
+
+    const saveResponse = page.waitForResponse((res) => res.url().includes("mailclient.mail.http.routes.upsert_draft"));
+    await page.getByTestId("save-draft-button").click();
+    const saved = await saveResponse;
+    expect(JSON.stringify(saved.request().postDataJSON())).toContain(`"thread_id":"${threadId}"`);
+    expect(createdDraftId).toBeTruthy();
+    await expect(page.getByTestId("draft-sha")).toBeVisible();
+    await expect(page.getByTestId("reader-subject")).toContainText("Q4 Enterprise Renewal");
+
+    await page.getByLabel("Close composer").click();
+    await page.getByTestId(`thread-row-${threadId}`).click();
+    await expect(page.getByTestId("reader-subject")).toContainText("Nightly ERP backup completed in 42s");
+    await page.keyboard.press("r");
+    await expect(body).toHaveValue(`${replyText}\n${quote.trim()}`);
+
+    await page.getByLabel("Close composer").click();
+    expect(blockedDraftWrites, "the test may only create its own draft, never write to an existing one").toEqual([]);
+  } finally {
+    if (createdDraftId) {
+      const res = await ctx.request.delete(`${BASE_URL}/api/resource/Mail Draft/${encodeURIComponent(createdDraftId)}`, {
+        headers: authHeaders(ctx.request),
+      });
+      expect(res.ok()).toBe(true);
+    }
+    await ctx.close();
+  }
 });

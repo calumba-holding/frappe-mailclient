@@ -233,6 +233,11 @@ export interface ComposePrefill {
   readonly forward?: boolean;
 }
 
+export interface ComposeSession {
+  readonly threadId: string | null;
+  readonly prefill: ComposePrefill | null;
+}
+
 export interface BootPayload {
   readonly user: string;
   readonly user_full_name: string;
