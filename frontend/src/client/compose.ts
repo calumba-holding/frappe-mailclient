@@ -19,23 +19,102 @@ function escapeHtml(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-/** Composer textarea text -> one escaped <p> per non-empty line. */
+function keepsWhitespace(line: string): boolean {
+  let rest = line;
+  while (rest.startsWith(">")) rest = rest.slice(rest.startsWith("> ") ? 2 : 1);
+  return rest.startsWith(" ") || rest.includes("\t");
+}
+
+// A space after a space becomes &nbsp;, so runs survive HTML whitespace collapsing and the line still wraps.
+function keepSpaceRuns(line: string): string {
+  return line.split("").map((char, i) => (char === " " && line[i - 1] === " " ? "&nbsp;" : char)).join("");
+}
+
+/** Composer textarea text -> one escaped <p> per non-empty line; indented runs become one <pre>. */
 export function textToHtml(text: string): string {
-  return text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => `<p>${escapeHtml(line)}</p>`)
+  const blocks: { pre: boolean; lines: string[] }[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.trimEnd();
+    if (!line.trim()) continue;
+    const pre = keepsWhitespace(line);
+    const last = blocks.at(-1);
+    if (pre && last?.pre) last.lines.push(line);
+    else blocks.push({ pre, lines: [line] });
+  }
+  return blocks
+    .map(({ pre, lines }) =>
+      pre ? `<pre>${escapeHtml(lines.join("\n"))}</pre>` : `<p>${keepSpaceRuns(escapeHtml(lines[0] ?? ""))}</p>`,
+    )
     .join("");
 }
 
-/** Sanitized message HTML -> plain text with block boundaries kept as line breaks. */
+const BLOCK_TAGS = new Set([
+  "P", "DIV", "LI", "UL", "OL", "TABLE", "PRE", "BLOCKQUOTE", "H1", "H2", "H3", "H4", "H5", "H6",
+]);
+const LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
+
+function safeHref(href: string | null): string | null {
+  if (!href || !URL.canParse(href)) return null;
+  return LINK_PROTOCOLS.has(new URL(href).protocol) ? href : null;
+}
+
+const SOFT_BREAK = "\u0000";
+// Stands in for spaces inside <pre> so whitespace collapsing leaves the indentation alone.
+const PRE_SPACE = "\u0001";
+
+function compactParts(text: string): string {
+  return text
+    .split(SOFT_BREAK)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(SOFT_BREAK);
+}
+
+function renderNode(node: Node, pre: boolean): string {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const text = (node.textContent ?? "").replaceAll(SOFT_BREAK, "").replaceAll(PRE_SPACE, "");
+    return pre
+      ? text.replaceAll(" ", PRE_SPACE)
+      : text.replaceAll("\n", " ").replaceAll("\t", " ").replaceAll("\r", " ");
+  }
+  if (!(node instanceof Element) || node.tagName === "STYLE" || node.tagName === "SCRIPT") return "";
+  const tag = node.tagName;
+  if (tag === "BR") return "\n";
+  if (tag === "TR") {
+    const cells = [...node.children]
+      .filter((cell) => cell.tagName === "TD" || cell.tagName === "TH")
+      .map((cell) => renderChildren(cell, pre).replaceAll(SOFT_BREAK, " ").replaceAll("\n", " ").trim());
+    return cells.some(Boolean) ? `${SOFT_BREAK}${cells.join(" | ")}${SOFT_BREAK}` : "";
+  }
+  const inner = renderChildren(node, pre || tag === "PRE");
+  if (tag === "A") {
+    const href = safeHref(node.getAttribute("href"));
+    const label = inner.trim();
+    return href && href !== label && href !== `mailto:${label}` ? `${inner} <${href}>` : inner;
+  }
+  if (!BLOCK_TAGS.has(tag)) return inner;
+  return compactParts(inner) ? `${SOFT_BREAK}${inner}${SOFT_BREAK}` : "\n\n";
+}
+
+function renderChildren(node: Node, pre: boolean): string {
+  return [...node.childNodes].map((child) => renderNode(child, pre)).join("");
+}
+
+/** Sanitized message HTML -> plain text with block, row and cell boundaries kept, link targets inline. */
 export function htmlToText(html: string): string {
-  const withBreaks = html
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|li|tr|h[1-6]|blockquote)>/gi, "$&\n");
-  const doc = new DOMParser().parseFromString(withBreaks, "text/html");
-  return (doc.body.textContent ?? "").replace(/\n{3,}/g, "\n\n").trim();
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const lines = renderChildren(doc.body, false)
+    .split("\n")
+    .flatMap((hardLine) => {
+      const parts = hardLine
+        .split(SOFT_BREAK)
+        .map((part) => part.split(" ").filter(Boolean).join(" "))
+        .filter(Boolean);
+      return parts.length > 0 ? parts : [""];
+    });
+  const kept = lines.filter((line, i) => line || lines[i - 1]);
+  if (kept.at(-1) === "") kept.pop();
+  return kept.join("\n").replaceAll(PRE_SPACE, " ").replaceAll("\u00a0", " ");
 }
 
 function senderLabel(msg: MessageItem): string {
