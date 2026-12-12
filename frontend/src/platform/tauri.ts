@@ -145,6 +145,10 @@ export function createTauriPlatformBridge(): PlatformBridge {
       }
     },
 
+    mergeSavedDraft(serverUrl: string, user: string, threadId: string, draft: unknown): Promise<unknown | null> {
+      return invoke<unknown | null>("offline_merge_saved_draft", { serverUrl, user, threadId, draft });
+    },
+
     async getDetail(serverUrl: string, user: string, threadId: string): Promise<unknown | null> {
       try {
         return await invoke<unknown | null>("offline_get_detail", { serverUrl, user, threadId });

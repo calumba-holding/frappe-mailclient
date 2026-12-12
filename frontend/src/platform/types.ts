@@ -125,6 +125,8 @@ export interface OfflineStore {
     bodyText: string,
   ): Promise<void>;
   getDetail(serverUrl: string, user: string, threadId: string): Promise<unknown | null>;
+  /** Rejects on a write failure, unlike the best-effort cache writes. */
+  mergeSavedDraft(serverUrl: string, user: string, threadId: string, draft: unknown): Promise<unknown | null>;
   searchFts(serverUrl: string, user: string, query: string, limit?: number): Promise<readonly string[]>;
   enqueueOp(serverUrl: string, user: string, op: OfflineOutboxOpInput): Promise<number>;
   listOutbox(serverUrl: string, user: string): Promise<readonly OfflineOutboxOpRecord[]>;

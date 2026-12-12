@@ -203,6 +203,22 @@ async fn offline_save_detail(
 }
 
 #[tauri::command]
+async fn offline_merge_saved_draft(
+    server_url: String,
+    user: String,
+    thread_id: String,
+    draft: Value,
+    state: State<'_, AppState>,
+) -> Result<Option<Value>, String> {
+    let db = state.offline_db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.merge_saved_draft(&server_url, &user, &thread_id, &draft)
+    })
+    .await
+    .map_err(|e| format!("SQLite task failed: {e}"))?
+}
+
+#[tauri::command]
 async fn offline_get_detail(
     server_url: String,
     user: String,
@@ -499,6 +515,7 @@ pub fn run() {
         offline_save_snapshot,
         offline_save_detail,
         offline_get_detail,
+        offline_merge_saved_draft,
         offline_search,
         offline_enqueue_op,
         offline_list_outbox,
@@ -529,6 +546,7 @@ pub fn run() {
         offline_save_snapshot,
         offline_save_detail,
         offline_get_detail,
+        offline_merge_saved_draft,
         offline_search,
         offline_enqueue_op,
         offline_list_outbox,

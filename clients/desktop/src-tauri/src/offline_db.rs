@@ -92,6 +92,26 @@ fn now_epoch_secs() -> i64 {
         .unwrap_or(0)
 }
 
+fn int_field(v: &Value, key: &str) -> Option<i64> {
+    v.get(key).and_then(Value::as_i64)
+}
+
+fn detail_thread_rev(detail: &Value) -> Option<i64> {
+    detail.get("thread").and_then(|t| int_field(t, "thread_rev"))
+}
+
+fn read_cached_detail(tx: &rusqlite::Transaction, scope: &str, thread_id: &str) -> Result<Option<Value>, String> {
+    let raw: Option<String> = tx
+        .query_row(
+            "SELECT detail_json FROM conversation_details WHERE scope_key = ?1 AND thread_id = ?2",
+            params![scope, thread_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("Failed to read cached detail: {e}"))?;
+    Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+}
+
 fn make_scope_key(server_url: &str, user: &str) -> String {
     format!(
         "{}|{}",
@@ -819,13 +839,38 @@ impl OfflineDb {
         } else {
             decode_html_to_plain_text(raw_body_text)
         };
-        let detail_json = serde_json::to_string(detail)
-            .map_err(|e| format!("Failed to serialize conversation detail: {e}"))?;
 
         let mut conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
         let tx = conn
             .transaction()
             .map_err(|e| format!("Failed to start detail transaction: {e}"))?;
+
+        // thread_rev only grows on the server, so a snapshot below the cached one was read earlier
+        // and must not undo it. Within one snapshot age, a draft keeps its higher cached revision;
+        // drafts the snapshot omits stay removed.
+        let cached = read_cached_detail(&tx, &scope, thread_id)?;
+        let cached_drafts = match &cached {
+            Some(c) if matches!((detail_thread_rev(c), detail_thread_rev(detail)), (Some(a), Some(b)) if a > b) => {
+                return Ok(());
+            }
+            Some(c) => c.get("drafts").and_then(Value::as_array).cloned().unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let mut detail = detail.clone();
+        if let Some(drafts) = detail.get_mut("drafts").and_then(Value::as_array_mut) {
+            for d in drafts.iter_mut() {
+                let newer = cached_drafts.iter().find(|c| {
+                    c.get("name") == d.get("name")
+                        && int_field(c, "draft_revision") > int_field(d, "draft_revision")
+                });
+                if let Some(newer) = newer {
+                    *d = newer.clone();
+                }
+            }
+        }
+        let detail = &detail;
+        let detail_json = serde_json::to_string(detail)
+            .map_err(|e| format!("Failed to serialize conversation detail: {e}"))?;
 
         // Merge detail.thread into any existing list row so narrow detail payloads never wipe
         // last_message_at, message_count, imap_folder, pending_proposals, or open_todos.
@@ -949,6 +994,56 @@ impl OfflineDb {
         tx.commit()
             .map_err(|e| format!("Failed to commit conversation detail: {e}"))?;
         Ok(())
+    }
+
+    /// Puts a server-confirmed draft into the cached detail. The cache wins when it already holds
+    /// this draft at the same or a higher revision (sealing and undo keep the revision), or when it
+    /// omits the draft in a snapshot read after the thread moved past the draft's base_thread_rev
+    /// (the draft was sent or otherwise left the active set). Returns the cached detail afterwards,
+    /// or None when the thread has no cached detail.
+    pub fn merge_saved_draft(
+        &self,
+        server_url: &str,
+        user: &str,
+        thread_id: &str,
+        draft: &Value,
+    ) -> Result<Option<Value>, String> {
+        let scope = make_scope_key(server_url, user);
+        let mut conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Failed to start draft transaction: {e}"))?;
+        let Some(Value::Object(mut detail)) = read_cached_detail(&tx, &scope, thread_id)? else {
+            return Ok(None);
+        };
+        let name = draft.get("name");
+        let cached = detail.get("drafts").and_then(Value::as_array).cloned().unwrap_or_default();
+        let known = cached.iter().find(|d| d.get("name") == name);
+        let keep_cache = match known {
+            Some(d) => int_field(d, "draft_revision") >= int_field(draft, "draft_revision"),
+            None => matches!(
+                (detail.get("thread").and_then(|t| int_field(t, "thread_rev")), int_field(draft, "base_thread_rev")),
+                (Some(seen), Some(base)) if seen > base
+            ),
+        };
+        if keep_cache {
+            return Ok(Some(Value::Object(detail)));
+        }
+        let drafts = std::iter::once(draft.clone())
+            .chain(cached.into_iter().filter(|d| d.get("name") != name))
+            .collect();
+        detail.insert("drafts".to_string(), Value::Array(drafts));
+        let detail = Value::Object(detail);
+        let detail_json = serde_json::to_string(&detail)
+            .map_err(|e| format!("Failed to serialize conversation detail: {e}"))?;
+        tx.execute(
+            "UPDATE conversation_details SET detail_json = ?3 WHERE scope_key = ?1 AND thread_id = ?2",
+            params![&scope, thread_id, detail_json],
+        )
+        .map_err(|e| format!("Failed to save draft into cached detail: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("Failed to commit draft into cached detail: {e}"))?;
+        Ok(Some(detail))
     }
 
     pub fn get_detail(
@@ -1770,6 +1865,108 @@ mod tests {
         assert_eq!(db.discard_conflict_ops(server, user).unwrap(), 1);
         assert_eq!(db.count_outbox(server, user), (1, 0));
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn merge_saved_draft_keeps_a_newer_synced_revision_and_other_detail_fields() {
+        let tmp = std::env::temp_dir().join(format!(
+            "frappe-mail-offline-draft-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let db = OfflineDb::open(&tmp).unwrap();
+        let server = "http://mailclient.localhost:18000";
+        let user = "alice@acme.example";
+        let draft = |revision: i64, body: &str| {
+            json!({ "name": "DR-1", "draft_revision": revision, "body_html": body })
+        };
+
+        assert_eq!(db.merge_saved_draft(server, user, "t-1", &draft(2, "v2")).unwrap(), None);
+        assert_eq!(db.get_detail(server, user, "t-1").unwrap(), None);
+
+        db.save_detail(
+            server,
+            user,
+            "t-1",
+            &json!({
+                "thread": { "thread_id": "t-1", "subject": "Synced" },
+                "messages": [{ "body_html": "<p>Synced message</p>" }],
+                "drafts": [draft(3, "v3"), { "name": "DR-OTHER", "draft_revision": 1 }]
+            }),
+            "",
+        )
+        .unwrap();
+
+        let kept = db.merge_saved_draft(server, user, "t-1", &draft(2, "v2")).unwrap().unwrap();
+        assert_eq!(kept["drafts"][0], draft(3, "v3"));
+        let stored = db.get_detail(server, user, "t-1").unwrap().unwrap();
+        assert_eq!(stored, kept);
+
+        let merged = db.merge_saved_draft(server, user, "t-1", &draft(4, "v4")).unwrap().unwrap();
+        assert_eq!(
+            merged["drafts"],
+            json!([draft(4, "v4"), { "name": "DR-OTHER", "draft_revision": 1 }])
+        );
+        assert_eq!(merged["thread"]["subject"], "Synced");
+        assert_eq!(merged["messages"][0]["body_html"], "<p>Synced message</p>");
+        assert_eq!(db.get_detail(server, user, "t-1").unwrap().unwrap(), merged);
+        assert_eq!(db.search_fts(server, user, "Synced", 10).unwrap(), vec!["t-1".to_string()]);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    fn draft_db(tag: &str) -> (std::path::PathBuf, OfflineDb) {
+        let tmp = std::env::temp_dir().join(format!("frappe-mail-offline-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let db = OfflineDb::open(&tmp).unwrap();
+        (tmp, db)
+    }
+
+    fn thread_detail(thread_rev: i64, drafts: Value) -> Value {
+        json!({ "thread": { "thread_id": "t-1", "thread_rev": thread_rev }, "messages": [], "drafts": drafts })
+    }
+
+    fn rev_draft(revision: i64, base_thread_rev: i64, state: &str) -> Value {
+        json!({ "name": "DR-1", "draft_revision": revision, "base_thread_rev": base_thread_rev, "draft_state": state })
+    }
+
+    #[test]
+    fn merge_saved_draft_keeps_a_seal_at_the_same_revision_and_a_removal_after_the_thread_moved() {
+        let (tmp, db) = draft_db("merge-guard");
+        let (s, u) = ("http://mailclient.localhost:18000", "alice@acme.example");
+
+        db.save_detail(s, u, "t-1", &thread_detail(5, json!([rev_draft(2, 5, "queued_undo")])), "").unwrap();
+        let kept = db.merge_saved_draft(s, u, "t-1", &rev_draft(2, 5, "editing")).unwrap().unwrap();
+        assert_eq!(kept["drafts"], json!([rev_draft(2, 5, "queued_undo")]));
+
+        db.save_detail(s, u, "t-1", &thread_detail(6, json!([])), "").unwrap();
+        let kept = db.merge_saved_draft(s, u, "t-1", &rev_draft(2, 5, "editing")).unwrap().unwrap();
+        assert_eq!(kept["drafts"], json!([]));
+        assert_eq!(db.get_detail(s, u, "t-1").unwrap().unwrap()["drafts"], json!([]));
+
+        let created = json!({ "name": "DR-2", "draft_revision": 1, "base_thread_rev": 6, "draft_state": "editing" });
+        let merged = db.merge_saved_draft(s, u, "t-1", &created).unwrap().unwrap();
+        assert_eq!(merged["drafts"], json!([created]));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn save_detail_never_lets_an_older_snapshot_undo_newer_drafts() {
+        let (tmp, db) = draft_db("save-guard");
+        let (s, u) = ("http://mailclient.localhost:18000", "alice@acme.example");
+
+        db.save_detail(s, u, "t-1", &thread_detail(5, json!([rev_draft(1, 5, "editing")])), "").unwrap();
+        db.merge_saved_draft(s, u, "t-1", &rev_draft(3, 5, "editing")).unwrap();
+        db.save_detail(s, u, "t-1", &thread_detail(5, json!([rev_draft(1, 5, "editing")])), "").unwrap();
+        assert_eq!(db.get_detail(s, u, "t-1").unwrap().unwrap()["drafts"], json!([rev_draft(3, 5, "editing")]));
+
+        db.save_detail(s, u, "t-1", &thread_detail(5, json!([rev_draft(3, 5, "queued_undo")])), "").unwrap();
+        db.save_detail(s, u, "t-1", &thread_detail(5, json!([rev_draft(3, 5, "editing")])), "").unwrap();
+        assert_eq!(db.get_detail(s, u, "t-1").unwrap().unwrap()["drafts"], json!([rev_draft(3, 5, "editing")]));
+
+        db.save_detail(s, u, "t-1", &thread_detail(6, json!([])), "").unwrap();
+        db.save_detail(s, u, "t-1", &thread_detail(5, json!([rev_draft(3, 5, "queued_undo")])), "").unwrap();
+        assert_eq!(db.get_detail(s, u, "t-1").unwrap().unwrap(), thread_detail(6, json!([])));
         let _ = fs::remove_dir_all(&tmp);
     }
 }
