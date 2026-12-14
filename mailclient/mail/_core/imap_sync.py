@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import json
-from typing import Any
+from dataclasses import dataclass, field
+from functools import cached_property
+from typing import Any, NamedTuple
 
 import frappe
 
@@ -12,6 +14,7 @@ from mailclient.mail._core.accounts import assert_account_access, is_agent_user,
 from mailclient.mail._core.errors import PolicyDeniedError, ValidationError
 from mailclient.mail._core.imap_protocol import (
     ImapFolderEntry,
+    ImapFolderState,
     ImapWritebackError,
     SpecialFolderRole,
     decode_imap_bytes,
@@ -360,6 +363,94 @@ def _known_folders(ea_doc: Any, cfg: dict[str, Any], entries: list[ImapFolderEnt
     return out
 
 
+class _Hit(NamedTuple):
+    """Where a Communication's message is, and the folder's UIDVALIDITY when it was seen there."""
+
+    folder: str
+    uid: int
+    uidvalidity: str | None
+
+
+@dataclass
+class _Folder:
+    """A folder's Message-ID index and the SELECT state it was read at; by_mid None = the FETCH was refused."""
+
+    state: ImapFolderState | None
+    by_mid: dict[str, list[int]] | None
+
+
+@dataclass
+class _Session:
+    """One logged-in IMAP connection of an account and what it learned. Discarded with the connection.
+
+    index: lowercased folder -> _Folder, reused while the folder's UIDVALIDITY/UIDNEXT/EXISTS are unchanged
+    and kept in step with our own moves. wrote: a STORE, COPY or MOVE was sent since the caller last cleared it.
+    listed: entries/folders are current; the caller clears it when time has passed, as another client may
+    have created a folder (a first Trash) since.
+    """
+
+    imap: Any
+    ea_doc: Any
+    cfg: dict[str, Any]
+    entries: list[ImapFolderEntry] = field(default_factory=list)
+    folders: list[str] = field(default_factory=list)
+    index: dict[str, _Folder] = field(default_factory=dict)
+    wrote: bool = False
+    listed: bool = False
+
+    @cached_property
+    def caps(self) -> set[str]:
+        return _parse_capabilities(self.imap)
+
+    def mark_wrote(self) -> None:
+        self.wrote = True
+
+    def list_folders(self) -> None:
+        if not self.listed:
+            self.entries = _list_folder_entries(self.imap)
+            self.folders = _known_folders(self.ea_doc, self.cfg, self.entries)
+            self.listed = True
+
+
+def _open_session(ea_doc: Any, cfg: dict[str, Any]) -> _Session | None:
+    server = ea_doc.get_incoming_server(in_receive=True)
+    if not server or not getattr(server, "imap", None):
+        return None
+    session = _Session(server.imap, ea_doc, cfg)
+    try:
+        session.list_folders()
+        return session
+    except Exception:
+        with contextlib.suppress(Exception):
+            server.imap.logout()
+        raise
+
+
+def _close_session(session: _Session | None) -> None:
+    if session:
+        with contextlib.suppress(Exception):
+            session.imap.logout()
+
+
+def _folder_index(imap: Any, folder: str, index: dict[str, _Folder], *, listed: bool) -> _Folder:
+    """The folder's Message-ID index, fetched again unless the server reports the state it was read at.
+    A listed folder that refuses EXAMINE or FETCH is unreadable, and that result is not kept, so the next call retries."""
+    state = imap_examine(imap, folder)
+    cached = index.get(folder.lower())
+    if cached and state and state.uidvalidity and state.uidnext and cached.state == state:
+        return cached
+    if state is None:
+        return _Folder(None, None if listed else {})
+    on_server = imap_fetch_message_ids(imap, "1:*") if state.exists else {}
+    if on_server is None:
+        return _Folder(state, None)
+    by_mid: dict[str, list[int]] = {}
+    for uid, mid in on_server.items():
+        by_mid.setdefault(mid, []).append(uid)
+    index[folder.lower()] = _Folder(state, by_mid)
+    return index[folder.lower()]
+
+
 def _locate_messages(
     imap: Any,
     comms: list[dict[str, Any]],
@@ -367,18 +458,21 @@ def _locate_messages(
     email_account: str,
     inbox: str,
     folders: list[str],
+    entries: list[ImapFolderEntry],
     stats: dict[str, int],
     persist: bool,
-) -> dict[str, tuple[str, int]]:
-    """Map Communication name -> (folder, uid) proven to hold its Message-ID on the server.
+    session: _Session | None = None,
+) -> dict[str, _Hit]:
+    """Map Communication name -> _Hit proven to hold its Message-ID on the server.
 
     Frappe core stores the UID of whichever folder it fetched a message from but never sets
     Communication.imap_folder, and UIDs are only unique per folder. So uid + folder is verified by
     Message-ID first; on mismatch or missing uid the Message-ID is looked up in every known folder and
-    used only if found exactly once. Read-only on the server (EXAMINE, UID FETCH BODY.PEEK). With
-    persist, corrections are saved and unresolved messages go to the Error Log; they are never touched.
+    used only if found exactly once, and only if every folder in the server LIST could be read (one missing
+    from it counts as empty). Read-only on the server (EXAMINE, UID FETCH BODY.PEEK). With persist, corrections are saved and unresolved messages go to the
+    Error Log; they are never touched. A session keeps the folder indexes between calls (see _folder_index).
     """
-    located: dict[str, tuple[str, int]] = {}
+    located: dict[str, _Hit] = {}
     pending: list[dict[str, Any]] = []
     by_folder: dict[str, list[dict[str, Any]]] = {}
     for comm in comms:
@@ -389,38 +483,48 @@ def _locate_messages(
 
     for folder, rows in by_folder.items():
         on_server: dict[int, str] = {}
-        if imap_examine(imap, folder):  # missing or empty folder: nothing to verify
+        state = imap_examine(imap, folder)
+        if state and state.exists:  # missing or empty folder: nothing to verify
             uids = sorted({int(c["uid"]) for c in rows})
             for i in range(0, len(uids), _FETCH_CHUNK):
-                on_server.update(imap_fetch_message_ids(imap, ",".join(map(str, uids[i : i + _FETCH_CHUNK]))))
+                on_server.update(imap_fetch_message_ids(imap, ",".join(map(str, uids[i : i + _FETCH_CHUNK]))) or {})
         for comm in rows:
-            if on_server.get(int(comm["uid"])) == normalize_message_id(comm.get("message_id")):
-                located[str(comm["name"])] = (folder, int(comm["uid"]))
+            if state and on_server.get(int(comm["uid"])) == normalize_message_id(comm.get("message_id")):
+                located[str(comm["name"])] = _Hit(folder, int(comm["uid"]), state.uidvalidity)
                 stats["verified"] = stats.get("verified", 0) + 1
             else:
                 pending.append(comm)
 
     # Stalwart answers UID SEARCH HEADER Message-ID with nothing, so index each folder's Message-IDs instead.
-    # ponytail: one FETCH of every Message-ID per folder per lookup; cache per UIDVALIDITY if folders get huge.
-    hits: dict[str, list[tuple[str, int]]] = {}
+    # ponytail: indexes live for one session; cache per UIDVALIDITY across jobs if folders get huge.
+    wanted = {mid for c in pending if (mid := normalize_message_id(c.get("message_id")))}
+    if session and wanted:  # uniqueness must count every folder on the server now
+        session.list_folders()
+        folders, entries = session.folders, session.entries
+    listed = {e.name.lower() for e in entries}
     seen = {f.lower() for f in folders}
     for comm in pending:  # the folder we last moved it to, even if no longer configured
         stored = str(comm.get("imap_folder") or "").strip()
         if stored and stored.lower() not in seen:
             folders = [*folders, stored]
             seen.add(stored.lower())
-    if any(normalize_message_id(c.get("message_id")) for c in pending):
-        for folder in folders:
-            if not imap_examine(imap, folder):  # missing or empty: nothing to index
-                continue
-            for uid, mid in imap_fetch_message_ids(imap, "1:*").items():
-                hits.setdefault(mid, []).append((folder, uid))
+    index = session.index if session else {}
+    hits: dict[str, list[_Hit]] = {mid: [] for mid in wanted}
+    unreadable: list[str] = []
+    for folder in folders if wanted else []:
+        entry = _folder_index(imap, folder, index, listed=folder.lower() in listed)
+        if entry.by_mid is None:
+            unreadable.append(folder)
+            continue
+        uidvalidity = entry.state.uidvalidity if entry.state else None
+        for mid in wanted:
+            hits[mid] += [_Hit(folder, uid, uidvalidity) for uid in entry.by_mid.get(mid, [])]
 
     for comm in pending:
         name = str(comm["name"])
         mid = normalize_message_id(comm.get("message_id"))
         matches = hits.get(mid, []) if mid else []
-        if len(matches) != 1:
+        if unreadable or len(matches) != 1:
             stats["unresolved"] = stats.get("unresolved", 0) + 1
             if persist:
                 frappe.log_error(
@@ -428,7 +532,9 @@ def _locate_messages(
                     message=(
                         f"Message-ID <{mid}> matched {len(matches)} "
                         f"messages in {folders} (stored uid {comm.get('uid')} in "
-                        f"'{comm.get('imap_folder') or inbox}'); skipped, nothing changed on the server."
+                        f"'{comm.get('imap_folder') or inbox}'"
+                        + (f"; FETCH refused in {unreadable}" if unreadable else "")
+                        + "); skipped, nothing changed on the server."
                     ),
                 )
             continue
@@ -439,7 +545,7 @@ def _locate_messages(
             frappe.db.set_value(
                 "Communication",
                 name,
-                {"imap_folder": matches[0][0], "uid": _stored_uid(matches[0][0], matches[0][1], inbox)},
+                {"imap_folder": matches[0].folder, "uid": _stored_uid(matches[0].folder, matches[0].uid, inbox)},
                 update_modified=False,
             )
     return located
@@ -451,6 +557,26 @@ def _stored_uid(folder: str, uid: int, inbox: str) -> int:
     return uid if folder.lower() == inbox.lower() else 0
 
 
+def _record_move(session: _Session, mid: str, src: str, uid: int, dst: str, new_uid: int, *, removed: bool | None) -> None:
+    """Keep the session's indexes equal to the server after our move. removed: the source copy is gone (MOVE,
+    UID EXPUNGE), False: it stays flagged \\Deleted, None: unknown. An index we can't update exactly is dropped."""
+    source = session.index.get(src.lower())
+    if source and removed is not False:
+        if removed and source.state and source.by_mid is not None and uid in source.by_mid.get(mid, []):
+            source.by_mid[mid].remove(uid)
+            source.state = source.state._replace(exists=source.state.exists - 1)
+        else:
+            del session.index[src.lower()]
+    target = session.index.get(dst.lower())
+    if not target:
+        return
+    if target.state and target.by_mid is not None and mid and new_uid and target.state.uidnext == str(new_uid):
+        target.by_mid.setdefault(mid, []).append(new_uid)
+        target.state = target.state._replace(exists=target.state.exists + 1, uidnext=str(new_uid + 1))
+    else:  # another client appended first, or the new uid is unknown
+        del session.index[dst.lower()]
+
+
 def _move_communication(
     imap: Any,
     caps: set[str],
@@ -459,29 +585,38 @@ def _move_communication(
     src_folder: str,
     target_folder: str,
     inbox: str,
+    session: _Session | None = None,
+    *,
+    uidvalidity: str | None = None,
 ) -> bool:
     """Move one Communication's IMAP message and persist its new folder/UID. Failures go to Error Log."""
     uid = int(comm["uid"])
+    mid = normalize_message_id(comm.get("message_id"))
     title = f"IMAP move failed for {email_account} / {comm['name']}"
     try:
-        new_uid = imap_move_uid(
+        server_uid = imap_move_uid(
             imap,
             uid=uid,
             source_folder=src_folder,
             target_folder=target_folder,
             supports_move="MOVE" in caps,
             supports_uidplus="UIDPLUS" in caps,
-        )
+            uidvalidity=uidvalidity,
+            before_write=session.mark_wrote if session else lambda: None,
+        ) or 0
     except ImapWritebackError as exc:
+        if session:  # a COPY may have landed before the failure
+            _record_move(session, mid, src_folder, uid, target_folder, 0, removed=None)
         frappe.log_error(title=title, message=str(exc))
         return False
-    new_uid = _stored_uid(target_folder, new_uid or 0, inbox)
-    mid = normalize_message_id(comm.get("message_id"))
+    new_uid = _stored_uid(target_folder, server_uid, inbox)
     to_inbox = target_folder.lower() == inbox.lower()
     if to_inbox and not new_uid and mid and imap_examine(imap, target_folder):
         # No COPYUID: find the moved message by Message-ID, accepted only if unique in the target folder.
-        found = [u for u, m in imap_fetch_message_ids(imap, "1:*").items() if m == mid]
-        new_uid = found[0] if len(found) == 1 else 0
+        found = [u for u, m in (imap_fetch_message_ids(imap, "1:*") or {}).items() if m == mid]
+        new_uid = server_uid = found[0] if len(found) == 1 else 0
+    if session:
+        _record_move(session, mid, src_folder, uid, target_folder, server_uid, removed="MOVE" in caps or "UIDPLUS" in caps)
     if to_inbox and not new_uid:
         # Moved, but its new UID is unknown: the old UID now points at nothing (or another message).
         frappe.log_error(
@@ -497,6 +632,109 @@ def _move_communication(
     return True
 
 
+def _imap_account(email_account: str) -> tuple[dict[str, Any], Any] | None:
+    cfg = get_imap_sync_config(email_account, check_access=False)
+    if not frappe.db.exists("Email Account", email_account):
+        return None
+    ea_doc = frappe.get_doc("Email Account", email_account)
+    if not getattr(ea_doc, "use_imap", 0) or not getattr(ea_doc, "email_server", None):
+        return None
+    return cfg, ea_doc
+
+
+_FLAG_ACTIONS: dict[str, tuple[str, bool]] = {
+    "mark_read": ("\\Seen", True),
+    "mark_unread": ("\\Seen", False),
+    "star": ("\\Flagged", True),
+    "unstar": ("\\Flagged", False),
+}
+
+
+def _move_thread(
+    session: _Session,
+    cfg: dict[str, Any],
+    *,
+    email_account: str,
+    thread_id: str,
+    candidates: list[dict[str, Any]],
+    folder_state: FolderState,
+    split_category: SplitCategory,
+    totals: dict[str, int],
+) -> None:
+    """Counts into totals["moved"] as it goes, so a failure part way keeps what was done."""
+    inbox = str(cfg.get("inbox_folder") or "INBOX")
+    target_folder = _target_folder_for_state(cfg, folder_state, split_category)
+    role = _STATE_ROLE.get(folder_state)
+    if role:
+        session.list_folders()
+        target_folder = resolve_special_folder(session.entries, role, target_folder)
+    if not target_folder:
+        frappe.log_error(
+            title=f"IMAP triage sync skipped for {email_account} / {thread_id}",
+            message=f"No IMAP folder for '{folder_state}' found on the server; configure it in Settings.",
+        )
+        return
+    located = _locate_messages(
+        session.imap,
+        candidates,
+        email_account=email_account,
+        inbox=inbox,
+        folders=session.folders,
+        entries=session.entries,
+        stats={},
+        persist=True,
+        session=session,
+    )
+    for comm in candidates:
+        hit = located.get(str(comm["name"]))
+        if not hit or hit.folder.lower() == target_folder.lower():
+            continue
+        if _move_communication(
+            session.imap, session.caps, email_account, {**comm, "uid": hit.uid}, hit.folder, target_folder, inbox,
+            session, uidvalidity=hit.uidvalidity,
+        ):
+            totals["moved"] += 1
+    frappe.db.commit()
+
+
+def _flag_thread(
+    session: _Session,
+    cfg: dict[str, Any],
+    *,
+    email_account: str,
+    thread_id: str,
+    candidates: list[dict[str, Any]],
+    flag: str,
+    add: bool,
+    totals: dict[str, int],
+) -> None:
+    """Counts into totals["updated"] as it goes, so a failure part way keeps what was done."""
+    located = _locate_messages(
+        session.imap,
+        candidates,
+        email_account=email_account,
+        inbox=str(cfg.get("inbox_folder") or "INBOX"),
+        folders=session.folders,
+        entries=session.entries,
+        stats={},
+        persist=True,
+        session=session,
+    )
+    for hit in (located[str(c["name"])] for c in candidates if str(c["name"]) in located):
+        if imap_update_flag(
+            session.imap, uid=hit.uid, folder=hit.folder, flag=flag, add=add, uidvalidity=hit.uidvalidity,
+            before_write=session.mark_wrote,
+        ):
+            totals["updated"] += 1
+        else:
+            frappe.log_error(
+                title=f"IMAP flag sync failed for {email_account} / {thread_id}",
+                message=f"UID STORE {flag} add={add} on UID {hit.uid} in {hit.folder} was rejected "
+                "or the folder's UIDVALIDITY changed.",
+            )
+    frappe.db.commit()
+
+
 def run_imap_triage_sync(
     *,
     email_account: str,
@@ -504,67 +742,37 @@ def run_imap_triage_sync(
     folder_state: FolderState,
     split_category: SplitCategory,
 ) -> dict[str, int]:
-    cfg = get_imap_sync_config(email_account, check_access=False)
-    inbox = str(cfg.get("inbox_folder") or "INBOX")
-    if not frappe.db.exists("Email Account", email_account):
+    account = _imap_account(email_account)
+    if not account:
         return {"moved": 0}
-    ea_doc = frappe.get_doc("Email Account", email_account)
-    if not getattr(ea_doc, "use_imap", 0) or not getattr(ea_doc, "email_server", None):
-        return {"moved": 0}
+    cfg, ea_doc = account
 
     from mailclient.mail._core.conversations import get_thread_communications
 
-    comms = get_thread_communications(thread_id, email_account)
-    target_folder = _target_folder_for_state(cfg, folder_state, split_category)
-    candidates = _writeback_candidates(comms)
+    candidates = _writeback_candidates(get_thread_communications(thread_id, email_account))
     if not candidates:
         return {"moved": 0}
-
-    moved = 0
-    server = None
+    totals = {"moved": 0}
+    session = None
     try:
-        server = ea_doc.get_incoming_server(in_receive=True)
-        if not server or not getattr(server, "imap", None):
-            return {"moved": 0}
-        imap = server.imap
-        caps = _parse_capabilities(imap)
-        entries = _list_folder_entries(imap)
-        role = _STATE_ROLE.get(folder_state)
-        if role:
-            target_folder = resolve_special_folder(entries, role, target_folder)
-        if not target_folder:
-            frappe.log_error(
-                title=f"IMAP triage sync skipped for {email_account} / {thread_id}",
-                message=f"No IMAP folder for '{folder_state}' found on the server; configure it in Settings.",
-            )
-            return {"moved": 0}
-        located = _locate_messages(
-            imap,
-            candidates,
+        session = _open_session(ea_doc, cfg)
+        if not session:
+            return totals
+        _move_thread(
+            session,
+            cfg,
             email_account=email_account,
-            inbox=inbox,
-            folders=_known_folders(ea_doc, cfg, entries),
-            stats={},
-            persist=True,
+            thread_id=thread_id,
+            candidates=candidates,
+            folder_state=folder_state,
+            split_category=split_category,
+            totals=totals,
         )
-        for comm in candidates:
-            if str(comm["name"]) not in located:
-                continue
-            src_folder, uid = located[str(comm["name"])]
-            if src_folder.lower() == target_folder.lower():
-                continue
-            if _move_communication(
-                imap, caps, email_account, {**comm, "uid": uid}, src_folder, target_folder, inbox
-            ):
-                moved += 1
-        frappe.db.commit()
     except Exception:
         frappe.log_error(title=f"IMAP triage sync failed for {email_account} / {thread_id}")
     finally:
-        if server and getattr(server, "imap", None):
-            with contextlib.suppress(Exception):
-                server.imap.logout()
-    return {"moved": moved}
+        _close_session(session)
+    return totals
 
 
 def run_imap_flag_sync(
@@ -573,63 +781,38 @@ def run_imap_flag_sync(
     thread_id: str,
     action: FlagActionKind,
 ) -> dict[str, int]:
-    cfg = get_imap_sync_config(email_account, check_access=False)
-    if not frappe.db.exists("Email Account", email_account):
+    account = _imap_account(email_account)
+    if not account or action not in _FLAG_ACTIONS:
         return {"updated": 0}
-    ea_doc = frappe.get_doc("Email Account", email_account)
-    if not getattr(ea_doc, "use_imap", 0) or not getattr(ea_doc, "email_server", None):
-        return {"updated": 0}
-
-    if action == "mark_read":
-        flag, add = "\\Seen", True
-    elif action == "mark_unread":
-        flag, add = "\\Seen", False
-    elif action == "star":
-        flag, add = "\\Flagged", True
-    elif action == "unstar":
-        flag, add = "\\Flagged", False
-    else:
-        return {"updated": 0}
+    cfg, ea_doc = account
+    flag, add = _FLAG_ACTIONS[action]
 
     from mailclient.mail._core.conversations import get_thread_communications
 
-    comms = get_thread_communications(thread_id, email_account)
-    candidates = _writeback_candidates(comms)
+    candidates = _writeback_candidates(get_thread_communications(thread_id, email_account))
     if not candidates:
         return {"updated": 0}
-
-    updated = 0
-    server = None
+    totals = {"updated": 0}
+    session = None
     try:
-        server = ea_doc.get_incoming_server(in_receive=True)
-        if not server or not getattr(server, "imap", None):
-            return {"updated": 0}
-        imap = server.imap
-        located = _locate_messages(
-            imap,
-            candidates,
+        session = _open_session(ea_doc, cfg)
+        if not session:
+            return totals
+        _flag_thread(
+            session,
+            cfg,
             email_account=email_account,
-            inbox=str(cfg.get("inbox_folder") or "INBOX"),
-            folders=_known_folders(ea_doc, cfg, _list_folder_entries(imap)),
-            stats={},
-            persist=True,
+            thread_id=thread_id,
+            candidates=candidates,
+            flag=flag,
+            add=add,
+            totals=totals,
         )
-        for folder, uid in (located[str(c["name"])] for c in candidates if str(c["name"]) in located):
-            if imap_update_flag(imap, uid=uid, folder=folder, flag=flag, add=add):
-                updated += 1
-            else:
-                frappe.log_error(
-                    title=f"IMAP flag sync failed for {email_account} / {thread_id}",
-                    message=f"UID STORE {flag} add={add} on UID {uid} in {folder} was rejected.",
-                )
-        frappe.db.commit()
     except Exception:
         frappe.log_error(title=f"IMAP flag sync failed for {email_account} / {thread_id}")
     finally:
-        if server and getattr(server, "imap", None):
-            with contextlib.suppress(Exception):
-                server.imap.logout()
-    return {"updated": updated}
+        _close_session(session)
+    return totals
 
 
 def run_imap_move_communication(
@@ -660,27 +843,30 @@ def run_imap_move_communication(
         if not server or not getattr(server, "imap", None):
             return {"moved": 0}
         imap = server.imap
+        entries = _list_folder_entries(imap)
         located = _locate_messages(
             imap,
             [comm_row],
             email_account=email_account,
             inbox=inbox,
-            folders=_known_folders(ea_doc, cfg, _list_folder_entries(imap)),
+            folders=_known_folders(ea_doc, cfg, entries),
+            entries=entries,
             stats={},
             persist=True,
         )
         frappe.db.commit()
         if comm_name not in located:
             return {"moved": 0}
-        src_folder, uid = located[comm_name]
-        if src_folder.lower() == target_folder.lower() or not _move_communication(
+        hit = located[comm_name]
+        if hit.folder.lower() == target_folder.lower() or not _move_communication(
             imap,
             _parse_capabilities(imap),
             email_account,
-            {**comm_row, "uid": uid},
-            src_folder,
+            {**comm_row, "uid": hit.uid},
+            hit.folder,
             target_folder,
             inbox,
+            uidvalidity=hit.uidvalidity,
         ):
             return {"moved": 0}
         frappe.db.commit()
@@ -699,7 +885,7 @@ BACKFILL_BATCH_SIZE = 50
 
 def _probe_account(
     ea_doc: Any, cfg: dict[str, Any], comms: list[dict[str, Any]], identity: dict[str, int]
-) -> tuple[dict[str, str], dict[str, tuple[str, int]]] | None:
+) -> tuple[dict[str, str], dict[str, _Hit]] | None:
     """Read-only: LIST to resolve Archive/Trash/Snoozed and locate comms by Message-ID. None = unreachable."""
     # A failed probe must raise, not count towards Frappe's auto-disable of the incoming account.
     ea_doc.flags.validate_imap_pop_connection = True
@@ -715,6 +901,7 @@ def _probe_account(
             email_account=str(getattr(ea_doc, "name", "")),
             inbox=str(cfg.get("inbox_folder") or "INBOX"),
             folders=_known_folders(ea_doc, cfg, entries),
+            entries=entries,
             stats=identity,
             persist=False,
         )
@@ -846,7 +1033,7 @@ def backfill_imap_state(
                     key = f"no_target_folder:{state}"
                     skipped[key] = skipped.get(key, 0) + len(found)
                 else:
-                    pending = [f for f, _uid in found if f.lower() != target.lower()]
+                    pending = [hit for hit in found if hit.folder.lower() != target.lower()]
                     stats["already_in_target"] += len(found) - len(pending)
                     if pending:
                         stats["moves"][target] = stats["moves"].get(target, 0) + len(pending)
@@ -880,25 +1067,70 @@ def backfill_imap_state(
 def run_imap_backfill_batch(*, email_account: str, items: list[dict[str, Any]]) -> dict[str, int]:
     """Flag first, then move, per thread, so the two never race on the same UID.
 
-    Re-checks state at run time: a thread re-triaged or marked unread since planning is left to live writeback.
+    Re-checks state at run time: a thread re-triaged, marked unread or of another account since planning is left
+    to live writeback. Each step reads the thread's messages and the server's folder LIST afresh, so moves of an
+    earlier thread, replies that arrived meanwhile and newly created folders are seen. One IMAP session
+    serves the batch. A step that fails on a reused session before sending any STORE, COPY or MOVE is retried
+    once on a new session, as the live jobs would connect afresh; any other failure is logged like theirs and its completed
+    work stays counted. The next step reconnects.
     """
+    from mailclient.mail._core.conversations import get_thread_communications
+
     totals = {"moved": 0, "updated": 0}
-    for item in items:
-        tid = str(item["thread_id"])
-        row = frappe.db.get_value(
-            "Mail Thread State", tid, ["folder_state", "split_category"], as_dict=True
-        )
-        if not row:
-            continue
-        if item.get("mark_read") and frappe.db.exists("Mail User Thread Flag", {"thread_id": tid, "seen": 1}):
-            totals["updated"] += run_imap_flag_sync(
-                email_account=email_account, thread_id=tid, action="mark_read"
-            )["updated"]
-        if item.get("move") and row["folder_state"] == item["folder_state"]:
-            totals["moved"] += run_imap_triage_sync(
-                email_account=email_account,
-                thread_id=tid,
-                folder_state=row["folder_state"],
-                split_category=row["split_category"] or "primary",
-            )["moved"]
+    account = _imap_account(email_account)
+    if not account:
+        return totals
+    cfg, ea_doc = account
+    session: _Session | None = None
+
+    try:
+        for item in items:
+            tid = str(item["thread_id"])
+            row = frappe.db.get_value(
+                "Mail Thread State", tid, ["email_account", "folder_state", "split_category"], as_dict=True
+            )
+            if not row or row.get("email_account", email_account) != email_account:
+                continue
+            flag = item.get("mark_read") and frappe.db.exists("Mail User Thread Flag", {"thread_id": tid, "seen": 1})
+            move = item.get("move") and row["folder_state"] == item["folder_state"]
+            if not (flag or move):
+                continue
+            steps = [("flag", "IMAP flag sync failed")] if flag else []
+            if move:
+                steps.append(("move", "IMAP triage sync failed"))
+            for kind, failure in steps:
+                for _attempt in range(2):
+                    # A reply can land while an earlier step runs; read the thread afresh before each step.
+                    candidates = _writeback_candidates(get_thread_communications(tid, email_account))
+                    if not candidates:
+                        break
+                    reused = session is not None
+                    try:
+                        if session:
+                            session.listed = False
+                        session = session or _open_session(ea_doc, cfg)
+                        if not session:
+                            break
+                        session.wrote = False
+                        if kind == "flag":
+                            _flag_thread(
+                                session, cfg, email_account=email_account, thread_id=tid, candidates=candidates,
+                                flag="\\Seen", add=True, totals=totals,
+                            )
+                        else:
+                            _move_thread(
+                                session, cfg, email_account=email_account, thread_id=tid, candidates=candidates,
+                                folder_state=row["folder_state"], split_category=row["split_category"] or "primary",
+                                totals=totals,
+                            )
+                        break
+                    except Exception:
+                        wrote = session is not None and session.wrote
+                        _close_session(session)
+                        session = None
+                        if wrote or not reused:
+                            frappe.log_error(title=f"{failure} for {email_account} / {tid}")
+                            break
+    finally:
+        _close_session(session)
     return totals

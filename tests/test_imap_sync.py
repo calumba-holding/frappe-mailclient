@@ -322,7 +322,8 @@ def test_move_failure_and_missing_copyuid_write_error_log(sync_mod: tuple[Any, d
 
 
 class FakeServerImap:
-    """IMAP server with real per-folder UIDs: {folder: {uid: message_id}}."""
+    """IMAP server with real per-folder UIDs: {folder: {uid: message_id}}. UIDs are never reused, SELECT
+    reports UIDVALIDITY and UIDNEXT, and UID EXPUNGE removes only messages flagged \\Deleted."""
 
     capabilities = ("IMAP4REV1", "AUTH=PLAIN")  # imaplib's pre-login list: must never be trusted
 
@@ -333,6 +334,18 @@ class FakeServerImap:
         self.codes: dict[str, list[bytes]] = {}
         self.selected = ""
         self.calls: list[tuple[Any, ...]] = []
+        self.uidvalidity = b"1"
+        self.uidnext: dict[str, int] = {}
+        self.deleted: set[tuple[str, int]] = set()
+
+    def _next_uid(self, folder: str) -> int:
+        return self.uidnext.setdefault(folder, max(self.boxes[folder], default=100) + 1)
+
+    def deliver(self, folder: str, message_id: str) -> None:
+        """Another client appends a message."""
+        uid = self._next_uid(folder)
+        self.uidnext[folder] = uid + 1
+        self.boxes[folder][uid] = message_id
 
     def capability(self) -> tuple[str, list[bytes]]:
         self.calls.append(("CAPABILITY",))
@@ -349,6 +362,7 @@ class FakeServerImap:
         if name not in self.boxes:
             return "NO", [b"No such mailbox"]
         self.selected = name
+        self.codes = {"UIDVALIDITY": [self.uidvalidity], "UIDNEXT": [str(self._next_uid(name)).encode()]}
         return "OK", [str(len(self.boxes[name])).encode()]
 
     def uid(self, command: str, *args: str) -> tuple[str, list[Any]]:
@@ -363,11 +377,16 @@ class FakeServerImap:
                     data += [(f"{seq} (UID {uid} BODY[HEADER.FIELDS (MESSAGE-ID)] {{{len(header)}}}".encode(), header), b")"]
             return "OK", data
         if command in ("COPY", "MOVE"):
-            dst = self.boxes[args[1].strip('"')]
-            new_uid = max(dst, default=100) + 1
-            dst[new_uid] = box.pop(int(args[0])) if command == "MOVE" else box[int(args[0])]
+            name = args[1].strip('"')
+            new_uid = self._next_uid(name)
+            self.uidnext[name] = new_uid + 1
+            self.boxes[name][new_uid] = box.pop(int(args[0])) if command == "MOVE" else box[int(args[0])]
             if self.copyuid:  # tagged OK [COPYUID ...], as imaplib files it
                 self.codes["COPYUID"] = [f"9 {args[0]} {new_uid}".encode()]
+        if command == "STORE" and args[1:] == ("+FLAGS.SILENT", "(\\Deleted)"):
+            self.deleted.add((self.selected, int(args[0])))
+        if command == "EXPUNGE" and (self.selected, int(args[0])) in self.deleted:
+            box.pop(int(args[0]), None)
         return "OK", [None]
 
     def response(self, code: str) -> tuple[str, list[Any]]:
@@ -389,6 +408,18 @@ class FakeServerImap:
 
     def expunge(self) -> tuple[str, list[bytes]]:
         raise AssertionError("plain EXPUNGE purges every \\Deleted message in the folder")
+
+
+def _communications(rows: list[dict[str, Any]]) -> Any:
+    """frappe.get_all over Communication rows, honoring the name filter, fields and as_list."""
+
+    def get_all(_doctype: str, filters: Any = None, fields: Any = None, as_list: bool = False, **_kw: Any) -> Any:
+        names = (filters or {}).get("name")
+        out = [r for r in rows if not names or r["name"] in names[1]]
+        out = [{f: r.get(f) for f in fields} if fields else dict(r) for r in out]
+        return [tuple(r.values()) for r in out] if as_list else out
+
+    return get_all
 
 
 class FakeAccount:
@@ -456,7 +487,7 @@ def backfill_env(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, dict[str, Any]]:
         if doctype == "Mail User Thread Flag":
             return [r[pluck] for r in seen_rows if all(r[k] == v for k, v in filters.items())]
         if doctype == "Communication":
-            return [dict(c) for c in comms[filters["email_account"]]]
+            return _communications(comms[filters["email_account"]])(doctype, filters, fields, **_kw)
         raise AssertionError(doctype)
 
     class FakeDB:
@@ -482,14 +513,19 @@ def backfill_env(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, dict[str, Any]]:
     fake: Any = types.ModuleType("frappe")
     fake.db = FakeDB()
     fake.get_all = get_all
-    fake.get_doc = lambda doctype, name: Account(name)
+    fake.get_doc = lambda doctype, name: (
+        types.SimpleNamespace(**next(t for t in threads if t["thread_id"] == name))
+        if doctype == "Mail Thread State" else Account(name)
+    )
     fake.enqueue = lambda method, **kw: env["enqueue"].append((method, kw))
     fake.log_error = lambda **kw: env["writes"].append(("log_error", kw))
     monkeypatch.setitem(sys.modules, "frappe", fake)
     sys.modules.pop("mailclient.mail._core.imap_sync", None)
+    import mailclient.mail._core.conversations as conversations
     import mailclient.mail._core.imap_sync as mod
 
     monkeypatch.setattr(mod, "frappe", fake)
+    monkeypatch.setattr(conversations, "frappe", fake)
     env["threads"] = threads
     return mod, env
 
@@ -530,17 +566,465 @@ def test_backfill_real_run_enqueues_batches_and_respects_limit(backfill_env: tup
 def test_backfill_batch_flags_then_moves_and_skips_changed_threads(
     backfill_env: tuple[Any, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mod, _env = backfill_env
-    calls: list[tuple[str, str]] = []
-    monkeypatch.setattr(mod, "run_imap_flag_sync", lambda **kw: calls.append(("flag", kw["thread_id"])) or {"updated": 1})
-    monkeypatch.setattr(mod, "run_imap_triage_sync", lambda **kw: calls.append(("move", kw["thread_id"])) or {"moved": 1})
+    mod, env = backfill_env
+    imap = env["imap"]
+    get_doc = mod.frappe.get_doc
+    monkeypatch.setattr(
+        mod.frappe, "get_doc",
+        lambda doctype, name: get_doc(doctype, name) if doctype == "Mail Thread State"
+        else FakeAccount(imap, ("INBOX", "Archive", "Trash")),
+    )
     items = [
         {"thread_id": "T-READ", "folder_state": "archived", "move": True, "mark_read": True},  # now inbox: no move
         {"thread_id": "T-ARCH", "folder_state": "archived", "move": True, "mark_read": True},  # no seen row: no flag
         {"thread_id": "GONE", "folder_state": "archived", "move": True, "mark_read": True},
     ]
     assert mod.run_imap_backfill_batch(email_account="Acct", items=items) == {"moved": 1, "updated": 1}
-    assert calls == [("flag", "T-READ"), ("move", "T-ARCH")]
+    assert imap.writes() == [
+        ("SELECT", '"INBOX"', False), ("UID", "STORE", "14", "+FLAGS.SILENT", "(\\Seen)"),
+        ("SELECT", '"INBOX"', False), ("CREATE", '"Archive"'), ("UID", "COPY", "11", '"Archive"'),
+        ("UID", "STORE", "11", "+FLAGS.SILENT", "(\\Deleted)"),  # no UIDPLUS: left for the user's client
+    ]
+    # One session; T-ARCH's move lists again to resolve Archive as the server has it now.
+    assert [c for c in imap.calls if c[0] in ("LIST", "LOGOUT")] == [("LIST",), ("LIST",), ("LOGOUT",)]
+    assert [w for w in env["writes"] if w != "commit"] == [
+        ("Communication", "C1", {"imap_folder": "Archive", "uid": 0}),
+    ]
+
+
+def _batch_env(
+    monkeypatch: pytest.MonkeyPatch,
+    imap: Any,
+    threads: dict[str, dict[str, str]],
+    comms: list[dict[str, Any]],
+    seen: set[str],
+) -> tuple[Any, dict[str, tuple[str, int]], list[Any]]:
+    """run_imap_backfill_batch against FakeServerImap; returns the module, persisted refs and opened sessions."""
+    refs: dict[str, tuple[str, int]] = {}
+    sessions: list[Any] = []
+
+    class FakeDB:
+        def get_value(self, doctype: str, name: str, *_a: Any, **_kw: Any) -> Any:
+            return dict(threads[name]) if doctype == "Mail Thread State" else None
+
+        def exists(self, doctype: str, name: Any) -> bool:
+            return doctype == "Email Account" or name["thread_id"] in seen
+
+        def set_value(self, _doctype: str, name: str, values: dict[str, Any], **_kw: Any) -> None:
+            refs[name] = (values["imap_folder"], values["uid"])
+            next(c for c in comms if c["name"] == name).update(values)
+
+        def commit(self) -> None:
+            pass
+
+    class Account(FakeAccount):
+        def get_incoming_server(self, in_receive: bool = False) -> Any:
+            sessions.append(imap)
+            return super().get_incoming_server(in_receive)
+
+    fake: Any = types.ModuleType("frappe")
+    fake.db = FakeDB()
+    fake.get_all = _communications(comms)
+    fake.get_doc = lambda doctype, name: (
+        types.SimpleNamespace(**threads[name]) if doctype == "Mail Thread State" else Account(imap, ("INBOX",))
+    )
+    fake.log_error = lambda **kw: pytest.fail(str(kw))
+    monkeypatch.setitem(sys.modules, "frappe", fake)
+    sys.modules.pop("mailclient.mail._core.imap_sync", None)
+    import mailclient.mail._core.conversations as conversations
+    import mailclient.mail._core.imap_sync as mod
+
+    monkeypatch.setattr(mod, "frappe", fake)
+    monkeypatch.setattr(conversations, "frappe", fake)
+    return mod, refs, sessions
+
+
+def _thread(state: str, root: str) -> dict[str, str]:
+    return {"folder_state": state, "split_category": "primary", "root_communication": root}
+
+
+def test_backfill_batch_shares_one_session_and_follows_moved_messages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Thread B's root is a reply in thread A: after A's move, B's flag must hit the message's new Trash UID."""
+    boxes = {"INBOX": {}, "Archive": {1: "a@x", 3: "b@x", 50: "old@x"}, "Trash": {9: "solo@x"}}
+    imap = FakeServerImap(boxes, caps=b"IMAP4rev1 MOVE UIDPLUS")
+    threads = {"a@x": _thread("trashed", "CA"), "b@x": _thread("trashed", "CB"), "solo@x": _thread("trashed", "CS")}
+    comms = [
+        {**_received("CA", 0, "<a@x>", "Archive"), "in_reply_to": ""},
+        {**_received("CB", 0, "<b@x>", "Archive"), "in_reply_to": "<a@x>"},
+        {**_received("CS", 0, "<solo@x>", "Archive"), "in_reply_to": ""},  # stale: it is in Trash already
+    ]
+    mod, refs, sessions = _batch_env(monkeypatch, imap, threads, comms, {"b@x"})
+    items = [
+        {"thread_id": "a@x", "folder_state": "trashed", "move": True, "mark_read": False},
+        {"thread_id": "b@x", "folder_state": "trashed", "move": True, "mark_read": True},
+        {"thread_id": "solo@x", "folder_state": "trashed", "move": True, "mark_read": False},
+    ]
+    assert mod.run_imap_backfill_batch(email_account="Acct", items=items) == {"moved": 2, "updated": 1}
+    assert boxes == {"INBOX": {}, "Archive": {50: "old@x"}, "Trash": {9: "solo@x", 10: "a@x", 11: "b@x"}}
+    assert [c for c in imap.calls if c[:2] in (("UID", "MOVE"), ("UID", "STORE"))] == [
+        ("UID", "MOVE", "1", '"Trash"'), ("UID", "MOVE", "3", '"Trash"'),
+        ("UID", "STORE", "11", "+FLAGS.SILENT", "(\\Seen)"),
+    ]
+    assert refs == {"CA": ("Trash", 0), "CB": ("Trash", 0), "CS": ("Trash", 0)}
+    assert len(sessions) == 1 and imap.calls.count(("LIST",)) == len(items) + 1  # once per step
+    full_scans = [c for c in imap.calls if c[:3] == ("UID", "FETCH", "1:*")]
+    assert len(full_scans) == 2  # Archive and Trash once for the whole batch; INBOX is empty
+
+
+def test_backfill_batch_follows_a_moved_inbox_message_indexing_each_folder_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CB moved without a stored uid (Archive keeps none), so thread b looks it up; Archive is fetched once."""
+    boxes = {"INBOX": {1: "a@x", 3: "b@x"}, "Archive": {}, "Trash": {}}
+    imap = FakeServerImap(boxes, caps=b"IMAP4rev1 MOVE UIDPLUS")
+    threads = {"a@x": _thread("archived", "CA"), "b@x": _thread("archived", "CB")}
+    comms = [
+        {**_received("CA", 1, "<a@x>"), "in_reply_to": ""},
+        {**_received("CB", 3, "<b@x>"), "in_reply_to": "<a@x>"},  # also the root of thread b@x
+    ]
+    mod, refs, _sessions = _batch_env(monkeypatch, imap, threads, comms, {"b@x"})
+    items = [{"thread_id": t, "folder_state": "archived", "move": True, "mark_read": True} for t in threads]
+    assert mod.run_imap_backfill_batch(email_account="Acct", items=items) == {"moved": 2, "updated": 1}
+    assert [c for c in imap.calls if c[:2] in (("UID", "MOVE"), ("UID", "STORE"))] == [
+        ("UID", "MOVE", "1", '"Archive"'), ("UID", "MOVE", "3", '"Archive"'),
+        ("UID", "STORE", "102", "+FLAGS.SILENT", "(\\Seen)"),
+    ]
+    assert refs == {"CA": ("Archive", 0), "CB": ("Archive", 0)}
+    assert [c for c in imap.calls if c[:3] == ("UID", "FETCH", "1:*")] == [
+        ("UID", "FETCH", "1:*", "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+    ]
+
+
+def test_backfill_batch_rereads_folders_that_changed_since_they_were_indexed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another client renumbers Archive, then files m3 into Trash, after both folders were indexed."""
+    boxes = {"INBOX": {}, "Archive": {1: "m1@x", 2: "m2@x"}, "Trash": {}}
+
+    class OtherClientImap(FakeServerImap):
+        def uid(self, command: str, *args: str) -> tuple[str, list[Any]]:
+            result = super().uid(command, *args)
+            if command == "STORE" and args[0] == "1":
+                boxes["Archive"] = {1: "m1@x", 2: "other@x", 7: "m2@x"}  # cached UID 2 is someone else's now
+                self.uidvalidity, self.uidnext = b"2", {}
+            if command == "STORE" and args[0] == "7":
+                boxes["Trash"][5] = "m3@x"
+            return result
+
+    imap = OtherClientImap(boxes, caps=b"IMAP4rev1 MOVE UIDPLUS")
+    threads = {f"m{i}@x": _thread("archived", f"C{i}") for i in (1, 2, 3)}
+    comms = [{**_received(f"C{i}", 0, f"<m{i}@x>", "Archive"), "in_reply_to": ""} for i in (1, 2, 3)]
+    mod, refs, _sessions = _batch_env(monkeypatch, imap, threads, comms, set(threads))
+    items = [{"thread_id": t, "folder_state": "archived", "move": False, "mark_read": True} for t in threads]
+    assert mod.run_imap_backfill_batch(email_account="Acct", items=items) == {"moved": 0, "updated": 3}
+    assert [c[2] for c in imap.calls if c[:2] == ("UID", "STORE")] == ["1", "7", "5"]
+    assert refs == {"C1": ("Archive", 0), "C2": ("Archive", 0), "C3": ("Trash", 0)}
+    fetched = [(imap.calls[i - 1][1], c[2]) for i, c in enumerate(imap.calls) if c[:2] == ("UID", "FETCH")]
+    assert fetched == [
+        ('"Archive"', "1:*"),
+        ('"Archive"', "1:*"),  # C2: Archive's UIDVALIDITY changed
+        ('"Trash"', "1:*"),  # C3: Trash gained a message; Archive is unchanged and stays cached
+    ]
+
+
+@pytest.mark.parametrize(("drop_on", "drops"), [("EXAMINE", 1), ("EXAMINE", 2), ("STORE", 1)])
+def test_backfill_batch_retries_a_dropped_session_only_before_any_write(
+    monkeypatch: pytest.MonkeyPatch, drop_on: str, drops: int
+) -> None:
+    boxes = {"INBOX": {1: "a@x", 2: "b@x", 3: "b2@x"}, "Archive": {}, "Trash": {}}
+
+    class DroppingImap(FakeServerImap):
+        drops = 0
+
+        def select(self, mailbox: str, readonly: bool = False) -> tuple[str, list[bytes]]:
+            if drop_on == "EXAMINE" and readonly and self.drops and ("UID", "STORE") in [c[:2] for c in self.calls]:
+                self.drops -= 1  # thread b's lookup, before it writes anything
+                raise OSError("connection reset")
+            return super().select(mailbox, readonly)
+
+        def uid(self, command: str, *args: str) -> tuple[str, list[Any]]:
+            if drop_on == "STORE" and command == "STORE" and args[0] == "3" and self.drops:
+                self.drops -= 1  # after thread b's first STORE: the dropped one may have been applied
+                raise OSError("connection reset")
+            return super().uid(command, *args)
+
+    imap = DroppingImap(boxes)
+    imap.drops = drops
+    threads = {"a@x": _thread("inbox", "CA"), "b@x": _thread("inbox", "CB")}
+    comms = [
+        {**_received("CA", 1, "<a@x>"), "in_reply_to": ""},
+        {**_received("CB", 2, "<b@x>"), "in_reply_to": ""},
+        {**_received("CB2", 3, "<b2@x>"), "in_reply_to": "<b@x>"},
+    ]
+    mod, _refs, sessions = _batch_env(monkeypatch, imap, threads, comms, set(threads))
+    errors: list[dict[str, Any]] = []
+    monkeypatch.setattr(mod.frappe, "log_error", lambda **kw: errors.append(kw))
+    items = [{"thread_id": t, "folder_state": "inbox", "move": False, "mark_read": True} for t in threads]
+    result = mod.run_imap_backfill_batch(email_account="Acct", items=items)
+    stores = [c[2] for c in imap.calls if c[:2] == ("UID", "STORE")]
+    titles = [e["title"] for e in errors]
+    if (drop_on, drops) == ("EXAMINE", 1):  # nothing written yet: a fresh session redoes the step
+        assert (result, stores, len(sessions), titles) == ({"moved": 0, "updated": 3}, ["1", "2", "3"], 2, [])
+    elif drop_on == "EXAMINE":  # the fresh session fails too: logged like the live job
+        assert (result, stores, len(sessions)) == ({"moved": 0, "updated": 1}, ["1"], 2)
+        assert titles == ["IMAP flag sync failed for Acct / b@x"]
+    else:  # a write was sent: no blind retry, and the confirmed STORE stays counted
+        assert (result, stores, len(sessions)) == ({"moved": 0, "updated": 2}, ["1", "2"], 1)
+        assert titles == ["IMAP flag sync failed for Acct / b@x"]
+
+
+def _two_archived_threads(monkeypatch: pytest.MonkeyPatch, imap: Any, **thread_b: str) -> tuple[Any, list[str]]:
+    """Threads a@x and b@x, both read, their messages in Archive without stored uids. Returns module and errors."""
+    threads = {"a@x": _thread("archived", "CA"), "b@x": {**_thread("archived", "CB"), **thread_b}}
+    comms = [{**_received(f"C{t.upper()}", 0, f"<{t}@x>", "Archive"), "in_reply_to": ""} for t in "ab"]
+    mod, _refs, _sessions = _batch_env(monkeypatch, imap, threads, comms, set(threads))
+    errors: list[str] = []
+    monkeypatch.setattr(mod.frappe, "log_error", lambda **kw: errors.append(kw["title"]))
+    return mod, errors
+
+
+def _flag_both(mod: Any) -> dict[str, int]:
+    items = [{"thread_id": t, "folder_state": "archived", "move": False, "mark_read": True} for t in ("a@x", "b@x")]
+    return dict(mod.run_imap_backfill_batch(email_account="Acct", items=items))
+
+
+def _stores(imap: Any) -> list[str]:
+    return [c[2] for c in imap.calls if c[:2] == ("UID", "STORE")]
+
+
+def test_backfill_batch_sees_a_duplicate_filed_into_a_cached_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both folders were indexed for thread a; another client then files a copy of b@x into Trash."""
+
+    class OtherClientImap(FakeServerImap):
+        def uid(self, command: str, *args: str) -> tuple[str, list[Any]]:
+            result = super().uid(command, *args)
+            if command == "STORE" and args[0] == "1":
+                self.deliver("Trash", "b@x")
+            return result
+
+    imap = OtherClientImap({"INBOX": {}, "Archive": {1: "a@x", 2: "b@x"}, "Trash": {9: "x@x"}})
+    mod, errors = _two_archived_threads(monkeypatch, imap)
+    assert _flag_both(mod) == {"moved": 0, "updated": 1}
+    assert _stores(imap) == ["1"]
+    assert errors == ["IMAP message not found for Acct / CB"]
+
+
+def test_backfill_batch_never_writes_after_uidvalidity_changed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Archive is renumbered between locating b@x and selecting it for STORE: UID 2 is now another message."""
+
+    class RenumberingImap(FakeServerImap):
+        def select(self, mailbox: str, readonly: bool = False) -> tuple[str, list[bytes]]:
+            if not readonly and _stores(self) == ["1"]:
+                self.boxes["Archive"] = {1: "a@x", 2: "other@x", 7: "b@x"}
+                self.uidvalidity, self.uidnext = b"2", {}
+            return super().select(mailbox, readonly)
+
+    imap = RenumberingImap({"INBOX": {}, "Archive": {1: "a@x", 2: "b@x"}, "Trash": {}})
+    mod, errors = _two_archived_threads(monkeypatch, imap)
+    assert _flag_both(mod) == {"moved": 0, "updated": 1}
+    assert _stores(imap) == ["1"]
+    assert errors == ["IMAP flag sync failed for Acct / b@x"]
+
+
+def test_backfill_batch_refuses_uniqueness_when_a_folder_cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    class RefusingImap(FakeServerImap):
+        def uid(self, command: str, *args: str) -> tuple[str, list[Any]]:
+            if command == "FETCH" and self.selected == "Trash":
+                return "NO", [b"FETCH rejected"]
+            return super().uid(command, *args)
+
+    imap = RefusingImap({"INBOX": {}, "Archive": {1: "a@x", 2: "b@x"}, "Trash": {9: "b@x"}})
+    mod, errors = _two_archived_threads(monkeypatch, imap)
+    assert _flag_both(mod) == {"moved": 0, "updated": 0}
+    assert _stores(imap) == []
+    assert errors == ["IMAP message not found for Acct / CA", "IMAP message not found for Acct / CB"]
+
+
+def test_backfill_batch_refuses_uniqueness_when_a_listed_folder_refuses_examine(monkeypatch: pytest.MonkeyPatch) -> None:
+    class RefusingImap(FakeServerImap):
+        def select(self, mailbox: str, readonly: bool = False) -> tuple[str, list[bytes]]:
+            if mailbox == '"Trash"':
+                return "NO", [b"EXAMINE rejected"]
+            return super().select(mailbox, readonly)
+
+    imap = RefusingImap({"INBOX": {}, "Archive": {1: "a@x", 2: "b@x"}, "Trash": {9: "b@x"}})
+    mod, errors = _two_archived_threads(monkeypatch, imap)
+    assert _flag_both(mod) == {"moved": 0, "updated": 0}
+    assert _stores(imap) == []
+    assert errors == ["IMAP message not found for Acct / CA", "IMAP message not found for Acct / CB"]
+
+
+def test_backfill_batch_retries_a_folder_whose_fetch_was_refused_for_an_earlier_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class OnceRefusingImap(FakeServerImap):
+        refused = False
+
+        def uid(self, command: str, *args: str) -> tuple[str, list[Any]]:
+            if command == "FETCH" and self.selected == "Trash" and not self.refused:
+                self.refused = True
+                return "NO", [b"Temporary FETCH rejection"]
+            return super().uid(command, *args)
+
+    imap = OnceRefusingImap({"INBOX": {}, "Archive": {1: "a@x", 2: "b@x"}, "Trash": {9: "x@x"}})
+    mod, errors = _two_archived_threads(monkeypatch, imap)
+    assert _flag_both(mod) == {"moved": 0, "updated": 1}
+    assert _stores(imap) == ["2"]
+    assert errors == ["IMAP message not found for Acct / CA"]
+
+
+@pytest.mark.parametrize("kind", ["flag", "move"])
+def test_backfill_batch_retries_a_session_dropped_at_select_before_the_write(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Thread b's read-write SELECT drops on the reused session; nothing of b was written, so a new session redoes it."""
+
+    class DroppingImap(FakeServerImap):
+        dropped = False
+
+        def select(self, mailbox: str, readonly: bool = False) -> tuple[str, list[bytes]]:
+            written = [c for c in self.calls if c[:2] in (("UID", "STORE"), ("UID", "MOVE"))]
+            if not readonly and written and not self.dropped:
+                self.dropped = True
+                raise OSError("connection reset")
+            return super().select(mailbox, readonly)
+
+    boxes = {"INBOX": {1: "a@x", 2: "b@x"}, "Archive": {}, "Trash": {}}
+    imap = DroppingImap(boxes, caps=b"IMAP4rev1 MOVE UIDPLUS")
+    threads = {"a@x": _thread("archived", "CA"), "b@x": _thread("archived", "CB")}
+    comms = [{**_received(f"C{t.upper()}", i, f"<{t}@x>"), "in_reply_to": ""} for i, t in enumerate("ab", 1)]
+    mod, _refs, sessions = _batch_env(monkeypatch, imap, threads, comms, set(threads))
+    items = [{"thread_id": t, "folder_state": "archived", "move": kind == "move", "mark_read": kind == "flag"} for t in threads]
+    expected = {"moved": 2, "updated": 0} if kind == "move" else {"moved": 0, "updated": 2}
+    assert mod.run_imap_backfill_batch(email_account="Acct", items=items) == expected
+    assert len(sessions) == 2
+    writes = [c[1:3] for c in imap.calls if c[:2] in (("UID", "STORE"), ("UID", "MOVE"))]
+    assert writes == ([("MOVE", "1"), ("MOVE", "2")] if kind == "move" else [("STORE", "1"), ("STORE", "2")])
+
+
+def test_backfill_batch_skips_threads_of_another_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    imap = FakeServerImap({"INBOX": {}, "Archive": {1: "a@x", 2: "b@x"}, "Trash": {}})
+    mod, errors = _two_archived_threads(monkeypatch, imap, email_account="Other")
+    assert _flag_both(mod) == {"moved": 0, "updated": 1}
+    assert (_stores(imap), errors) == (["1"], [])
+
+
+def test_backfill_batch_reads_thread_rows_afresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reply to b@x arrives while thread a is flagged; thread b's step must flag it too."""
+    threads = {"a@x": _thread("archived", "CA"), "b@x": _thread("archived", "CB")}
+    comms = [{**_received(f"C{t.upper()}", 0, f"<{t}@x>", "Archive"), "in_reply_to": ""} for t in "ab"]
+
+    class DeliveringImap(FakeServerImap):
+        def uid(self, command: str, *args: str) -> tuple[str, list[Any]]:
+            result = super().uid(command, *args)
+            if command == "STORE" and args[0] == "1":
+                self.deliver("Archive", "c@x")
+                comms.append({**_received("CC", 0, "<c@x>", "Archive"), "in_reply_to": "<b@x>"})
+            return result
+
+    imap = DeliveringImap({"INBOX": {}, "Archive": {1: "a@x", 2: "b@x"}, "Trash": {}})
+    mod, _refs, _sessions = _batch_env(monkeypatch, imap, threads, comms, set(threads))
+    assert _flag_both(mod) == {"moved": 0, "updated": 3}
+    assert _stores(imap) == ["1", "2", "3"]
+
+
+def test_backfill_batch_sees_a_trash_folder_created_after_its_session_listed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Trash did not exist at LIST; another client creates it with a copy of b@x while thread a is flagged."""
+
+    class CreatingImap(FakeServerImap):
+        def uid(self, command: str, *args: str) -> tuple[str, list[Any]]:
+            result = super().uid(command, *args)
+            if command == "STORE" and args[0] == "1":
+                self.boxes["Trash"] = {}
+                self.deliver("Trash", "b@x")
+            return result
+
+    imap = CreatingImap({"INBOX": {}, "Archive": {1: "a@x", 2: "b@x"}})
+    mod, errors = _two_archived_threads(monkeypatch, imap)
+    assert _flag_both(mod) == {"moved": 0, "updated": 1}
+    assert _stores(imap) == ["1"]
+    assert errors == ["IMAP message not found for Acct / CB"]
+
+
+def test_backfill_batch_moves_a_reply_that_arrived_during_the_flag_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    threads = {"a@x": _thread("archived", "CA")}
+    comms = [{**_received("CA", 1, "<a@x>", "INBOX"), "in_reply_to": ""}]
+
+    class DeliveringImap(FakeServerImap):
+        def uid(self, command: str, *args: str) -> tuple[str, list[Any]]:
+            result = super().uid(command, *args)
+            if command == "STORE" and len(comms) == 1:
+                self.deliver("INBOX", "c@x")
+                comms.append({**_received("CC", max(self.boxes["INBOX"]), "<c@x>", "INBOX"), "in_reply_to": "<a@x>"})
+            return result
+
+    imap = DeliveringImap({"INBOX": {1: "a@x"}, "Archive": {}, "Trash": {}}, caps=b"IMAP4rev1 MOVE UIDPLUS")
+    mod, _refs, sessions = _batch_env(monkeypatch, imap, threads, comms, set(threads))
+    items = [{"thread_id": "a@x", "folder_state": "archived", "move": True, "mark_read": True}]
+    assert mod.run_imap_backfill_batch(email_account="Acct", items=items) == {"moved": 2, "updated": 1}
+    assert (imap.boxes["INBOX"], sorted(imap.boxes["Archive"].values()), len(sessions)) == ({}, ["a@x", "c@x"], 1)
+
+
+def test_backfill_batch_without_uidplus_never_copies_a_message_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Thread a moves b@x (a reply) without COPYUID; INBOX keeps a \\Deleted copy, so thread b can't prove one copy."""
+    boxes = {"INBOX": {1: "a@x", 2: "b@x"}, "Archive": {}, "Trash": {}}
+    imap = FakeServerImap(boxes, copyuid=False)
+    threads = {"a@x": _thread("archived", "CA"), "b@x": _thread("archived", "CB")}
+    comms = [{**_received("CA", 1, "<a@x>"), "in_reply_to": ""}, {**_received("CB", 2, "<b@x>"), "in_reply_to": "<a@x>"}]
+    mod, refs, _sessions = _batch_env(monkeypatch, imap, threads, comms, {"b@x"})
+    errors: list[str] = []
+    monkeypatch.setattr(mod.frappe, "log_error", lambda **kw: errors.append(kw["title"]))
+    items = [{"thread_id": t, "folder_state": "archived", "move": True, "mark_read": t == "b@x"} for t in threads]
+    assert mod.run_imap_backfill_batch(email_account="Acct", items=items) == {"moved": 2, "updated": 0}
+    assert [c[2] for c in imap.calls if c[:2] == ("UID", "COPY")] == ["1", "2"]
+    assert boxes["Archive"] == {101: "a@x", 102: "b@x"} and refs == {"CA": ("Archive", 0), "CB": ("Archive", 0)}
+    assert errors == ["IMAP message not found for Acct / CB"] * 2
+
+
+@pytest.mark.parametrize("caps", [b"IMAP4rev1 MOVE UIDPLUS", b"IMAP4rev1 UIDPLUS"])
+def test_backfill_batch_never_retries_an_uncertain_move(monkeypatch: pytest.MonkeyPatch, caps: bytes) -> None:
+    """The reused session drops right after thread a's first MOVE (or COPY), which may have been applied."""
+
+    class DroppingImap(FakeServerImap):
+        dropped = False
+
+        def uid(self, command: str, *args: str) -> tuple[str, list[Any]]:
+            result = super().uid(command, *args)
+            if command in ("MOVE", "COPY") and not self.dropped:
+                self.dropped = True
+                raise OSError("connection reset")
+            return result
+
+    boxes = {"INBOX": {1: "a@x", 2: "a2@x"}, "Archive": {}, "Trash": {}}
+    imap = DroppingImap(boxes, caps=caps)
+    threads = {"a@x": _thread("archived", "CA")}
+    comms = [{**_received("CA", 1, "<a@x>"), "in_reply_to": ""}, {**_received("CA2", 2, "<a2@x>"), "in_reply_to": "<a@x>"}]
+    mod, _refs, sessions = _batch_env(monkeypatch, imap, threads, comms, set(threads))
+    errors: list[str] = []
+    monkeypatch.setattr(mod.frappe, "log_error", lambda **kw: errors.append(kw["title"]))
+    items = [{"thread_id": "a@x", "folder_state": "archived", "move": True, "mark_read": True}]
+    assert mod.run_imap_backfill_batch(email_account="Acct", items=items) == {"moved": 0, "updated": 2}
+    assert [c[1:3] for c in imap.calls if c[:2] in (("UID", "MOVE"), ("UID", "COPY"))] in ([("MOVE", "1")], [("COPY", "1")])
+    assert len(sessions) == 1 and errors == ["IMAP triage sync failed for Acct / a@x"]
+    assert list(boxes["Archive"].values()) == ["a@x"]
+
+
+def test_flag_job_never_asks_for_capabilities(writeback_env: Any) -> None:
+    class NoCapabilityImap(FakeServerImap):
+        def capability(self) -> tuple[str, list[bytes]]:
+            raise OSError("CAPABILITY reset")
+
+    writeback_env.imap = NoCapabilityImap({"INBOX": {1: "mine@x"}, "Archive": {}, "Deleted Items": {}})
+    writeback_env.comms = [_received("C1", 1, "<mine@x>")]
+    result = writeback_env.mod.run_imap_flag_sync(email_account="Acct", thread_id="T", action="mark_read")
+    assert (result, writeback_env.errors) == ({"updated": 1}, [])
+
+
+def test_imap_move_never_falls_back_to_copy_and_reports_failed_uid_expunge() -> None:
+    imap = FakeImapClient(fail="MOVE")
+    with pytest.raises(ImapWritebackError, match="MOVE"):
+        imap_move_uid(imap, uid=5, source_folder="INBOX", target_folder="Archive", supports_move=True)
+    assert not [c for c in imap.calls if c[:2] == ("UID", "COPY")]
+    imap = FakeImapClient(fail="EXPUNGE")
+    with pytest.raises(ImapWritebackError, match="EXPUNGE"):
+        imap_move_uid(imap, uid=5, source_folder="INBOX", target_folder="Archive", supports_move=False,
+                      supports_uidplus=True)
 
 
 def test_backfill_read_source_is_the_ui_flag_table() -> None:

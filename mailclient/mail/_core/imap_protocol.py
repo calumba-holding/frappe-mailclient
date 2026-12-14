@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from email.parser import BytesHeaderParser
 from itertools import pairwise
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from mailclient.mail._core.errors import ValidationError
 from mailclient.mail._core.triage_policy import FolderState, SplitCategory
@@ -267,20 +268,45 @@ def _uid_token(text: str) -> int | None:
     return None
 
 
-def imap_examine(imap: Any, folder: str) -> int | None:
-    """Read-only SELECT (EXAMINE); returns the message count, None if the folder can't be opened."""
+class ImapFolderState(NamedTuple):
+    """What a SELECT/EXAMINE reported. Equal UIDVALIDITY, UIDNEXT and EXISTS mean no message came or went."""
+
+    exists: int
+    uidvalidity: str | None
+    uidnext: str | None
+
+
+def _select_code(imap: Any, code: str) -> str | None:
+    """The [CODE value] of the last SELECT/EXAMINE; imaplib flushes untagged responses on every select."""
+    if not hasattr(imap, "response"):
+        return None
+    values = [decode_imap_bytes(v).strip() for v in imap.response(code)[1] or [] if v is not None]
+    return values[-1] if values else None
+
+
+def imap_examine(imap: Any, folder: str) -> ImapFolderState | None:
+    """Read-only SELECT (EXAMINE); None if the folder can't be opened."""
     status, data = imap.select(quote_imap_mailbox(folder), readonly=True)
     if status != "OK":
         return None
     count = decode_imap_bytes((data or [b"0"])[0] or b"0").strip()
-    return int(count) if count.isdigit() else 0
+    return ImapFolderState(
+        int(count) if count.isdigit() else 0, _select_code(imap, "UIDVALIDITY"), _select_code(imap, "UIDNEXT")
+    )
 
 
-def imap_fetch_message_ids(imap: Any, uid_set: str) -> dict[int, str]:
-    """UID -> normalized Message-ID for uid_set in the selected folder. BODY.PEEK never sets \\Seen."""
+def _select_for_write(imap: Any, folder: str, uidvalidity: str | None) -> bool:
+    """SELECT read-write; False if refused or, when uidvalidity is known, if the folder's UIDs were renumbered."""
+    status, _ = imap.select(quote_imap_mailbox(folder), readonly=False)
+    return status == "OK" and (uidvalidity is None or _select_code(imap, "UIDVALIDITY") == uidvalidity)
+
+
+def imap_fetch_message_ids(imap: Any, uid_set: str) -> dict[int, str] | None:
+    """UID -> normalized Message-ID for uid_set in the selected folder, None if the server refused.
+    BODY.PEEK never sets \\Seen."""
     status, data = imap.uid("FETCH", uid_set, "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
     if status != "OK":
-        return {}
+        return None
     items = list(data or [])
     out: dict[int, str] = {}
     for idx, part in enumerate(items):
@@ -327,24 +353,33 @@ def imap_move_uid(
     target_folder: str,
     supports_move: bool,
     supports_uidplus: bool = False,
+    uidvalidity: str | None = None,
+    before_write: Callable[[], object] = lambda: None,
 ) -> int | None:
+    """Move one message; uidvalidity is the source's UIDVALIDITY when uid was located. before_write runs just
+    before the first command that can change a message (MOVE or COPY).
+
+    Raises ImapWritebackError when the move is refused or only partly done; a failed MOVE never falls back to
+    COPY, since a server may have copied before answering NO.
+    """
     src = sanitize_folder_name(source_folder, "INBOX")
     dst = sanitize_folder_name(target_folder)
     if not dst or src.lower() == dst.lower():
         return uid
 
-    status, _ = imap.select(quote_imap_mailbox(src), readonly=False)
-    if status != "OK":
-        raise ImapWritebackError(f"SELECT {src} failed ({status}).")
+    if not _select_for_write(imap, src, uidvalidity):
+        raise ImapWritebackError(f"SELECT {src} failed or its UIDVALIDITY changed since UID {uid} was located.")
 
     imap_ensure_folder(imap, dst)
     quoted_dst = quote_imap_mailbox(dst)
     _copyuid_lines(imap)  # drop stale COPYUID codes so they can't be read as this move's
 
+    before_write()
     if supports_move:
         move_status, move_data = imap.uid("MOVE", str(uid), quoted_dst)
-        if move_status == "OK":
-            return extract_copyuid_new_uid(list(move_data or []) + _copyuid_lines(imap), uid)
+        if move_status != "OK":
+            raise ImapWritebackError(f"UID MOVE {uid} from {src} to {dst} failed ({move_status}).")
+        return extract_copyuid_new_uid(list(move_data or []) + _copyuid_lines(imap), uid)
 
     copy_status, copy_data = imap.uid("COPY", str(uid), quoted_dst)
     if copy_status != "OK":
@@ -355,7 +390,9 @@ def imap_move_uid(
         raise ImapWritebackError(f"UID STORE \\Deleted {uid} in {src} failed after COPY ({store_status}).")
     # Never plain EXPUNGE: it purges every \Deleted message in src, not just ours.
     if supports_uidplus:
-        imap.uid("EXPUNGE", str(uid))  # RFC 4315: removes only this UID
+        expunge_status, _ = imap.uid("EXPUNGE", str(uid))  # RFC 4315: removes only this UID
+        if expunge_status != "OK":
+            raise ImapWritebackError(f"UID EXPUNGE {uid} in {src} failed after COPY ({expunge_status}).")
     else:
         # SEARCH DELETED + EXPUNGE would race other clients; leave it flagged for the user's client to purge.
         _log.warning("No UIDPLUS: UID %s left flagged \\Deleted in %s after COPY to %s.", uid, src, dst)
@@ -369,11 +406,12 @@ def imap_update_flag(
     folder: str,
     flag: str,
     add: bool,
+    uidvalidity: str | None = None,
+    before_write: Callable[[], object] = lambda: None,
 ) -> bool:
-    clean_folder = sanitize_folder_name(folder, "INBOX")
-    status, _ = imap.select(quote_imap_mailbox(clean_folder), readonly=False)
-    if status != "OK":
+    if not _select_for_write(imap, sanitize_folder_name(folder, "INBOX"), uidvalidity):
         return False
+    before_write()
     cmd = "+FLAGS.SILENT" if add else "-FLAGS.SILENT"
     store_status, _ = imap.uid("STORE", str(uid), cmd, f"({flag})")
     return bool(store_status == "OK")
