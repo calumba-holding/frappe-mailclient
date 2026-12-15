@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - **compose:** forward a conversation (reader button, `f`, command palette). The forward opens on the thread's account with an empty To, a single `Fwd:` prefix, a forwarded-message header and the original text, and the original attachments, each removable. Attachments must belong to a Communication on an account the user can read and are queued on the Email Queue as `fid` entries.
 - **imap:** `backfill_imap_state` replays archive/trash/snooze moves and read (`\Seen`) state that never reached IMAP while writeback was off; dry run by default, real run enqueues batches on the `long` queue.
+- **sync:** `list_sync_threads` pages every conversation of every allowed account by thread ID (up to 500 per page) and returns `as_of_seq`. A client replays `get_deltas` from the first page's `as_of_seq` after the walk, and resumes an interrupted walk from the last `next_after`.
+- **sync:** `get_conversations_batch` returns up to 20 full conversations per call. Unknown and inaccessible threads are listed in `missing`.
+- **desktop:** the offline cache holds the complete history. It walks `list_sync_threads`, fetches conversation details in batches of 20, and walks again every 6 hours. The conversation list loads older pages from the cache, and offline search covers message bodies.
 
 ### Changed
 
@@ -17,6 +20,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **compose:** the composer title names the mode: "New message", "Reply" or "Forward".
 - **compose:** replies quote the original under an "On <date>, <sender> wrote:" line with `> ` prefixes; new text goes above the quote and the quote is sent escaped.
 - **imap:** IMAP writeback is always on; the "Off (Frappe only)" mode is removed and stored legacy `off` configs behave as `flags_and_triage`.
+- **sync:** `get_deltas` takes a `limit` from 100 to 500 (default 200) and returns `has_more`. Each call reads the 64 sequence IDs below `since_seq` again to catch late commits. A write that commits later than that is not replayed, and the next full `list_sync_threads` walk returns its current state.
+- **conversations:** thread membership is computed from message headers only; message bodies and attachment flags are read only for the thread's own messages. One header read per account is shared across a `get_conversations_batch` call.
+- **imap:** a `backfill_imap_state` batch uses one IMAP session and reuses each folder's Message-ID index while SELECT reports the same UIDVALIDITY, UIDNEXT and EXISTS. A move checks that the source folder's UIDVALIDITY is unchanged before it writes. A step that fails on a reused session before any write is retried once on a new session.
 
 ### Fixed
 
