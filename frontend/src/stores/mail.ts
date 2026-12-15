@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { get as idbGet, set as idbSet } from "idb-keyval";
-import { ref, computed, watch } from "vue";
+import { ref, computed, shallowRef, watch } from "vue";
 import {
   callMailApi,
   fetchBootContext,
@@ -49,6 +49,23 @@ import {
   type TriageActionKind,
   type TriageUndoToken,
 } from "@/policy/triage";
+import {
+  EDITING,
+  STALE_MESSAGE,
+  UNREADABLE_MESSAGE,
+  initialComposerSend,
+  UPDATE_SERVER_MESSAGE,
+  isCanceledSeal,
+  isDraftRevision,
+  isReleasedSeal,
+  isWaitingSeal,
+  nextComposerSend,
+  recheckedSeal,
+  sealedRevision,
+  type ComposerSend,
+  type ComposerSendEvent,
+  type SealedSave,
+} from "@/policy/composerSend";
 
 interface PerfSample {
   readonly action: string;
@@ -77,6 +94,28 @@ interface PerfTelemetryHost {
 }
 
 type ThreadLoad = "fresh" | "cached" | "failed";
+
+const UNDO_WINDOW_SECONDS = 5;
+const RELEASE_RETRY_MS = 1000;
+
+// Only a domain error proves the server refused and rolled back. A lost connection or a bare
+// HTTP failure may hide a committed send, so those report "unconfirmed" instead of "not sent".
+function serverRefused(err: unknown): err is MailApiError {
+  return err instanceof MailApiError && !isNetworkError(err) && !err.code.startsWith("HTTP_");
+}
+
+const UNCONFIRMED_RELEASE = "Couldn't confirm the send. Check your connection, then choose Send now.";
+const UNCONFIRMED_UNDO = "Couldn't confirm the undo. The message may still send.";
+const UNSEALABLE_SAVE = "Not sent. The server didn't confirm which version of this message was saved.";
+const USER_CHANGED = "You're signed in as someone else now. Close this message.";
+
+// STALE_REVISION means the draft moved past the sealed revision, so this composer stops for good:
+// retrying with that revision cannot succeed, and a newer revision is not the one the user sealed.
+function sendRefusal(err: unknown, refused: string, unconfirmed: string): ComposerSendEvent {
+  if (!serverRefused(err)) return { type: "failed", message: unconfirmed };
+  if (err.code === "STALE_REVISION") return { type: "stale", message: STALE_MESSAGE };
+  return { type: "failed", message: `${refused} ${err.message}` };
+}
 
 function toStateModel(row: ConversationRow): ThreadStateModel {
   return {
@@ -319,6 +358,35 @@ export const useMailStore = defineStore("mail", () => {
   let threadLoadSeq = 0;
   const appliedThreadLoad = new Map<string, number>();
   const pendingThreadLoad = new Map<string, Promise<ThreadLoad>>();
+  const sqliteDetailWrites = new Map<string, Set<Promise<unknown>>>();
+
+  function trackDetailWrite<T>(threadId: string, write: Promise<T>): Promise<T> {
+    const writes = sqliteDetailWrites.get(threadId) ?? new Set<Promise<unknown>>();
+    sqliteDetailWrites.set(threadId, writes.add(write));
+    return write.finally(() => {
+      writes.delete(write);
+      if (!writes.size && sqliteDetailWrites.get(threadId) === writes) sqliteDetailWrites.delete(threadId);
+    });
+  }
+
+  // Taken before a SQLite read. A thread whose detail was written in memory after `since`, or whose
+  // SQLite write was still in flight, may hold newer state than the read returns, so it keeps its own.
+  function sqliteDetailGuard(since = threadLoadSeq): (threadId: string) => boolean {
+    const writing = new Set(sqliteDetailWrites.keys());
+    return (threadId) => !writing.has(threadId) && (appliedThreadLoad.get(threadId) ?? 0) <= since;
+  }
+
+  // A SQLite copy may still hold an older revision of a draft this session saw confirmed, for
+  // instance a seal whose Undo never reached SQLite. Draft revisions only grow, so the newer one
+  // stays; a draft SQLite no longer holds stays removed.
+  function fromSqlite(threadId: string, detail: ConversationDetail): ConversationDetail {
+    const mine = detailCache.value[threadId]?.drafts ?? [];
+    const drafts = detail.drafts.map((d) => {
+      const known = mine.find((m) => m.name === d.name);
+      return known && known.draft_revision > d.draft_revision ? known : d;
+    });
+    return { ...detail, drafts };
+  }
   let refreshingBootPromise: Promise<void> | null = null;
 
   const currentUser = ref<string>(boot.user);
@@ -367,6 +435,13 @@ export const useMailStore = defineStore("mail", () => {
   const composeSession = ref<ComposeSession | null>(null);
   const composerMinimized = ref<boolean>(false);
   const composerSaving = ref<boolean>(false);
+  // Shallow so each state keeps its identity: an async step applies its result only while
+  // the state it started from is still current, which also scopes it to its session.
+  const composerSend = shallowRef<ComposerSend>(EDITING);
+  let composerSendTimer: ReturnType<typeof setTimeout> | null = null;
+  // Threads whose composer closed mid-send: their cached drafts may predate the server's answer,
+  // so the next reply composer opens only from a live load.
+  const composeNeedsLiveLoad = new Set<string>();
   let composeSessionSeq = 0;
   const settings = ref<AppSettings>(loadUserSettings(boot.user, boot.user_settings));
   const modalReaderOpen = ref<boolean>(false);
@@ -437,12 +512,16 @@ export const useMailStore = defineStore("mail", () => {
     offlineFtsHitSet.value = null;
     pendingOfflineDraft = null;
     composerSaving.value = false;
+    setComposerSend(EDITING);
   }
 
-  function applyOfflineSnapshot(snap: OfflineSnapshotData): void {
+  function applyOfflineSnapshot(snap: OfflineSnapshotData, current: (threadId: string) => boolean): void {
     accounts.value = snap.accounts as EmailAccountSummary[];
     conversations.value = snap.conversations as ConversationRow[];
-    detailCache.value = { ...detailCache.value, ...(snap.details as Record<string, ConversationDetail>) };
+    const details = Object.entries(snap.details as Record<string, ConversationDetail>)
+      .filter(([tid]) => current(tid))
+      .map(([tid, detail]) => [tid, fromSqlite(tid, detail)]);
+    detailCache.value = { ...detailCache.value, ...Object.fromEntries(details) };
     proposals.value = snap.proposals as ProposalItem[];
     todos.value = snap.todos as TodoItem[];
     imapSyncConfigs.value = snap.imap_configs as Record<string, ImapSyncConfig>;
@@ -506,19 +585,35 @@ export const useMailStore = defineStore("mail", () => {
     if (!sqlite || !reqServer || !reqUser || reqUser === "Guest") {
       return;
     }
+    const profileChanged = (): boolean => serverUrl.value !== reqServer || currentUser.value !== reqUser;
+    const since = threadLoadSeq;
+    const writing = new Map([...sqliteDetailWrites].map(([tid, writes]) => [tid, [...writes]]));
+    const current = sqliteDetailGuard(since);
     const snap = await sqlite.loadSnapshot(reqServer, reqUser);
-    if (!snap || serverUrl.value !== reqServer || currentUser.value !== reqUser) return;
-    applyOfflineSnapshot(snap);
-    if (selectedThreadId.value) {
-      const targetTid = selectedThreadId.value;
-      const freshDetail = await sqlite.getDetail(reqServer, reqUser, targetTid);
-      if (freshDetail && serverUrl.value === reqServer && currentUser.value === reqUser) {
-        detailCache.value = {
-          ...detailCache.value,
-          [targetTid]: freshDetail as unknown as ConversationDetail,
-        };
+    if (!snap || profileChanged()) return;
+    applyOfflineSnapshot(snap, current);
+    const selected = selectedThreadId.value;
+    if (selected) {
+      const currentDetail = sqliteDetailGuard();
+      const freshDetail = await sqlite.getDetail(reqServer, reqUser, selected);
+      if (freshDetail && !profileChanged() && currentDetail(selected)) {
+        detailCache.value = { ...detailCache.value, [selected]: fromSqlite(selected, freshDetail as unknown as ConversationDetail) };
       }
     }
+    // A detail skipped only because its own SQLite write was in flight is read once more after that
+    // write settles: SQLite then holds the newer of the two, and a load or save claimed since still wins.
+    const skipped = [...writing].filter(([tid]) => tid === selected || tid in snap.details);
+    await Promise.all(
+      skipped.map(async ([tid, writes]) => {
+        await Promise.allSettled(writes);
+        if (profileChanged()) return;
+        const afterWrites = sqliteDetailGuard(since);
+        const detail = await sqlite.getDetail(reqServer, reqUser, tid);
+        if (detail && !profileChanged() && afterWrites(tid)) {
+          detailCache.value = { ...detailCache.value, [tid]: fromSqlite(tid, detail as unknown as ConversationDetail) };
+        }
+      }),
+    );
   }
 
   function handleSessionExpired(): void {
@@ -675,6 +770,7 @@ export const useMailStore = defineStore("mail", () => {
     }
 
     const sqlite = platform.offlineStore;
+    const current = sqliteDetailGuard();
     const cachedSnap = sqlite ? await sqlite.loadSnapshot(saved) : null;
     const cachedBoot =
       cachedSnap?.boot && typeof cachedSnap.boot === "object"
@@ -686,7 +782,7 @@ export const useMailStore = defineStore("mail", () => {
       const remoteBoot = await fetchBootContext();
       isOffline.value = false;
       if (cachedSnap && cachedUser && cachedUser === remoteBoot.user) {
-        applyOfflineSnapshot(cachedSnap);
+        applyOfflineSnapshot(cachedSnap, current);
       } else {
         resetMailboxState();
       }
@@ -697,7 +793,7 @@ export const useMailStore = defineStore("mail", () => {
       await bootstrap();
     } catch (err) {
       if (cachedSnap && cachedBoot && cachedUser && isNetworkError(err)) {
-        applyOfflineSnapshot(cachedSnap);
+        applyOfflineSnapshot(cachedSnap, current);
         applyBootPayload(cachedBoot, true);
         isOffline.value = true;
         showToast({
@@ -1358,12 +1454,13 @@ export const useMailStore = defineStore("mail", () => {
     const reqUser = currentUser.value;
     let cached = detailCache.value[threadId];
     if (!cached && platform.offlineStore && reqServer && reqUser !== "Guest") {
+      const current = sqliteDetailGuard(seq);
       const sqliteDetail = await platform.offlineStore.getDetail(reqServer, reqUser, threadId);
       if (serverUrl.value !== reqServer || currentUser.value !== reqUser) {
         return "failed";
       }
       // SQLite is a fallback: never replace detail a newer load wrote or invalidated meanwhile.
-      if (sqliteDetail && !detailCache.value[threadId] && (appliedThreadLoad.get(threadId) ?? 0) <= seq) {
+      if (sqliteDetail && !detailCache.value[threadId] && current(threadId)) {
         detailCache.value = { ...detailCache.value, [threadId]: sqliteDetail as unknown as ConversationDetail };
       }
       cached = detailCache.value[threadId];
@@ -1390,12 +1487,9 @@ export const useMailStore = defineStore("mail", () => {
       if (!claimThreadWrite(threadId, seq)) return "fresh";
       detailCache.value = { ...detailCache.value, [threadId]: detail };
       if (platform.offlineStore && reqServer && reqUser !== "Guest") {
-        void platform.offlineStore.saveDetail(
-          reqServer,
-          reqUser,
+        void trackDetailWrite(
           threadId,
-          clonePlain(detail),
-          extractPlainBodyText(detail),
+          platform.offlineStore.saveDetail(reqServer, reqUser, threadId, clonePlain(detail), extractPlainBodyText(detail)),
         );
       }
       if (!cached) {
@@ -1446,14 +1540,12 @@ export const useMailStore = defineStore("mail", () => {
         if (serverUrl.value !== reqServer || currentUser.value !== reqUser) break;
         // A prefetch never supersedes: an explicit load in flight or applied since owns the detail.
         if (pendingThreadLoad.has(row.thread_id) || appliedThreadLoad.get(row.thread_id) !== since) continue;
+        claimThreadWrite(row.thread_id, ++threadLoadSeq);
         detailCache.value = { ...detailCache.value, [row.thread_id]: detail };
         if (platform.offlineStore && reqServer && reqUser !== "Guest") {
-          void platform.offlineStore.saveDetail(
-            reqServer,
-            reqUser,
+          void trackDetailWrite(
             row.thread_id,
-            clonePlain(detail),
-            extractPlainBodyText(detail),
+            platform.offlineStore.saveDetail(reqServer, reqUser, row.thread_id, clonePlain(detail), extractPlainBodyText(detail)),
           );
         }
       } catch {
@@ -2150,8 +2242,11 @@ export const useMailStore = defineStore("mail", () => {
     activeDraft.value = draft;
     composeSessionSeq += 1;
     composeSession.value = { threadId, prefill };
+    const send = initialComposerSend(draft, threadId, currentUser.value);
+    setComposerSend(send);
     composerMinimized.value = false;
     showComposer.value = true;
+    if (send.phase === "checking") void verifySeal(send);
   }
 
   function openNewComposer(prefill: ComposePrefill | null = null): boolean {
@@ -2160,8 +2255,18 @@ export const useMailStore = defineStore("mail", () => {
     return true;
   }
 
+  // A sealed send must end in Send now or Undo send, so Close waits for that. Once the outcome is
+  // refused, unknown or stale the user may close; the server still owns the draft and its deadline.
+  const composerCanClose = computed(
+    () => !composerSaving.value && ["editing", "failed", "unconfirmed", "checking", "stopped"].includes(composerSend.value.phase),
+  );
+
   function closeComposer(): void {
-    if (!composerSaving.value) showComposer.value = false;
+    if (!composerCanClose.value) return;
+    const threadId = composeSession.value?.threadId;
+    if (threadId && composerSend.value.phase !== "editing") composeNeedsLiveLoad.add(threadId);
+    setComposerSend(EDITING);
+    showComposer.value = false;
   }
 
   async function openReplyComposer(threadId?: string, via: ActorVia = "human_ui"): Promise<boolean> {
@@ -2172,13 +2277,19 @@ export const useMailStore = defineStore("mail", () => {
     // so they need a fresh load; a human may reply from the cached copy (also offline), but only
     // once a refresh already in flight has landed, since it may carry a newer draft.
     if (targetId) {
-      const mustLoad = via !== "human_ui" || selectedThreadId.value !== targetId;
+      const liveOnly = via !== "human_ui" || composeNeedsLiveLoad.has(targetId);
+      const mustLoad = liveOnly || selectedThreadId.value !== targetId;
       let load: ThreadLoad = "fresh";
       if (!mustLoad) {
         for (let p = pendingThreadLoad.get(targetId); p; p = pendingThreadLoad.get(targetId)) load = await p;
       }
       if (mustLoad || !detailCache.value[targetId]) load = await selectThread(targetId, undefined, false, via);
-      if (load === "failed" || (load === "cached" && via !== "human_ui")) return false;
+      if (load === "failed") return false;
+      if (load === "cached" && liveOnly) {
+        if (via === "human_ui") showToast({ message: "Reconnect to open this message. Its saved copy may be out of date.", tone: "amber" });
+        return false;
+      }
+      if (mustLoad) composeNeedsLiveLoad.delete(targetId);
     }
     if (requestSeq !== composeSessionSeq || showComposer.value) return false;
     const detail = targetId ? detailCache.value[targetId] : null;
@@ -2228,7 +2339,7 @@ export const useMailStore = defineStore("mail", () => {
     const sqlite = reqServer && reqUser !== "Guest" ? platform.offlineStore : null;
     let stored: ConversationDetail | null = null;
     try {
-      stored = ((await sqlite?.mergeSavedDraft(reqServer, reqUser, threadId, draft)) ?? null) as ConversationDetail | null;
+      stored = (sqlite ? await trackDetailWrite(threadId, sqlite.mergeSavedDraft(reqServer, reqUser, threadId, draft)) : null) as ConversationDetail | null;
     } catch {
       if (!profileChanged()) {
         showToast({ message: "Draft saved, but the offline copy on this device is out of date.", tone: "amber" });
@@ -2239,7 +2350,8 @@ export const useMailStore = defineStore("mail", () => {
     const known = base?.drafts.find((d) => d.name === draft.name);
     const others = base?.drafts.filter((d) => d.name !== draft.name) ?? [];
     if (stored) {
-      const winner = stored.drafts.find((d) => d.name === draft.name);
+      const kept = stored.drafts.find((d) => d.name === draft.name);
+      const winner = kept && kept.draft_revision < draft.draft_revision ? draft : kept;
       if (known && known.draft_revision > (winner ?? draft).draft_revision) return;
       const active = activeDraft.value;
       if (winner && active?.name === winner.name && active.draft_revision <= winner.draft_revision) {
@@ -2345,71 +2457,226 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
-  async function sealAndQueueDraft(
-    draftId: string,
-    undoWindowSeconds = 5,
-    expectedPayloadSha256?: string,
-  ): Promise<DraftItem | null> {
+  function setComposerSend(next: ComposerSend): void {
+    if (composerSendTimer !== null) clearTimeout(composerSendTimer);
+    composerSendTimer = null;
+    composerSend.value = next;
+    if (next.phase === "queued") {
+      composerSendTimer = setTimeout(
+        () => void releaseComposerSend(next, { type: "due" }),
+        Math.max(0, next.deadline - Date.now()),
+      );
+    }
+  }
+
+  function stepComposerSend(from: ComposerSend, event: ComposerSendEvent): ComposerSend | null {
+    const next = composerSend.value === from ? nextComposerSend(from, event) : null;
+    if (next) setComposerSend(next);
+    return next;
+  }
+
+  // Only its sealer may act on a seal. Sync, so no timer or click lands between the switch and the stop.
+  watch(
+    currentUser,
+    () => {
+      if (composerSend.value.phase !== "editing" && composerSend.value.phase !== "stopped") {
+        setComposerSend({ phase: "stopped", message: USER_CHANGED });
+      }
+    },
+    { flush: "sync" },
+  );
+
+  async function sealAndSend(payload: Parameters<typeof saveDraft>[0]): Promise<void> {
+    if (composerSaving.value) return;
+    const sealing = stepComposerSend(composerSend.value, { type: "seal" });
+    if (!sealing) return;
+    const saved = await saveDraft(payload);
+    if (!saved) {
+      stepComposerSend(sealing, { type: "sealFailed" });
+      return;
+    }
+    if (composerSend.value !== sealing) return;
+    // Without the saved revision and hash no seal answer can be matched to this save, so none is asked for.
+    if (!isDraftRevision(saved.draft_revision) || !saved.payload_sha256) {
+      if (stepComposerSend(sealing, { type: "sealFailed" })) showToast({ message: UNSEALABLE_SAVE, tone: "error" });
+      return;
+    }
+    // An older server ignores expected_draft_revision, so Undo send and Send now could act on a
+    // later revision. Nothing is sealed there; the saved draft stays open for editing.
+    if (saved.supports_send_revision !== true) {
+      if (stepComposerSend(sealing, { type: "sealFailed" })) showToast({ message: UPDATE_SERVER_MESSAGE, tone: "error" });
+      return;
+    }
+    const save: SealedSave = {
+      draftId: saved.name,
+      threadId: saved.thread_id ?? payload.thread_id ?? null,
+      revision: saved.draft_revision + 1,
+      savedRevision: saved.draft_revision,
+      payloadSha256: saved.payload_sha256,
+      sealedBy: currentUser.value,
+    };
+    let sealed: DraftItem;
     try {
-      const sealed = await callMailApi<DraftItem>(
+      sealed = await callMailApi<DraftItem>(
         "seal_and_send",
+        // The revision fence refuses a seal of any later save, even one with an identical payload.
         {
-          draft_id: draftId,
-          undo_window_seconds: undoWindowSeconds,
-          ...(expectedPayloadSha256 ? { expected_payload_sha256: expectedPayloadSha256 } : {}),
+          draft_id: save.draftId,
+          undo_window_seconds: UNDO_WINDOW_SECONDS,
+          expected_payload_sha256: save.payloadSha256,
+          expected_draft_revision: save.savedRevision,
         },
         "POST",
         "human_ui",
       );
-      if (activeDraft.value?.name === draftId) activeDraft.value = sealed;
-      showToast({
-        message: `Sealed (${sealed.sealed_sha256?.slice(0, 10) ?? ""}). Sending in ${undoWindowSeconds}s.`,
-        tone: "success",
-      });
-      return sealed;
     } catch (err) {
-      if (isDesktop.value && isNetworkError(err)) {
-        showToast({
-          message: "Offline — draft saved locally. Connect to send with human Send Seal.",
-          tone: "amber",
-        });
-        return null;
+      if (!serverRefused(err)) {
+        stepComposerSend(sealing, { type: "sealUnknown", save });
+        return;
       }
-      const msg = err instanceof MailApiError ? err.message : "Send blocked.";
-      showToast({ message: msg, tone: "error" });
-      return null;
+      // Another save landed after this one, so the open composer no longer shows the stored draft.
+      if (err.code === "STALE_REVISION") {
+        stepComposerSend(sealing, { type: "stale", message: STALE_MESSAGE });
+        return;
+      }
+      if (stepComposerSend(sealing, { type: "sealFailed" })) showToast({ message: err.message, tone: "error" });
+      return;
     }
+    // An answer without this seal's revision cannot back Undo or release, so it counts as lost.
+    const revision = sealedRevision(sealed, save);
+    if (revision === null) {
+      stepComposerSend(sealing, { type: "sealUnknown", save });
+      return;
+    }
+    // The local deadline starts after the response, so it never precedes the server's.
+    const deadline = Date.now() + UNDO_WINDOW_SECONDS * 1000;
+    if (!stepComposerSend(sealing, { type: "sealed", draftId: save.draftId, revision, deadline })) return;
+    activeDraft.value = sealed;
+    showToast({
+      message: `Sealed (${sealed.sealed_sha256?.slice(0, 10) ?? ""}). Sending in ${UNDO_WINDOW_SECONDS}s.`,
+      tone: "success",
+    });
   }
 
-  async function releaseSealedDraftNow(draftId: string): Promise<boolean> {
-    try {
-      await callMailApi("release_send", { draft_id: draftId, force_immediate: true }, "POST", "human_ui");
-      if (activeDraft.value?.name === draftId) {
-        showComposer.value = false;
-        activeDraft.value = null;
-      }
-      await bootstrap();
-      if (selectedThreadId.value) {
-        await selectThread(selectedThreadId.value);
-      }
-      showToast({ message: "Message sent and recorded in Frappe Communication.", tone: "success" });
-      return true;
-    } catch (err) {
-      const msg = err instanceof MailApiError ? err.message : "Send release failed.";
-      showToast({ message: msg, tone: "error" });
-      return false;
-    }
+  // Reads the thread to learn whether a seal whose answer was lost committed. It never seals.
+  async function checkSeal(): Promise<void> {
+    const from = composerSend.value;
+    if (from.phase !== "unconfirmed" || !from.save.threadId) return;
+    const checking = stepComposerSend(from, { type: "check" });
+    if (checking?.phase === "checking") await verifySeal(checking);
   }
 
-  async function cancelSealedSend(draftId: string): Promise<void> {
+  // Always a live read: a cached thread cannot prove the seal still stands or the server's version.
+  async function verifySeal(checking: Extract<ComposerSend, { readonly phase: "checking" }>): Promise<void> {
+    const { save } = checking;
+    let drafts: unknown = null;
     try {
-      const restored = await callMailApi<DraftItem>("cancel_send", { draft_id: draftId }, "POST", "human_ui");
-      if (activeDraft.value?.name === draftId) activeDraft.value = restored;
-      showToast({ message: "Send canceled. Draft returned to editing.", tone: "neutral" });
-    } catch (err) {
-      const msg = err instanceof MailApiError ? err.message : "Cancel send failed.";
-      showToast({ message: msg, tone: "error" });
+      const detail = await callMailApi<Partial<ConversationDetail> | null>(
+        "get_conversation",
+        { thread_id: save.threadId },
+        "GET",
+      );
+      drafts = detail?.drafts;
+    } catch {
+      // Handled below: no drafts list means the seal's state is unknown.
     }
+    // A failed read or a reply without a drafts list says nothing about the seal, so the user may check again.
+    if (!Array.isArray(drafts)) {
+      stepComposerSend(checking, { type: "sealUnknown", save });
+      return;
+    }
+    const draft = (drafts as readonly (DraftItem | null)[]).find((d) => d?.name === save.draftId) ?? undefined;
+    const event = recheckedSeal(draft, save, Date.now());
+    if (stepComposerSend(checking, event) && event.type === "sealed" && draft) activeDraft.value = draft;
+  }
+
+  // The timer releases unforced, so the server keeps its undo deadline; only Send now forces.
+  async function releaseComposerSend(
+    from: ComposerSend,
+    event: { readonly type: "due" } | { readonly type: "sendNow" },
+  ): Promise<void> {
+    const releasing = stepComposerSend(from, event);
+    if (releasing?.phase !== "releasing") return;
+    let status: unknown;
+    let draft: DraftItem | null | undefined;
+    try {
+      const outcome = await callMailApi<{ readonly status?: unknown; readonly draft?: DraftItem | null } | null>(
+        "release_send",
+        {
+          draft_id: releasing.draftId,
+          force_immediate: releasing.forced,
+          expected_draft_revision: releasing.revision,
+        },
+        "POST",
+        "human_ui",
+      );
+      status = outcome?.status;
+      draft = outcome?.draft;
+    } catch (err) {
+      stepComposerSend(releasing, sendRefusal(err, "Not sent.", UNCONFIRMED_RELEASE));
+      return;
+    }
+    if (status === "waiting_undo_window") {
+      // Only this seal, still queued under this user, may wait; a forced release never should.
+      const waiting = !releasing.forced && isWaitingSeal(draft, releasing.draftId, releasing.revision, currentUser.value);
+      stepComposerSend(
+        releasing,
+        waiting
+          ? { type: "waiting", deadline: Date.now() + RELEASE_RETRY_MS }
+          : { type: "stale", message: UNREADABLE_MESSAGE },
+      );
+      return;
+    }
+    // "already_sent" also answers a release of some later seal, so only this seal's own send counts.
+    const sent = status === "sent" || status === "already_sent";
+    if (!sent || !isReleasedSeal(draft, releasing.draftId, releasing.revision)) {
+      stepComposerSend(releasing, { type: "failed", message: UNCONFIRMED_RELEASE });
+      return;
+    }
+    if (!stepComposerSend(releasing, { type: "sent" })) return;
+    // The cached thread still lists this draft as unsent until the refresh below lands.
+    const sentThreadId = composeSession.value?.threadId;
+    if (sentThreadId) composeNeedsLiveLoad.add(sentThreadId);
+    showComposer.value = false;
+    activeDraft.value = null;
+    await bootstrap();
+    if (selectedThreadId.value) {
+      await selectThread(selectedThreadId.value);
+    }
+    showToast({ message: "Message sent and recorded in Frappe Communication.", tone: "success" });
+  }
+
+  function sendNow(): Promise<void> {
+    return releaseComposerSend(composerSend.value, { type: "sendNow" });
+  }
+
+  async function undoSend(): Promise<void> {
+    const canceling = stepComposerSend(composerSend.value, { type: "undo" });
+    if (canceling?.phase !== "canceling") return;
+    let restored: DraftItem | null;
+    try {
+      restored = await callMailApi<DraftItem | null>(
+        "cancel_send",
+        { draft_id: canceling.draftId, expected_draft_revision: canceling.revision },
+        "POST",
+        "human_ui",
+      );
+    } catch (err) {
+      stepComposerSend(canceling, sendRefusal(err, "Undo failed.", UNCONFIRMED_UNDO));
+      return;
+    }
+    if (!isCanceledSeal(restored, canceling.draftId, canceling.revision)) {
+      stepComposerSend(canceling, { type: "failed", message: UNCONFIRMED_UNDO });
+      return;
+    }
+    // Cached copies and loads still in flight hold the seal, so a Reply from them would reopen it.
+    const threadId = composeSession.value?.threadId;
+    if (threadId && composerSend.value === canceling) {
+      await rememberSavedDraft(threadId, restored, serverUrl.value, currentUser.value);
+    }
+    if (!stepComposerSend(canceling, { type: "canceled" })) return;
+    activeDraft.value = restored;
+    showToast({ message: "Send canceled. Draft returned to editing.", tone: "neutral" });
   }
 
   return {
@@ -2488,6 +2755,8 @@ export const useMailStore = defineStore("mail", () => {
     composeSession,
     composerMinimized,
     composerSaving,
+    composerSend,
+    composerCanClose,
     closeComposer,
     openNewComposer,
     openForwardComposer,
@@ -2528,9 +2797,10 @@ export const useMailStore = defineStore("mail", () => {
     addComment,
     openReplyComposer,
     saveDraft,
-    sealAndQueueDraft,
-    releaseSealedDraftNow,
-    cancelSealedSend,
+    sealAndSend,
+    sendNow,
+    undoSend,
+    checkSeal,
     showToast,
     dismissToast,
     pauseToastTimer,

@@ -92,6 +92,8 @@ export interface DraftItem {
   readonly sealed_by: string | null;
   readonly sealed_sha256: string | null;
   readonly send_after: string | null;
+  // Set by servers that fence Undo send and Send now on draft_revision; older servers omit it.
+  readonly supports_send_revision?: boolean;
 }
 
 export interface ProposalItem {

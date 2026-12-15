@@ -14,23 +14,25 @@ const bodyField = ref<string>("");
 const attachments = ref<AttachmentRef[]>([]);
 // Thread-listed drafts omit attachments; only send the list when we actually loaded it.
 const attachmentsKnown = ref<boolean>(false);
-const countdown = ref<number>(0);
 const bodyRef = ref<HTMLTextAreaElement | null>(null);
 const docked = computed(() => !store.isMobileViewport && store.composerMinimized);
-let timerHandle: ReturnType<typeof setInterval> | null = null;
+// Display-only clock for the countdown; the store owns the release timer.
+const now = ref<number>(Date.now());
+let clockHandle: ReturnType<typeof setInterval> | null = null;
 
-function clearTimer(): void {
-  if (timerHandle !== null) {
-    clearInterval(timerHandle);
-    timerHandle = null;
-  }
+function stopClock(): void {
+  if (clockHandle !== null) clearInterval(clockHandle);
+  clockHandle = null;
 }
 
 watch(
-  () => store.showComposer,
-  (open) => {
-    if (!open) clearTimer();
+  () => store.composerSend.phase === "queued",
+  (queued) => {
+    stopClock();
+    now.value = Date.now();
+    if (queued) clockHandle = setInterval(() => (now.value = Date.now()), 250);
   },
+  { immediate: true },
 );
 
 watch(
@@ -89,59 +91,63 @@ const title = computed(() =>
   composerTitle(store.composeSession?.prefill ?? null, store.activeDraft?.actor_kind === "mcp_agent"),
 );
 
-const isQueued = computed(() => store.activeDraft?.draft_state === "queued_undo");
+const send = computed(() => store.composerSend);
+// The form is the payload the user seals, so it stays frozen from Seal until the send ends.
+const locked = computed(() => send.value.phase !== "editing");
+const editable = computed(() => !locked.value && !store.composerSaving);
 
-async function handleSaveDraft(): Promise<{ name: string; payload_sha256: string } | null> {
-  const session = store.composeSession;
-  if (!session) return null;
-  const recipients = splitRecipients(toField.value);
-  const paragraphs = textToHtml(bodyField.value);
-  const saved = await store.saveDraft({
+const sendStatus = computed(() => {
+  const state = send.value;
+  switch (state.phase) {
+    case "queued":
+      return `Sending in ${Math.max(0, Math.ceil((state.deadline - now.value) / 1000))}s`;
+    case "releasing":
+      return "Sending…";
+    case "canceling":
+      return "Undoing…";
+    case "failed":
+    case "stopped":
+      return state.message;
+    case "unconfirmed":
+      return state.save.threadId
+        ? "Couldn't confirm the seal. Check its status before sending again."
+        : "Couldn't confirm the seal. If it went through, it sends in a few seconds. Check Sent before sending again.";
+    case "checking":
+      return "Checking the seal…";
+    default:
+      return "";
+  }
+});
+
+const sendProblem = computed(() => ["failed", "unconfirmed", "stopped"].includes(send.value.phase));
+const sealControls = computed(() => ["queued", "releasing", "canceling", "failed"].includes(send.value.phase));
+const sealActionable = computed(() => send.value.phase === "queued" || send.value.phase === "failed");
+const canCheckSeal = computed(() => {
+  const state = send.value;
+  return (state.phase === "unconfirmed" || state.phase === "checking") && state.save.threadId !== null;
+});
+
+function draftPayload() {
+  return {
     email_account: account.value,
-    thread_id: session.threadId,
+    thread_id: store.composeSession?.threadId ?? null,
     draft_id: store.activeDraft?.name ?? null,
-    recipients,
+    recipients: splitRecipients(toField.value),
     subject: subjectField.value,
-    body_html: paragraphs || "<p></p>",
+    body_html: textToHtml(bodyField.value) || "<p></p>",
     attachment_files: attachmentsKnown.value ? attachments.value.map((a) => a.name) : undefined,
-  });
-  return saved ? { name: saved.name, payload_sha256: saved.payload_sha256 } : null;
+  };
 }
 
-async function handleSealAndSend(): Promise<void> {
-  const session = store.composeSession;
-  const saved = await handleSaveDraft();
-  if (!saved || store.composeSession !== session) return;
-  const sealed = await store.sealAndQueueDraft(saved.name, 5, saved.payload_sha256);
-  if (!sealed || store.composeSession !== session) return;
-  countdown.value = 5;
-  clearTimer();
-  timerHandle = setInterval(() => {
-    countdown.value -= 1;
-    if (countdown.value <= 0) {
-      clearTimer();
-      void store.releaseSealedDraftNow(saved.name);
-    }
-  }, 1000);
+function handleSaveDraft(): void {
+  if (store.composeSession && editable.value) void store.saveDraft(draftPayload());
 }
 
-async function handleUndoSend(): Promise<void> {
-  clearTimer();
-  countdown.value = 0;
-  if (store.activeDraft) {
-    await store.cancelSealedSend(store.activeDraft.name);
-  }
+function handleSealAndSend(): void {
+  if (store.composeSession && editable.value) void store.sealAndSend(draftPayload());
 }
 
-async function handleSendNow(): Promise<void> {
-  clearTimer();
-  countdown.value = 0;
-  if (store.activeDraft) {
-    await store.releaseSealedDraftNow(store.activeDraft.name);
-  }
-}
-
-onUnmounted(clearTimer);
+onUnmounted(stopClock);
 </script>
 
 <template>
@@ -194,7 +200,7 @@ onUnmounted(clearTimer);
           type="button"
           class="rounded p-1 text-[#5c5c57] hover:bg-[#e5e5e0] disabled:opacity-40"
           aria-label="Close composer"
-          :disabled="store.composerSaving"
+          :disabled="!store.composerCanClose"
           @click="store.closeComposer()"
         >
           <X class="h-4 w-4" />
@@ -208,7 +214,7 @@ onUnmounted(clearTimer);
         <select
           id="mc-from"
           v-model="account"
-          :disabled="store.enabledAccounts.length === 0"
+          :disabled="store.enabledAccounts.length === 0 || locked"
           class="min-w-0 flex-1 rounded border border-[#e5e5e0] bg-white px-2 py-1 text-[#141413] disabled:bg-[#f6f6f3] disabled:text-[#7a7a74]"
           data-testid="composer-account"
         >
@@ -226,8 +232,9 @@ onUnmounted(clearTimer);
           id="mc-to"
           v-model="toField"
           type="text"
+          :readonly="locked"
           placeholder="recipient@company.com"
-          class="min-w-0 flex-1 rounded border border-[#e5e5e0] px-2 py-1 text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+          class="min-w-0 flex-1 rounded border border-[#e5e5e0] px-2 py-1 text-[#141413] focus:border-[#1d4ed8] focus:outline-none read-only:bg-[#f6f6f3]"
           data-testid="composer-to"
         />
       </div>
@@ -237,7 +244,8 @@ onUnmounted(clearTimer);
           id="mc-subject"
           v-model="subjectField"
           type="text"
-          class="min-w-0 flex-1 rounded border border-[#e5e5e0] px-2 py-1 text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+          :readonly="locked"
+          class="min-w-0 flex-1 rounded border border-[#e5e5e0] px-2 py-1 text-[#141413] focus:border-[#1d4ed8] focus:outline-none read-only:bg-[#f6f6f3]"
           data-testid="composer-subject"
         />
       </div>
@@ -247,12 +255,13 @@ onUnmounted(clearTimer);
       ref="bodyRef"
       v-model="bodyField"
       rows="7"
+      :readonly="locked"
       :placeholder="
         store.isMobileViewport
           ? 'Write your message...'
           : 'Write your message. Press ⌘Enter to create a human Send Seal...'
       "
-      class="w-full resize-none px-4 py-3 text-[13.5px] leading-relaxed text-[#141413] focus:outline-none"
+      class="w-full resize-none px-4 py-3 text-[13.5px] leading-relaxed text-[#141413] focus:outline-none read-only:bg-[#fafaf8]"
       :class="docked ? '' : 'min-h-0 flex-1'"
       data-testid="composer-body"
       @keydown.meta.enter.prevent="handleSealAndSend"
@@ -276,7 +285,7 @@ onUnmounted(clearTimer);
           type="button"
           class="rounded p-0.5 text-[#5c5c57] hover:bg-[#e5e5e0]"
           :aria-label="`Remove attachment ${att.file_name}`"
-          :disabled="isQueued"
+          :disabled="locked"
           data-testid="composer-attachment-remove"
           @click="attachments = attachments.filter((a) => a.name !== att.name)"
         >
@@ -288,43 +297,65 @@ onUnmounted(clearTimer);
     <div
       class="flex flex-wrap items-center gap-2 border-t border-[#e5e5e0] bg-[#fafaf8] px-4 py-2.5"
       :class="[
-        isQueued || !store.isMobileViewport ? 'justify-between' : 'justify-end',
+        sendStatus || !store.isMobileViewport ? 'justify-between' : 'justify-end',
         store.isMobileViewport ? 'pb-[max(0.75rem,env(safe-area-inset-bottom))]' : '',
       ]"
     >
-      <div v-if="isQueued" class="flex items-center gap-2 text-[12px] text-[#15803d]" data-testid="undo-send-bar">
+      <div
+        v-if="sendStatus"
+        class="flex min-w-0 items-center gap-2 text-[12px]"
+        :class="sendProblem ? 'text-[#b91c1c]' : 'text-[#15803d]'"
+        :role="sendProblem ? 'alert' : 'status'"
+        data-testid="undo-send-bar"
+      >
         <Lock class="h-3.5 w-3.5 shrink-0" />
-        <span>Sealed by {{ store.activeDraft?.sealed_by }} · Sending in {{ countdown }}s</span>
+        <span>
+          <template v-if="store.activeDraft?.sealed_by">Sealed by {{ store.activeDraft.sealed_by }} · </template>{{
+            sendStatus
+          }}
+        </span>
       </div>
       <div v-else-if="!store.isMobileViewport" class="text-[11.5px] text-[#7a7a74]">
         Human Send Seal required before outbound delivery
       </div>
 
       <div class="flex items-center gap-2">
-        <template v-if="isQueued">
+        <button
+          v-if="canCheckSeal"
+          type="button"
+          class="rounded border border-[#d6d6d0] bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#141413] disabled:opacity-50"
+          :disabled="send.phase !== 'unconfirmed'"
+          data-testid="check-seal-button"
+          @click="store.checkSeal()"
+        >
+          Check status
+        </button>
+        <template v-if="sealControls">
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded border border-[#d6d6d0] bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#141413]"
+            class="inline-flex items-center gap-1 rounded border border-[#d6d6d0] bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#141413] disabled:opacity-50"
+            :disabled="!sealActionable"
             data-testid="undo-send-button"
-            @click="handleUndoSend"
+            @click="store.undoSend()"
           >
             <Undo2 class="h-3.5 w-3.5" /> Undo send
           </button>
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded bg-[#15803d] px-3 py-1.5 text-[12px] font-medium text-white"
+            class="inline-flex items-center gap-1 rounded bg-[#15803d] px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-50"
+            :disabled="!sealActionable"
             data-testid="send-now-button"
-            @click="handleSendNow"
+            @click="store.sendNow()"
           >
             Send now
           </button>
         </template>
-        <template v-else>
+        <template v-else-if="!sendStatus">
           <button
             type="button"
             class="rounded border border-[#d6d6d0] bg-white px-2.5 py-1.5 text-[12px] text-[#444440] disabled:opacity-50"
             data-testid="save-draft-button"
-            :disabled="store.composerSaving"
+            :disabled="!editable"
             @click="handleSaveDraft"
           >
             Save draft
@@ -333,7 +364,7 @@ onUnmounted(clearTimer);
             type="button"
             class="inline-flex items-center gap-1.5 rounded bg-[#1d4ed8] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#1e40af] disabled:opacity-50"
             data-testid="seal-send-button"
-            :disabled="store.composerSaving"
+            :disabled="!editable"
             @click="handleSealAndSend"
           >
             <Send class="h-3.5 w-3.5" /> Seal &amp; Send
