@@ -48,7 +48,21 @@
       "entry_point": "mailclient.mail.create_or_update_draft / seal_and_queue_draft / release_sealed_draft",
       "state_changes": ["Mail Draft.draft_state", "Mail Draft.sealed_sha256", "Communication (Sent)"],
       "owner_files": [
-        "mailclient/mail/_core/compose.py"
+        "mailclient/mail/_core/compose.py",
+        "mailclient/mail/_core/triage_policy.py",
+        "mailclient/mail/_core/conversations.py",
+        "mailclient/mail/http/routes.py",
+        "mailclient/mail/mcp/server.py",
+        "mailclient/mail/_core/proposals.py",
+        "mailclient/mail/framework.py",
+        "frontend/src/policy/composerSend.ts",
+        "frontend/src/stores/mail.ts",
+        "specs/tla/GP03_SealClient.tla",
+        "specs/tla/GP03_SealClient.cfg",
+        "specs/tla/GP03_SchedulerBlock.tla",
+        "specs/tla/GP03_SchedulerBlock.cfg",
+        "specs/tla/GP03_LockOrder.tla",
+        "specs/tla/GP03_LockOrder.cfg"
       ],
       "tla_spec": "specs/tla/GP03_SealedSend.tla",
       "tla_cfg": "specs/tla/GP03_SealedSend.cfg",

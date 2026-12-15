@@ -17,19 +17,33 @@
       "tla_cfg_sha256": "cbc16cc3b4654619d95e023c0bd4bde45acff7f918d23178b231ad7fa5f696e1",
       "tla_broken_cfg_sha256": "0e9cbab97760ad66cd3e7d2ac6d421359e62baf7547f14f3815dc419e294bc1e",
       "owner_files_sha256": {
-        "mailclient/mail/_core/conversations.py": "48564869833864a374ca8ec4d903e7546c2b0a286ca2cd7c1a1bd3896d997987",
+        "mailclient/mail/_core/conversations.py": "08a18758cc4581cd947e3770ce7695793cf65af5249f2d6aea3d81de0450cd73",
         "mailclient/mail/_core/triage.py": "9862d3da57f2130b8d538e9f77ebe5e846a14bffcc7d00273f8d6c7968a9a121",
-        "mailclient/mail/_core/triage_policy.py": "af1dc313c3db73ae1a66faac0438daa8a397bf7c0bd9282b84bf4c21d5cbbd86",
+        "mailclient/mail/_core/triage_policy.py": "81dcf7209edacc7f2607b58fe0727fa3ad7ab8a0d31b54bf54b68310cf1b0dc5",
         "frontend/src/policy/triage.ts": "fe2ded124845a02608cda84f7a180219a5c262965bdc7127336c9e5c9e690205"
       }
     },
     "GP-03": {
       "tla_spec": "specs/tla/GP03_SealedSend.tla",
-      "tla_spec_sha256": "a16768d841d67c78586bb5ce1c217e28727103ffaab342c70a7828306fed8dcd",
-      "tla_cfg_sha256": "12b0a277256a3e00c64edd2ac883cffebbf35e605daced99ae39df71f820b70e",
-      "tla_broken_cfg_sha256": "13c0abc49e6ad429ab541a0f86f59e24b9d55b6ecb363fa8108fd89bdd531ea3",
+      "tla_spec_sha256": "5a4f56dce1f59c01e7437f257f406f2faaf20bec5efdf905af1ad0dcc67acf70",
+      "tla_cfg_sha256": "d08c6d7d12a0b723c1417c8bf8051d941bd11de838056042e886daf2a976ea02",
+      "tla_broken_cfg_sha256": "6ab0e3ce3c3ebf748936714dc47047efa8e137a2ed46d53211401a7cf1734839",
       "owner_files_sha256": {
-        "mailclient/mail/_core/compose.py": "0dd961a740549edd976f023802ab0a298fd3d5231af99a6dd7d70f372637ae55"
+        "mailclient/mail/_core/compose.py": "ec3a3b5c230dab3e5deeba21098cd7b8be82de488df75f5af726f1484d151895",
+        "mailclient/mail/_core/triage_policy.py": "81dcf7209edacc7f2607b58fe0727fa3ad7ab8a0d31b54bf54b68310cf1b0dc5",
+        "mailclient/mail/_core/conversations.py": "08a18758cc4581cd947e3770ce7695793cf65af5249f2d6aea3d81de0450cd73",
+        "mailclient/mail/http/routes.py": "286618605a7583e4b427fa85b360175f9ea00edae694989ad2baac9f7317e87b",
+        "mailclient/mail/mcp/server.py": "0d2c07b1896800bfc6efafe0146a5b0e413007c6a3c1abd5fff123d9898b328a",
+        "mailclient/mail/_core/proposals.py": "045c9162b42b44625124f910ae6dd0fb6ec95391f718c82732b19dc6889434e3",
+        "mailclient/mail/framework.py": "c044dade6c4ec8d17e194e5dd9b517f7e2b94ce41aa8260209620a0fc149bbf1",
+        "frontend/src/policy/composerSend.ts": "0d9bbe63e2d910b582e1bef0c4e3b5c69af8680ca5b854f12115cd45973dcded",
+        "frontend/src/stores/mail.ts": "ea72268544a79e920e0dece389cdb05b36a18a49795ea31cf7655d599b3e0cd3",
+        "specs/tla/GP03_SealClient.tla": "6f9a0557e4ad789cc3a2b69424f60b33630ddc870faba89a603a0f7f4d7f0109",
+        "specs/tla/GP03_SealClient.cfg": "565bc6e10b26a00c302b5b19f96faab633e8cb4ca782852c3f3b4f081821583a",
+        "specs/tla/GP03_SchedulerBlock.tla": "6a2d54db72ff4e2b346d55799484a78728ea49317788aa64d2bb83931190fb45",
+        "specs/tla/GP03_SchedulerBlock.cfg": "8c6acd9350ddded73560622c8407d9f2ae0c6a49df7a21fa9fe89f727c9facc4",
+        "specs/tla/GP03_LockOrder.tla": "301cae61b9a25a8980d229e87c28d05af56799279bea9de08257c6c331673f50",
+        "specs/tla/GP03_LockOrder.cfg": "678476117cfed908c6a0411006a31ab15dd0f94805b8e564105ddf6f350a3035"
       }
     },
     "GP-04": {
@@ -66,8 +80,8 @@
       "tla_cfg_sha256": "4c64053aaa5bcd5d63221dcb3cfd274edb6801edf9f13235b1f91a3ecd26f426",
       "tla_broken_cfg_sha256": "8750dc260c6c86dc4bd198cf3165b2d8fb9ae272f4af272438dfe2863e9de8f0",
       "owner_files_sha256": {
-        "mailclient/mail/mcp/server.py": "dfe7197836df900e525f560e7ebf83c618f4cb36a20ae34fe385539a39066cbb",
-        "mailclient/mail/_core/proposals.py": "bb0b4a755079cd0087cbab3235e3af6b668a035ef08c5d329f5a51e5683df6d0",
+        "mailclient/mail/mcp/server.py": "0d2c07b1896800bfc6efafe0146a5b0e413007c6a3c1abd5fff123d9898b328a",
+        "mailclient/mail/_core/proposals.py": "045c9162b42b44625124f910ae6dd0fb6ec95391f718c82732b19dc6889434e3",
         "frontend/src/webmcp/bridge.ts": "5841a806f8a0409d1b2dc7447ccdc8809781df3b03c83d3ce9f8a19411cff7b0"
       }
     }

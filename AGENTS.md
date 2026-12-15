@@ -15,7 +15,7 @@ Run `make check` and affected Playwright E2E tests (`uv run python scripts/selec
 
 ## Commands
 
-- `make check`: guards, TLC specs + broken configs + drift lock, ruff, mypy, vue-tsc, oxlint, knip, pytest, vitest
+- `make check`: guards, TLC specs + broken configs + drift lock, negative and witness configs (`specs/tla/negative/`), ruff, mypy, vue-tsc, oxlint, knip, pytest, vitest
 - `make prove`: full check, mutation proof, MariaDB trace replay, 7 E2E tests, manifest
 - `uv run python scripts/generate_contract.py`: regenerate `contract.json` and `generated.ts`
 - `uv run python scripts/verify_specs.py --update-lock`: refresh drift lock after spec update
