@@ -11,8 +11,11 @@ import {
   type HttpFetchResponse,
   type MailboxUpdatedEvent,
   type MailtoPayload,
+  type OfflineConversationPage,
+  type OfflineConversationQuery,
   type OfflineOutboxOpInput,
   type OfflineOutboxOpRecord,
+  type OfflineSearchHits,
   type OfflineSnapshotData,
   type OfflineSnapshotSaveInput,
   type OfflineStore,
@@ -157,17 +160,28 @@ export function createTauriPlatformBridge(): PlatformBridge {
       }
     },
 
-    async searchFts(
+    async searchRows(serverUrl: string, user: string, query: string, limit: number): Promise<OfflineSearchHits> {
+      try {
+        return await invoke<OfflineSearchHits>("offline_search_rows", { serverUrl, user, query, limit });
+      } catch {
+        return { thread_ids: [], rows: [] };
+      }
+    },
+
+    queryConversations(
       serverUrl: string,
       user: string,
-      query: string,
-      limit = 50,
-    ): Promise<readonly string[]> {
-      try {
-        return await invoke<string[]>("offline_search", { serverUrl, user, query, limit });
-      } catch {
-        return [];
-      }
+      q: OfflineConversationQuery,
+    ): Promise<OfflineConversationPage> {
+      return invoke<OfflineConversationPage>("offline_query_conversations", {
+        serverUrl,
+        user,
+        folder: q.folder,
+        emailAccount: q.emailAccount,
+        query: q.query,
+        before: q.before,
+        limit: q.limit,
+      });
     },
 
     async enqueueOp(serverUrl: string, user: string, op: OfflineOutboxOpInput): Promise<number> {

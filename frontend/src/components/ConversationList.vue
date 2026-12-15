@@ -49,6 +49,16 @@ const virtualizer = useVirtualizer(
   })),
 );
 
+const lastRenderedIndex = computed(() => virtualizer.value.getVirtualItems().at(-1)?.index ?? -1);
+
+watch(
+  () => [rows.value.length, lastRenderedIndex.value, store.canLoadOlder, store.loadingOlder] as const,
+  ([count, lastIndex, canLoad, loading]) => {
+    if (canLoad && !loading && lastIndex >= count - 10) void store.loadOlderConversations();
+  },
+  { immediate: true },
+);
+
 watch(
   () => store.selectedThreadId,
   (tid) => {
@@ -315,6 +325,18 @@ defineExpose({ focusSearch });
           @click="store.openSettings('accounts')"
         >
           Open Settings
+        </button>
+      </template>
+      <p v-else-if="store.loadingOlder" class="text-[13px] text-[#5c5c57]">Loading older mail…</p>
+      <template v-else-if="store.olderLoadFailed">
+        <p class="text-[13px] font-medium text-[#141413]">Couldn't load older mail</p>
+        <button
+          type="button"
+          class="mt-3 rounded-md bg-[#141413] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2a2a28]"
+          data-testid="older-retry"
+          @click="store.retryOlderConversations()"
+        >
+          Try again
         </button>
       </template>
       <template v-else>
@@ -614,6 +636,20 @@ defineExpose({ focusSearch });
             </div>
           </div>
         </div>
+      </div>
+      <div
+        v-if="store.olderLoadFailed"
+        class="flex items-center justify-center gap-2 border-t border-[#efefe9] py-3 text-[12px] text-[#5c5c57]"
+      >
+        Couldn't load older mail.
+        <button
+          type="button"
+          class="font-medium text-[#1d4ed8] hover:underline"
+          data-testid="older-retry"
+          @click="store.retryOlderConversations()"
+        >
+          Try again
+        </button>
       </div>
     </div>
   </section>
