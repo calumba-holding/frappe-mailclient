@@ -9,6 +9,7 @@ from typing import Any
 import frappe
 
 from mailclient.mail._core.accounts import get_allowed_account_names
+from mailclient.mail._core.errors import parse_int_arg
 from mailclient.mail._core.triage_policy import ActorVia
 
 
@@ -116,20 +117,30 @@ def record_event(
 
 
 DELTA_OVERLAP_WINDOW = 64
+DELTA_MIN_LIMIT = 100
+DELTA_MAX_LIMIT = 500
 
 
 def get_deltas_since(
     *,
-    since_seq: int,
+    since_seq: Any,
     user: str | None = None,
-    limit: int = 200,
+    limit: Any = 200,
     seen_op_ids: list[str] | None = None,
 ) -> dict[str, Any]:
+    """Page events above since_seq, re-reading DELTA_OVERLAP_WINDOW sequence numbers below it.
+
+    Sequence numbers are allocated before commit, so an event can commit after a higher one was
+    already served. Only lateness within the overlap window is replayed here; anything older is
+    recovered by the client's periodic full list_sync_threads walk, never by this cursor.
+    """
+    since = parse_int_arg(since_seq, name="since_seq", default=0, minimum=0)
+    # The floor stays above the overlap window so every full page advances past since_seq.
+    page_size = min(max(parse_int_arg(limit, name="limit", default=200), DELTA_MIN_LIMIT), DELTA_MAX_LIMIT)
     allowed = get_allowed_account_names(user)
     if not allowed:
-        return {"latest_seq": since_seq, "events": []}
-    # Read a small overlap window below since_seq so out-of-order commits with lower seq_id are never skipped.
-    query_floor = max(0, int(since_seq) - DELTA_OVERLAP_WINDOW) if int(since_seq) > 0 else 0
+        return {"latest_seq": since, "events": [], "has_more": False}
+    query_floor = max(0, since - DELTA_OVERLAP_WINDOW)
     seen_set = set(seen_op_ids or [])
     rows = frappe.get_all(
         "Mail Event Log",
@@ -148,11 +159,13 @@ def get_deltas_since(
             "payload_json",
         ],
         order_by="seq_id asc",
-        limit_page_length=min(max(limit, 1), 500),
+        limit_page_length=page_size + 1,
         ignore_permissions=True,
     )
+    has_more = len(rows) > page_size
+    rows = rows[:page_size]
     events: list[dict[str, Any]] = []
-    latest_seq = int(since_seq)
+    latest_seq = since
     emitted_ops: set[str] = set()
     for row in rows:
         seq = int(row["seq_id"])
@@ -173,4 +186,4 @@ def get_deltas_since(
                 "payload": json.loads(str(row.get("payload_json") or "{}")),
             }
         )
-    return {"latest_seq": latest_seq, "events": events}
+    return {"latest_seq": latest_seq, "events": events, "has_more": has_more}

@@ -145,9 +145,41 @@ def get_conversation(thread_id: str, include_linked_context: Any = True) -> dict
 
 
 @frappe.whitelist()
-def get_deltas(since_seq: int = 0, seen_op_ids: Any = None) -> dict[str, Any]:
-    parsed_seen = [str(item) for item in _parse_json_arg(seen_op_ids, [])] if seen_op_ids else None
-    return _run_facade(lambda: mail.get_deltas_since(since_seq=int(since_seq), seen_op_ids=parsed_seen))
+def list_sync_threads(after_thread_id: str = "", limit: Any = None) -> dict[str, Any]:
+    return _run_facade(lambda: mail.list_sync_threads(after_thread_id=str(after_thread_id or ""), limit=limit))
+
+
+@frappe.whitelist()
+def get_conversations_batch(thread_ids: Any = None, include_linked_context: Any = False) -> dict[str, Any]:
+    def run() -> Any:
+        try:
+            parsed_ids = _parse_json_arg(thread_ids, None)
+        except ValueError as exc:
+            raise mail.ValidationError("thread_ids must be a JSON array of thread IDs.") from exc
+        return mail.get_conversations_batch(
+            thread_ids=parsed_ids,
+            include_linked_context=_parse_bool(include_linked_context, False),
+        )
+
+    return _run_facade(run)
+
+
+@frappe.whitelist()
+def get_deltas(since_seq: Any = None, seen_op_ids: Any = None, limit: Any = None) -> dict[str, Any]:
+    def run() -> Any:
+        try:
+            parsed_seen = _parse_json_arg(seen_op_ids, None)
+        except ValueError as exc:
+            raise mail.ValidationError("seen_op_ids must be a JSON array of op IDs.") from exc
+        if parsed_seen is not None and not isinstance(parsed_seen, list):
+            raise mail.ValidationError("seen_op_ids must be a JSON array of op IDs.")
+        return mail.get_deltas_since(
+            since_seq=since_seq,
+            seen_op_ids=[str(item) for item in parsed_seen] if parsed_seen else None,
+            limit=limit,
+        )
+
+    return _run_facade(run)
 
 
 @frappe.whitelist()

@@ -185,7 +185,7 @@ def sync_communication_to_thread(
         doc.participants_json = json.dumps(participants)
         doc.last_message_at = comm_date
         if is_new:
-            doc.message_count = len(get_thread_communications(thread_id, email_account))
+            doc.message_count = count_thread_communications(thread_id, email_account)
 
         if is_new and sent_or_received == "Received":
             model = ThreadStateModel(
@@ -337,57 +337,99 @@ def backfill_recent_communications(limit: int = 500) -> dict[str, int]:
     return {"scanned": len(names), "synced": synced, "failed": failed}
 
 
-def get_thread_communications(thread_id: str, email_account: str) -> list[dict[str, Any]]:
-    state = frappe.get_doc("Mail Thread State", thread_id)
-    root_name = str(state.root_communication)
-    all_comms = frappe.get_all(
+_THREAD_FIELDS = [
+    "name",
+    "subject",
+    "sender",
+    "sender_full_name",
+    "recipients",
+    "cc",
+    "bcc",
+    "content",
+    "text_content",
+    "sent_or_received",
+    "communication_date",
+    "message_id",
+    "in_reply_to",
+    "reference_doctype",
+    "reference_name",
+    "has_attachment",
+    "seen",
+    "uid",
+    "imap_folder",
+]
+
+
+HeaderRow = tuple[str, str, str, str]
+
+
+def _read_thread_headers(email_account: str) -> list[HeaderRow]:
+    """The account's (name, bare message_id, in_reply_to, bare in_reply_to) rows in walk order; no bodies."""
+    rows = frappe.get_all(
         "Communication",
         filters={"email_account": email_account, "communication_medium": "Email"},
-        fields=[
-            "name",
-            "subject",
-            "sender",
-            "sender_full_name",
-            "recipients",
-            "cc",
-            "bcc",
-            "content",
-            "text_content",
-            "sent_or_received",
-            "communication_date",
-            "message_id",
-            "in_reply_to",
-            "reference_doctype",
-            "reference_name",
-            "has_attachment",
-            "seen",
-            "uid",
-            "imap_folder",
-        ],
+        fields=["name", "message_id", "in_reply_to"],
         order_by="communication_date asc, creation asc",
+        as_list=True,
         ignore_permissions=True,
     )
+    headers: list[HeaderRow] = []
+    for name, message_id, in_reply_to in rows:
+        in_reply = str(in_reply_to or "")
+        headers.append((str(name), str(message_id or "").strip().strip("<>"), in_reply, in_reply.strip("<>")))
+    return headers
 
-    matched: list[dict[str, Any]] = []
+
+def _thread_member_names(
+    thread_id: str, email_account: str, headers_by_account: dict[str, list[HeaderRow]] | None = None
+) -> list[str]:
+    """Ordered single-pass walk over the account's headers; headers_by_account shares one read per request."""
+    state = frappe.get_doc("Mail Thread State", thread_id)
+    root_name = str(state.root_communication)
+    if headers_by_account is None:
+        headers = _read_thread_headers(email_account)
+    elif email_account in headers_by_account:
+        headers = headers_by_account[email_account]
+    else:
+        headers = headers_by_account[email_account] = _read_thread_headers(email_account)
+
+    matched: list[str] = []
     matched_names: set[str] = {root_name}
     matched_msg_ids: set[str] = {thread_id}
 
-    for row in all_comms:
-        msg_id = str(row.get("message_id") or "").strip().strip("<>")
-        in_reply = str(row.get("in_reply_to") or "")
-        if row["name"] == root_name or (msg_id and msg_id == thread_id):
-            matched.append(dict(row))
-            matched_names.add(str(row["name"]))
-            if msg_id:
-                matched_msg_ids.add(msg_id)
-            continue
-        if in_reply in matched_names or in_reply.strip("<>") in matched_msg_ids:
-            matched.append(dict(row))
-            matched_names.add(str(row["name"]))
+    for name, msg_id, in_reply, in_reply_bare in headers:
+        if (
+            name == root_name
+            or (msg_id and msg_id == thread_id)
+            or in_reply in matched_names
+            or in_reply_bare in matched_msg_ids
+        ):
+            matched.append(name)
+            matched_names.add(name)
             if msg_id:
                 matched_msg_ids.add(msg_id)
 
     return matched
+
+
+def count_thread_communications(thread_id: str, email_account: str) -> int:
+    return len(_thread_member_names(thread_id, email_account))
+
+
+def get_thread_communications(
+    thread_id: str, email_account: str, headers_by_account: dict[str, list[HeaderRow]] | None = None
+) -> list[dict[str, Any]]:
+    names = _thread_member_names(thread_id, email_account, headers_by_account)
+    if not names:
+        return []
+    rows = frappe.get_all(
+        "Communication",
+        filters={"name": ["in", names], "email_account": email_account, "communication_medium": "Email"},
+        fields=_THREAD_FIELDS,
+        ignore_permissions=True,
+    )
+    by_name = {str(row["name"]): dict(row) for row in rows}
+    return [by_name[name] for name in names if name in by_name]
 
 
 def build_context_lens(
@@ -487,62 +529,36 @@ def _project_entity_summary(
     }
 
 
-def list_conversations(
-    *,
-    user: str | None = None,
-    email_account: str | None = None,
-    folder: FolderState | Literal["all", "starred", "pinned"] = "inbox",
-    split_category: SplitCategory | None = None,
-    query: str | None = None,
-    limit: int = 50,
-    offset: int = 0,
-) -> dict[str, Any]:
-    resolved_user = user or frappe.session.user
-    if email_account:
-        assert_account_access(email_account, user=resolved_user)
-        target_accounts = [email_account]
-    else:
-        target_accounts = get_active_account_names(resolved_user)
-        if not target_accounts:
-            max_row = frappe.db.sql("SELECT COALESCE(MAX(seq_id), 0) FROM `tabMail Event Log`")
-            latest_seq = int(max_row[0][0]) if max_row else 0
-            return {"conversations": [], "total": 0, "latest_seq": latest_seq}
+CONVERSATION_ROW_FIELDS = [
+    "thread_id",
+    "email_account",
+    "root_communication",
+    "subject",
+    "snippet",
+    "participants_json",
+    "last_message_at",
+    "message_count",
+    "folder_state",
+    "split_category",
+    "snooze_until",
+    "reply_reminder_at",
+    "reply_reminder_active",
+    "thread_rev",
+    "inbound_rev",
+    "last_triage_op_id",
+    "claim_holder",
+    "claim_kind",
+    "claim_epoch",
+]
 
-    filters: dict[str, Any] = {"email_account": ["in", target_accounts]}
-    if folder in ("inbox", "archived", "snoozed", "trashed"):
-        filters["folder_state"] = folder
-    if split_category:
-        filters["split_category"] = split_category
 
-    rows = frappe.get_all(
-        "Mail Thread State",
-        filters=filters,
-        fields=[
-            "thread_id",
-            "email_account",
-            "root_communication",
-            "subject",
-            "snippet",
-            "participants_json",
-            "last_message_at",
-            "message_count",
-            "folder_state",
-            "split_category",
-            "snooze_until",
-            "reply_reminder_at",
-            "reply_reminder_active",
-            "thread_rev",
-            "inbound_rev",
-            "last_triage_op_id",
-            "claim_holder",
-            "claim_kind",
-            "claim_epoch",
-        ],
-        order_by="last_message_at desc",
-        limit_page_length=500,
-        ignore_permissions=True,
-    )
+def read_latest_seq() -> int:
+    max_row = frappe.db.sql("SELECT COALESCE(MAX(seq_id), 0) FROM `tabMail Event Log`")
+    return int(max_row[0][0]) if max_row else 0
 
+
+def build_conversation_rows(rows: list[dict[str, Any]], user: str) -> list[dict[str, Any]]:
+    """Project Mail Thread State rows (CONVERSATION_ROW_FIELDS) into ConversationRow dicts, preserving order."""
     thread_ids = [str(row["thread_id"]) for row in rows]
     root_comm_names = [str(row["root_communication"]) for row in rows if row.get("root_communication")]
     root_folder_rows = (
@@ -558,7 +574,7 @@ def list_conversations(
     root_folder_map = {
         str(r["name"]): str(r.get("imap_folder") or "") for r in root_folder_rows
     }
-    flags_map = get_user_flags(thread_ids, resolved_user)
+    flags_map = get_user_flags(thread_ids, user)
 
     proposal_counts_raw = (
         frappe.get_all(
@@ -590,31 +606,19 @@ def list_conversations(
         tid = str(trow["thread_id"])
         todo_counts[tid] = todo_counts.get(tid, 0) + 1
 
-    needle = (query or "").strip().lower()
     items: list[dict[str, Any]] = []
     for row in rows:
         tid = str(row["thread_id"])
         flags = flags_map.get(tid, {"seen": False, "starred": False, "pinned": False})
-        if folder == "starred" and not flags["starred"]:
-            continue
-        if folder == "pinned" and not flags["pinned"]:
-            continue
-        participants = json.loads(str(row.get("participants_json") or "[]"))
-        subject = str(row.get("subject") or "")
-        snippet = str(row.get("snippet") or "")
-        if needle:
-            haystack = f"{subject} {snippet} {' '.join(participants)}".lower()
-            if needle not in haystack:
-                continue
         items.append(
             {
                 "thread_id": tid,
                 "email_account": str(row["email_account"]),
                 "root_communication": str(row["root_communication"]),
                 "imap_folder": root_folder_map.get(str(row["root_communication"]), ""),
-                "subject": subject,
-                "snippet": snippet,
-                "participants": participants,
+                "subject": str(row.get("subject") or ""),
+                "snippet": str(row.get("snippet") or ""),
+                "participants": json.loads(str(row.get("participants_json") or "[]")),
                 "last_message_at": str(row.get("last_message_at") or ""),
                 "message_count": int(row.get("message_count") or 1),
                 "folder_state": str(row.get("folder_state") or "inbox"),
@@ -637,12 +641,61 @@ def list_conversations(
                 "open_todos": todo_counts.get(tid, 0),
             }
         )
+    return items
+
+
+def list_conversations(
+    *,
+    user: str | None = None,
+    email_account: str | None = None,
+    folder: FolderState | Literal["all", "starred", "pinned"] = "inbox",
+    split_category: SplitCategory | None = None,
+    query: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    resolved_user = user or frappe.session.user
+    # Read the cursor before the rows so get_deltas_since replays a write racing this list. A write that
+    # commits later than its overlap window is recovered only by the client's full list_sync_threads walk.
+    latest_seq = read_latest_seq()
+    if email_account:
+        assert_account_access(email_account, user=resolved_user)
+        target_accounts = [email_account]
+    else:
+        target_accounts = get_active_account_names(resolved_user)
+        if not target_accounts:
+            return {"conversations": [], "total": 0, "latest_seq": latest_seq}
+
+    filters: dict[str, Any] = {"email_account": ["in", target_accounts]}
+    if folder in ("inbox", "archived", "snoozed", "trashed"):
+        filters["folder_state"] = folder
+    if split_category:
+        filters["split_category"] = split_category
+
+    rows = frappe.get_all(
+        "Mail Thread State",
+        filters=filters,
+        fields=CONVERSATION_ROW_FIELDS,
+        order_by="last_message_at desc",
+        limit_page_length=500,
+        ignore_permissions=True,
+    )
+
+    needle = (query or "").strip().lower()
+    items: list[dict[str, Any]] = []
+    for item in build_conversation_rows(rows, resolved_user):
+        if folder == "starred" and not item["starred"]:
+            continue
+        if folder == "pinned" and not item["pinned"]:
+            continue
+        if needle:
+            haystack = f"{item['subject']} {item['snippet']} {' '.join(item['participants'])}".lower()
+            if needle not in haystack:
+                continue
+        items.append(item)
 
     items.sort(key=lambda item: (not bool(item["pinned"]), item["last_message_at"]), reverse=False)
     items.sort(key=lambda item: (1 if item["pinned"] else 0, item["last_message_at"]), reverse=True)
-
-    max_row = frappe.db.sql("SELECT COALESCE(MAX(seq_id), 0) FROM `tabMail Event Log`")
-    latest_seq = int(max_row[0][0]) if max_row else 0
 
     sliced = items[offset : offset + min(max(limit, 1), 200)]
     return {"conversations": sliced, "total": len(items), "latest_seq": latest_seq}
@@ -653,6 +706,7 @@ def get_conversation_detail(
     thread_id: str,
     user: str | None = None,
     include_linked_context: bool = True,
+    headers_by_account: dict[str, list[HeaderRow]] | None = None,
 ) -> dict[str, Any]:
     resolved_user = user or frappe.session.user
     if not frappe.db.exists("Mail Thread State", thread_id):
@@ -661,7 +715,7 @@ def get_conversation_detail(
     email_account = str(state.email_account)
     assert_account_access(email_account, user=resolved_user)
 
-    comms = get_thread_communications(thread_id, email_account)
+    comms = get_thread_communications(thread_id, email_account, headers_by_account)
     flags = get_user_flags([thread_id], resolved_user).get(
         thread_id, {"seen": False, "starred": False, "pinned": False}
     )
