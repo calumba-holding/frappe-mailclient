@@ -7,6 +7,7 @@ from typing import Any
 import frappe
 
 from mailclient.mail import ensure_event_sequence, record_event, sync_communication_to_thread
+from mailclient.mail._core.errors import TransactionLostError
 
 
 def _ensure_desktop_icon() -> None:
@@ -42,6 +43,8 @@ def on_communication_after_insert(doc: Any, method: str | None = None) -> None:
     _ = method
     try:
         sync_communication_to_thread(doc, is_new=True)
+    except TransactionLostError:
+        raise
     except Exception:
         frappe.log_error(title="Mailclient communication after_insert sync failed")
 
@@ -55,6 +58,8 @@ def on_communication_on_update(doc: Any, method: str | None = None) -> None:
         return
     try:
         sync_communication_to_thread(doc, is_new=False)
+    except TransactionLostError:
+        raise
     except Exception:
         frappe.log_error(title="Mailclient communication on_update sync failed")
 

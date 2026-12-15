@@ -66,3 +66,7 @@ class HandoffLeaseError(MailClientError):
 class NotFoundError(MailClientError):
     code = "NOT_FOUND"
     http_status = 404
+
+
+class TransactionLostError(Exception):
+    """The database dropped the whole transaction; its caller must fail so the work is retried."""

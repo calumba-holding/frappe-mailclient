@@ -6,6 +6,27 @@ import json
 from pathlib import Path
 from typing import Any
 
+from mailclient import mail
+
+
+def parse_expected_draft_revision(value: Any, *, form_encoded: bool) -> int | None:
+    if value is None or (form_encoded and value == ""):
+        return None
+    invalid = mail.ValidationError(
+        "expected_draft_revision must be a positive integer.",
+        details={"field": "expected_draft_revision"},
+    )
+    if form_encoded and isinstance(value, str) and value.isascii() and value.isdigit():
+        try:
+            value = int(value)
+        except ValueError:
+            # Past sys.get_int_max_str_digits(); no draft revision is that large.
+            raise invalid from None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise invalid
+    return value
+
+
 CONTRACT_SCHEMA: dict[str, Any] = {
     "version": "1.0.0",
     "base_path": "/api/method/mailclient.mail.http.routes",
@@ -294,6 +315,7 @@ CONTRACT_SCHEMA: dict[str, Any] = {
                     "draft_id": {"type": "string"},
                     "undo_window_seconds": {"type": "integer", "minimum": 0, "maximum": 60},
                     "expected_payload_sha256": {"type": "string"},
+                    "expected_draft_revision": {"type": "integer", "minimum": 1},
                 },
                 "additionalProperties": False,
             },
@@ -306,7 +328,10 @@ CONTRACT_SCHEMA: dict[str, Any] = {
             "input_schema": {
                 "type": "object",
                 "required": ["draft_id"],
-                "properties": {"draft_id": {"type": "string"}},
+                "properties": {
+                    "draft_id": {"type": "string"},
+                    "expected_draft_revision": {"type": "integer", "minimum": 1},
+                },
                 "additionalProperties": False,
             },
         },
@@ -321,6 +346,7 @@ CONTRACT_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "draft_id": {"type": "string"},
                     "force_immediate": {"type": "boolean"},
+                    "expected_draft_revision": {"type": "integer", "minimum": 1},
                 },
                 "additionalProperties": False,
             },

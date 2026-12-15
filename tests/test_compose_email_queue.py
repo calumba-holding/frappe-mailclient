@@ -86,20 +86,20 @@ def test_release_sealed_draft_enqueues_email_queue_without_unsubscribe_link(
 
         @staticmethod
         def sql(query: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
-            _ = params
-            if "tabMail Draft" in query:
-                return [("queued_undo", "Cyberheld Office", "", "alice@acme.example")]
-            return []
+            assert "FOR UPDATE" in query
+            return [params]
 
         @staticmethod
         def get_value(doctype: str, filters: Any, fieldname: str) -> Any:
             if doctype == "Email Queue" and fieldname == "name":
                 return None
+            if doctype == "Mail Draft" and fieldname == "thread_id":
+                return "THREAD-0001"
             if doctype == "Communication" and filters == "COMM-ROOT-1" and fieldname == "message_id":
                 return "root-msg-0001@me.com"
             return None
 
-    def get_doc(arg: Any, name: str | None = None) -> _FakeDoc:
+    def get_doc(arg: Any, name: str | None = None, *, for_update: bool = False) -> _FakeDoc:
         if isinstance(arg, dict):
             payload = dict(arg)
             if payload.get("doctype") == "Communication":

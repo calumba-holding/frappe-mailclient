@@ -185,6 +185,15 @@ def list_proposals(
     return result
 
 
+def _target_draft(doc: Any) -> str | None:
+    """The draft an accepted proposal writes; a draft patch falls back to its args' draft_id."""
+    if doc.target_draft:
+        return str(doc.target_draft)
+    if str(doc.op_kind) == "draft_patch":
+        return str(json.loads(str(doc.args_json or "{}")).get("draft_id") or "") or None
+    return None
+
+
 def decide_proposal(
     *,
     proposal_id: str,
@@ -198,16 +207,28 @@ def decide_proposal(
         raise PolicyDeniedError("Only an authenticated human user in the UI may accept or reject proposals.")
     if not frappe.db.exists("Mail Proposal", proposal_id):
         raise NotFoundError(f"Proposal '{proposal_id}' not found.")
+    from mailclient.mail._core.compose import _lock_draft, lock_thread_state
 
-    doc = frappe.get_doc("Mail Proposal", proposal_id)
+    unlocked = frappe.get_doc("Mail Proposal", proposal_id)
+    thread_id = str(unlocked.thread_id)
+    # Inbound invalidation's lock order: conversation, then drafts, then proposals.
+    thread_doc = lock_thread_state(thread_id)
+    if thread_doc is None:
+        raise NotFoundError(f"Conversation '{thread_id}' not found.")
+    target_draft = _target_draft(unlocked) if decision == "accept" else None
+    if target_draft:
+        _lock_draft(target_draft)
+    doc = frappe.get_doc("Mail Proposal", proposal_id, for_update=True)
+    if str(doc.thread_id) != thread_id or (decision == "accept" and _target_draft(doc) != target_draft):
+        raise StaleRevisionError(
+            "Proposal changed while it was being decided; retry.", details={"proposal_id": proposal_id}
+        )
     email_account = str(doc.email_account)
-    thread_id = str(doc.thread_id)
     assert_account_access(email_account, user=resolved_user)
 
     if str(doc.status) != "proposed":
         raise ValidationError(f"Proposal '{proposal_id}' is already '{doc.status}'.")
 
-    thread_doc = frappe.get_doc("Mail Thread State", thread_id)
     if decision == "accept" and int(thread_doc.thread_rev or 1) > int(doc.base_thread_rev or 1):
         doc.status = "superseded"
         doc.decided_by = resolved_user
@@ -329,8 +350,10 @@ def decide_proposal(
         elif op_kind == "draft_patch":
             from mailclient.mail._core.compose import patch_draft_block
 
+            if not target_draft:
+                raise ValidationError("A draft patch proposal must name its draft.")
             applied_result = patch_draft_block(
-                draft_id=str(doc.target_draft or args["draft_id"]),
+                draft_id=str(target_draft),
                 target_block_id=str(doc.target_block_id or args["target_block_id"]),
                 expected_block_sha256=(
                     str(doc.target_block_sha256) if doc.target_block_sha256 else args.get("expected_block_sha256")
@@ -350,7 +373,7 @@ def decide_proposal(
             applied_result = create_or_update_draft(
                 email_account=email_account,
                 thread_id=thread_id,
-                draft_id=str(doc.target_draft) if doc.target_draft else None,
+                draft_id=target_draft,
                 recipients=list(args.get("recipients") or []),
                 cc=list(args.get("cc") or []),
                 bcc=list(args.get("bcc") or []),

@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import Literal, get_args
 
 from mailclient.mail._core.errors import (
     CollisionBlockedError,
@@ -25,6 +25,18 @@ SplitCategory = Literal["primary", "updates", "forums", "promotions"]
 PolicyMode = Literal["deny", "propose", "apply"]
 ActorVia = Literal["human_ui", "mcp", "webmcp", "system"]
 DraftState = Literal["editing", "proposed", "queued_undo", "sending", "sent", "stale", "discarded"]
+DraftEvent = Literal[
+    "human_save",
+    "agent_save",
+    "agent_propose",
+    "human_patch",
+    "agent_patch",
+    "seal",
+    "cancel",
+    "inbound",
+    "release",
+    "block",
+]
 
 TriageActionKind = Literal[
     "archive",
@@ -431,3 +443,56 @@ def validate_send_seal(
             f"{active_draft_claim_holder} is currently drafting a reply in this conversation.",
             details={"claim_holder": active_draft_claim_holder},
         )
+
+
+DRAFT_STATES: tuple[DraftState, ...] = get_args(DraftState)
+DRAFT_EVENTS: tuple[DraftEvent, ...] = get_args(DraftEvent)
+
+# A missing (state, event) pair is a rejection. "sending" is a legacy state no writer enters any more.
+DRAFT_TRANSITIONS: dict[DraftEvent, dict[DraftState, DraftState]] = {
+    "human_save": {"editing": "editing", "proposed": "editing", "stale": "editing"},
+    "agent_save": {"editing": "proposed", "proposed": "proposed", "stale": "proposed"},
+    "agent_propose": {
+        "editing": "editing",
+        "proposed": "proposed",
+        "stale": "stale",
+        "queued_undo": "queued_undo",
+    },
+    "human_patch": {"editing": "editing", "proposed": "proposed", "stale": "stale"},
+    "agent_patch": {"editing": "editing", "proposed": "proposed", "stale": "stale"},
+    "seal": {"editing": "queued_undo", "proposed": "queued_undo"},
+    "cancel": {"queued_undo": "editing"},
+    "inbound": {"editing": "stale", "proposed": "stale", "queued_undo": "stale", "stale": "stale"},
+    "release": {"queued_undo": "sent", "sent": "sent"},
+    "block": {"queued_undo": "stale"},
+}
+
+DRAFT_STATES_INVALIDATED_BY_INBOUND: tuple[DraftState, ...] = tuple(
+    state for state, target in DRAFT_TRANSITIONS["inbound"].items() if target != state
+)
+
+
+def parse_draft_state(raw: object) -> DraftState:
+    for state in DRAFT_STATES:
+        if raw == state:
+            return state
+    raise ValidationError(f"Unknown draft state '{raw}'.", details={"draft_state": str(raw)})
+
+
+def draft_keeps_seal(state: DraftState) -> bool:
+    return state in ("queued_undo", "sent")
+
+
+def transition_draft(raw_state: object, event: DraftEvent) -> DraftState:
+    state = parse_draft_state(raw_state)
+    target = DRAFT_TRANSITIONS[event].get(state)
+    if target is not None:
+        return target
+    details: dict[str, object] = {"draft_state": state, "event": event}
+    if state == "queued_undo" and event in ("agent_save", "agent_patch"):
+        raise HumanSealRequiredError("Agents cannot modify or cancel a human-sealed queued draft.", details=details)
+    if state == "queued_undo" and event in ("human_save", "human_patch"):
+        raise StaleRevisionError(
+            "Draft is sealed and queued for send; undo send before changing it.", details=details
+        )
+    raise ValidationError(f"Draft in state '{state}' does not allow '{event}'.", details=details)

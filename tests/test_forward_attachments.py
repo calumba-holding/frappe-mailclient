@@ -124,7 +124,7 @@ def test_release_attaches_forwarded_files_to_email_queue(monkeypatch: pytest.Mon
     fake.db.exists = exists
     fake.db.sql = sql
 
-    def get_doc(arg: Any, name: str | None = None) -> _FakeDoc:
+    def get_doc(arg: Any, name: str | None = None, *, for_update: bool = False) -> _FakeDoc:
         if isinstance(arg, dict):
             payload = dict(arg)
             payload["name"] = "COMM-SENT" if payload["doctype"] == "Communication" else "EQ-SENT"

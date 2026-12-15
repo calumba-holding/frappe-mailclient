@@ -9,6 +9,7 @@ from typing import Any
 import frappe
 
 from mailclient import mail
+from mailclient.mail.http.shapes import parse_expected_draft_revision
 
 
 def _parse_json_arg(value: Any, default: Any) -> Any:
@@ -284,28 +285,41 @@ def seal_and_send(
     draft_id: str,
     undo_window_seconds: int = 5,
     expected_payload_sha256: str | None = None,
+    expected_draft_revision: Any = None,
 ) -> dict[str, Any]:
     return _run_facade(
         lambda: mail.seal_and_queue_draft(
             draft_id=draft_id,
             undo_window_seconds=int(undo_window_seconds),
             expected_payload_sha256=expected_payload_sha256 or None,
+            expected_draft_revision=parse_expected_draft_revision(expected_draft_revision, form_encoded=True),
             via=_via_header(),
         )
     )
 
 
 @frappe.whitelist()
-def cancel_send(draft_id: str) -> dict[str, Any]:
-    return _run_facade(lambda: mail.cancel_queued_send(draft_id=draft_id, via=_via_header()))
+def cancel_send(draft_id: str, expected_draft_revision: Any = None) -> dict[str, Any]:
+    return _run_facade(
+        lambda: mail.cancel_queued_send(
+            draft_id=draft_id,
+            expected_draft_revision=parse_expected_draft_revision(expected_draft_revision, form_encoded=True),
+            via=_via_header(),
+        )
+    )
 
 
 @frappe.whitelist()
-def release_send(draft_id: str, force_immediate: Any = False) -> dict[str, Any]:
+def release_send(
+    draft_id: str,
+    force_immediate: Any = False,
+    expected_draft_revision: Any = None,
+) -> dict[str, Any]:
     return _run_facade(
         lambda: mail.release_sealed_draft(
             draft_id=draft_id,
             force_immediate=_parse_bool(force_immediate, False),
+            expected_draft_revision=parse_expected_draft_revision(expected_draft_revision, form_encoded=True),
             via=_via_header(),
         )
     )

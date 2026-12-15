@@ -8,7 +8,7 @@ from typing import Any
 import frappe
 
 from mailclient import mail
-from mailclient.mail.http.shapes import CONTRACT_SCHEMA
+from mailclient.mail.http.shapes import CONTRACT_SCHEMA, parse_expected_draft_revision
 
 MCP_PROTOCOL_VERSION = "2025-11-25"
 
@@ -143,14 +143,26 @@ def _dispatch_tool(tool_name: str, args: dict[str, Any]) -> Any:
             draft_id=str(args["draft_id"]),
             undo_window_seconds=int(args.get("undo_window_seconds", 5)),
             expected_payload_sha256=args.get("expected_payload_sha256"),
+            expected_draft_revision=parse_expected_draft_revision(
+                args.get("expected_draft_revision"), form_encoded=False
+            ),
             via="mcp",
         )
     if op == "cancel_send":
-        return mail.cancel_queued_send(draft_id=str(args["draft_id"]), via="mcp")
+        return mail.cancel_queued_send(
+            draft_id=str(args["draft_id"]),
+            expected_draft_revision=parse_expected_draft_revision(
+                args.get("expected_draft_revision"), form_encoded=False
+            ),
+            via="mcp",
+        )
     if op == "release_send":
         return mail.release_sealed_draft(
             draft_id=str(args["draft_id"]),
             force_immediate=bool(args.get("force_immediate", False)),
+            expected_draft_revision=parse_expected_draft_revision(
+                args.get("expected_draft_revision"), form_encoded=False
+            ),
             via="mcp",
         )
     if op == "list_proposals":

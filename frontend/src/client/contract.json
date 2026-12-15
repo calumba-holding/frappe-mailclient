@@ -485,6 +485,10 @@
           },
           "expected_payload_sha256": {
             "type": "string"
+          },
+          "expected_draft_revision": {
+            "type": "integer",
+            "minimum": 1
           }
         },
         "additionalProperties": false
@@ -503,6 +507,10 @@
         "properties": {
           "draft_id": {
             "type": "string"
+          },
+          "expected_draft_revision": {
+            "type": "integer",
+            "minimum": 1
           }
         },
         "additionalProperties": false
@@ -524,6 +532,10 @@
           },
           "force_immediate": {
             "type": "boolean"
+          },
+          "expected_draft_revision": {
+            "type": "integer",
+            "minimum": 1
           }
         },
         "additionalProperties": false

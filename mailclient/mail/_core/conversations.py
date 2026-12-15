@@ -10,7 +10,8 @@ from typing import Any, Literal
 import frappe
 
 from mailclient.mail._core.accounts import assert_account_access, get_active_account_names
-from mailclient.mail._core.errors import NotFoundError
+from mailclient.mail._core.compose import invalidate_thread_drafts, lock_thread_state
+from mailclient.mail._core.errors import NotFoundError, TransactionLostError
 from mailclient.mail._core.events import next_op_id, record_event
 from mailclient.mail._core.imap_sync import (
     enqueue_imap_inbound_split_move,
@@ -165,15 +166,12 @@ def sync_communication_to_thread(
     comm_imap_folder = str(getattr(comm, "imap_folder", None) or "").strip()
     imap_cfg = get_imap_sync_config(email_account, check_access=False)
 
-    if frappe.db.exists("Mail Thread State", thread_id):
-        doc = frappe.get_doc("Mail Thread State", thread_id)
-        if str(doc.email_account or "") != email_account:
-            digest = hashlib.sha256(
-                f"{email_account}\0{raw_thread_id}\0{comm.name}".encode()
-            ).hexdigest()[:24]
-            thread_id = f"{email_account[:60]}::{digest}"
-            doc = None
-    else:
+    doc = lock_thread_state(thread_id)
+    if doc is not None and str(doc.email_account or "") != email_account:
+        digest = hashlib.sha256(
+            f"{email_account}\0{raw_thread_id}\0{comm.name}".encode()
+        ).hexdigest()[:24]
+        thread_id = f"{email_account[:60]}::{digest}"
         doc = None
 
     if doc is not None:
@@ -187,7 +185,8 @@ def sync_communication_to_thread(
         if is_new:
             doc.message_count = len(get_thread_communications(thread_id, email_account))
 
-        if is_new and sent_or_received == "Received":
+        inbound_arrived = is_new and sent_or_received == "Received"
+        if inbound_arrived:
             model = ThreadStateModel(
                 thread_id=thread_id,
                 email_account=email_account,
@@ -212,21 +211,12 @@ def sync_communication_to_thread(
             doc.inbound_rev = next_model.inbound_rev
             doc.last_triage_op_id = next_model.last_triage_op_id
             frappe.db.set_value("Mail User Thread Flag", {"thread_id": thread_id}, "seen", 0)
-            frappe.db.set_value(
-                "Mail Draft",
-                {"thread_id": thread_id, "draft_state": ["in", ["editing", "proposed", "queued_undo"]]},
-                "draft_state",
-                "stale",
-            )
-            frappe.db.set_value(
-                "Mail Proposal",
-                {"thread_id": thread_id, "status": "proposed"},
-                "status",
-                "superseded",
-            )
         elif is_new:
             doc.thread_rev = int(doc.thread_rev or 1) + 1
         doc.save(ignore_permissions=True)
+        if inbound_arrived:
+            # The new inbound_rev is saved first: a draft this hook fails to invalidate still cannot send.
+            invalidate_thread_drafts(thread_id=thread_id)
     else:
         mapped_folder, mapped_split = resolve_inbound_folder_mapping(
             imap_cfg, imap_folder=comm_imap_folder
@@ -330,6 +320,8 @@ def backfill_recent_communications(limit: int = 500) -> dict[str, int]:
             res = sync_communication_to_thread(comm, is_new=True, emit_event=False)
             if res:
                 synced += 1
+        except TransactionLostError:
+            raise
         except Exception:
             failed += 1
             frappe.log_error(title=f"Mailclient backfill failed for {comm_name}")
@@ -870,6 +862,7 @@ def get_conversation_detail(
                 "sealed_by": str(d["sealed_by"]) if d.get("sealed_by") else None,
                 "sealed_sha256": str(d["sealed_sha256"]) if d.get("sealed_sha256") else None,
                 "send_after": str(d["send_after"]) if d.get("send_after") else None,
+                "supports_send_revision": True,
             }
             for d in drafts
         ],
