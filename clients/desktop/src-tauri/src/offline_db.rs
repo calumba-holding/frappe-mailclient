@@ -69,14 +69,30 @@ pub struct OutboxOpRecord {
     pub op_name: String,
     pub method: String,
     pub params: Value,
+    /// Unique per enqueue, coalesced edit and manual retry; a replay result settles only this ticket.
     #[serde(skip)]
-    pub params_raw_json: String,
+    pub ticket: String,
     pub via: String,
     pub status: String,
     pub created_at: i64,
     pub attempts: i64,
     pub next_retry_at: i64,
     pub last_error: String,
+}
+
+/// Server verdict for one replayed outbox row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutboxReplayResult {
+    Acked,
+    Transient(String),
+    Rejected(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutboxTransition {
+    Applied,
+    /// The row changed or vanished after it was sent; the result was dropped.
+    Superseded,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -266,6 +282,37 @@ fn tighten_db_permissions(db_path: &Path) {
     }
 }
 
+const SENT_ROW: &str =
+    "scope_key = ?1 AND op_id = ?2 AND op_name = ?3 AND ticket = ?4 AND status = 'pending'";
+const NEW_TICKET: &str = "lower(hex(randomblob(16)))";
+
+/// Additive and idempotent, independent of `user_version`: adds the `ticket` column when missing
+/// and gives every ticketless row (pre-upgrade or written by an older build) a fresh one.
+fn add_outbox_tickets(conn: &Connection) -> Result<(), String> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| format!("Failed to start outbox ticket migration: {e}"))?;
+    let has_ticket = tx
+        .query_row(
+            "SELECT 1 FROM pragma_table_info('outbox_ops') WHERE name = 'ticket'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(|e| format!("Failed to inspect outbox schema: {e}"))?
+        .is_some();
+    if !has_ticket {
+        tx.execute("ALTER TABLE outbox_ops ADD COLUMN ticket TEXT", [])
+            .map_err(|e| format!("Failed to add outbox ticket column: {e}"))?;
+    }
+    tx.execute(
+        &format!("UPDATE outbox_ops SET ticket = {NEW_TICKET} WHERE ticket IS NULL"),
+        [],
+    )
+    .map_err(|e| format!("Failed to backfill outbox tickets: {e}"))?;
+    tx.commit()
+        .map_err(|e| format!("Failed to commit outbox ticket migration: {e}"))
+}
+
 pub struct OfflineDb {
     conn: Mutex<Connection>,
 }
@@ -399,6 +446,7 @@ impl OfflineDb {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
                 .map_err(|e| format!("Failed to bump SQLite user_version: {e}"))?;
         }
+        add_outbox_tickets(&conn)?;
 
         tighten_db_permissions(&db_path);
         Ok(Self {
@@ -1280,17 +1328,28 @@ impl OfflineDb {
         let params_json = serde_json::to_string(&op.params)
             .map_err(|e| format!("Failed to serialize outbox params: {e}"))?;
         let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
-        conn.execute(
-            "INSERT INTO outbox_ops (scope_key, op_id, op_name, method, params_json, via, status, created_at, next_retry_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, 0)
-             ON CONFLICT(op_id) DO UPDATE SET
-               params_json = excluded.params_json,
-               status = 'pending',
-               next_retry_at = 0,
-               last_error = ''",
-            params![&scope, op.op_id, op.op_name, op.method, params_json, op.via, now],
-        )
-        .map_err(|e| format!("Failed to enqueue offline op: {e}"))?;
+        let written = conn
+            .execute(
+                &format!(
+                    "INSERT INTO outbox_ops (scope_key, op_id, op_name, method, params_json, via, status, created_at, next_retry_at, ticket)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, 0, {NEW_TICKET})
+                     ON CONFLICT(op_id) DO UPDATE SET
+                       params_json = excluded.params_json,
+                       status = 'pending',
+                       next_retry_at = 0,
+                       last_error = '',
+                       ticket = excluded.ticket
+                     WHERE outbox_ops.scope_key = excluded.scope_key AND outbox_ops.op_name = excluded.op_name"
+                ),
+                params![&scope, op.op_id, op.op_name, op.method, params_json, op.via, now],
+            )
+            .map_err(|e| format!("Failed to enqueue offline op: {e}"))?;
+        if written == 0 {
+            return Err(format!(
+                "Operation id '{}' is already queued for another account or operation.",
+                op.op_id
+            ));
+        }
 
         let count: i64 = conn
             .query_row(
@@ -1307,7 +1366,7 @@ impl OfflineDb {
         let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT op_id, op_name, method, params_json, via, status, created_at, attempts, next_retry_at, last_error
+                "SELECT op_id, op_name, method, params_json, via, status, created_at, attempts, next_retry_at, last_error, ticket
                  FROM outbox_ops WHERE scope_key = ?1 ORDER BY id ASC",
             )
             .map_err(|e| format!("Failed to prepare outbox query: {e}"))?;
@@ -1320,13 +1379,13 @@ impl OfflineDb {
                     method: row.get(2)?,
                     params: serde_json::from_str(&raw_params)
                         .unwrap_or(Value::Object(Default::default())),
-                    params_raw_json: raw_params,
                     via: row.get(4)?,
                     status: row.get(5)?,
                     created_at: row.get(6)?,
                     attempts: row.get(7)?,
                     next_retry_at: row.get(8)?,
                     last_error: row.get(9)?,
+                    ticket: row.get::<_, Option<String>>(10)?.unwrap_or_default(),
                 })
             })
             .map_err(|e| format!("Failed to read outbox: {e}"))?;
@@ -1361,9 +1420,11 @@ impl OfflineDb {
         let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
         let changed = conn
             .execute(
-                "UPDATE outbox_ops
-                 SET status = 'pending', attempts = 0, next_retry_at = 0, last_error = ''
-                 WHERE scope_key = ?1 AND status = 'conflict'",
+                &format!(
+                    "UPDATE outbox_ops
+                     SET status = 'pending', attempts = 0, next_retry_at = 0, last_error = '', ticket = {NEW_TICKET}
+                     WHERE scope_key = ?1 AND status = 'conflict'"
+                ),
                 params![&scope],
             )
             .map_err(|e| format!("Failed to reset conflict ops: {e}"))?;
@@ -1411,60 +1472,74 @@ impl OfflineDb {
         Ok(())
     }
 
-    /// Deletes an acknowledged outbox row only if its stored `params_json` is unchanged,
-    /// so an in-flight ack for an older draft edit never deletes a newer coalesced draft update.
-    pub fn remove_outbox_op_if_raw_params_match(
+    /// True while the row the flush listed is still pending under the ticket it was listed with
+    /// and is the scope's earliest pending row, whatever its backoff. An older row that became
+    /// pending again mid-flush, such as a retried conflict, goes first.
+    pub fn is_outbox_op_current(
         &self,
-        op_id: &str,
-        expected_raw_json: &str,
+        server_url: &str,
+        user: &str,
+        sent: &OutboxOpRecord,
     ) -> Result<bool, String> {
+        let scope = make_scope_key(server_url, user);
         let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
-        let deleted = conn
-            .execute(
-                "DELETE FROM outbox_ops WHERE op_id = ?1 AND params_json = ?2",
-                params![op_id, expected_raw_json],
-            )
-            .map_err(|e| format!("Failed to conditionally remove outbox op: {e}"))?;
-        Ok(deleted > 0)
+        conn.query_row(
+            &format!(
+                "SELECT 1 FROM outbox_ops WHERE {SENT_ROW} AND id =
+                   (SELECT MIN(id) FROM outbox_ops WHERE scope_key = ?1 AND status = 'pending')"
+            ),
+            params![&scope, sent.op_id, sent.op_name, sent.ticket],
+            |_| Ok(()),
+        )
+        .optional()
+        .map(|row| row.is_some())
+        .map_err(|e| format!("Failed to check outbox op: {e}"))
     }
 
-    pub fn schedule_outbox_retry(&self, op_id: &str, error_msg: &str) -> Result<(), String> {
-        let now = now_epoch_secs();
+    /// Applies a replay result only to the row that was sent: same scope, operation and
+    /// ticket, still pending. A coalesced edit, recreation or manual retry renews the ticket and
+    /// makes the result `Superseded`, even when the payload returned to what was sent (A, B, A),
+    /// so a stale ack, rejection or failure never deletes, quarantines or delays the newer row.
+    pub fn settle_outbox_op(
+        &self,
+        server_url: &str,
+        user: &str,
+        sent: &OutboxOpRecord,
+        result: OutboxReplayResult,
+    ) -> Result<OutboxTransition, String> {
+        let scope = make_scope_key(server_url, user);
         let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
-        let attempts: i64 = conn
-            .query_row(
-                "SELECT attempts FROM outbox_ops WHERE op_id = ?1",
-                params![op_id],
-                |r| r.get(0),
+        let changed = match result {
+            OutboxReplayResult::Acked => {
+                conn.execute(
+                &format!("DELETE FROM outbox_ops WHERE {SENT_ROW}"),
+                params![&scope, sent.op_id, sent.op_name, sent.ticket],
             )
-            .unwrap_or(0)
-            + 1;
-        let backoff_secs = match attempts {
-            1 => 5,
-            2 => 15,
-            3 => 45,
-            _ => 120,
-        };
-        conn.execute(
-            "UPDATE outbox_ops
-             SET status = 'pending', attempts = ?2, next_retry_at = ?3, last_error = ?4
-             WHERE op_id = ?1",
-            params![op_id, attempts, now + backoff_secs, error_msg],
-        )
-        .map_err(|e| format!("Failed to schedule outbox retry: {e}"))?;
-        Ok(())
-    }
-
-    pub fn mark_outbox_conflict(&self, op_id: &str, error_msg: &str) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
-        conn.execute(
-            "UPDATE outbox_ops
-             SET status = 'conflict', attempts = attempts + 1, last_error = ?2
-             WHERE op_id = ?1",
-            params![op_id, error_msg],
-        )
-        .map_err(|e| format!("Failed to mark outbox conflict: {e}"))?;
-        Ok(())
+            }
+            OutboxReplayResult::Transient(error) => conn.execute(
+                &format!(
+                    "UPDATE outbox_ops
+                     SET attempts = attempts + 1,
+                         next_retry_at = ?5 + CASE attempts WHEN 0 THEN 5 WHEN 1 THEN 15 WHEN 2 THEN 45 ELSE 120 END,
+                         last_error = ?6
+                     WHERE {SENT_ROW}"
+                ),
+                params![&scope, sent.op_id, sent.op_name, sent.ticket, now_epoch_secs(), error],
+            ),
+            OutboxReplayResult::Rejected(error) => conn.execute(
+                &format!(
+                    "UPDATE outbox_ops SET status = 'conflict', attempts = attempts + 1, last_error = ?5
+                     WHERE {SENT_ROW}"
+                ),
+                params![&scope, sent.op_id, sent.op_name, sent.ticket, error],
+            ),
+        }
+        .map_err(|e| format!("Failed to settle outbox op: {e}"))?;
+        Ok(if changed > 0 {
+            OutboxTransition::Applied
+        } else {
+            OutboxTransition::Superseded
+        })
     }
 
     pub fn clear_scope(
@@ -1606,12 +1681,12 @@ mod tests {
             .unwrap();
         assert_eq!(count, 1);
 
-        db.schedule_outbox_retry("op_offline_1", "HTTP 503").unwrap();
+        settle_current(&db, "http://mailclient.localhost:18000", "alice@acme.example", "op_offline_1", OutboxReplayResult::Transient("HTTP 503".into()));
         assert_eq!(
             db.count_outbox("http://mailclient.localhost:18000", "alice@acme.example"),
             (1, 0)
         );
-        db.mark_outbox_conflict("op_offline_1", "HTTP 409 Stale").unwrap();
+        settle_current(&db, "http://mailclient.localhost:18000", "alice@acme.example", "op_offline_1", OutboxReplayResult::Rejected("HTTP 409 Stale".into()));
         assert_eq!(
             db.count_outbox("http://mailclient.localhost:18000", "alice@acme.example"),
             (0, 1)
@@ -1852,19 +1927,128 @@ mod tests {
             },
         )
         .unwrap();
-        db.schedule_outbox_retry("op_draft_1", "HTTP 503").unwrap();
+        settle_current(&db, server, user, "op_draft_1", OutboxReplayResult::Transient("HTTP 503".into()));
         assert!(db.list_due_outbox(server, user, false).unwrap().is_empty());
         assert_eq!(db.list_due_outbox(server, user, true).unwrap().len(), 2);
 
         // Conflict retry + discard helpers work cleanly.
-        db.mark_outbox_conflict("op_draft_1", "HTTP 409").unwrap();
+        settle_current(&db, server, user, "op_draft_1", OutboxReplayResult::Rejected("HTTP 409".into()));
         assert_eq!(db.count_outbox(server, user), (1, 1));
         assert_eq!(db.retry_conflict_ops(server, user).unwrap(), 1);
         assert_eq!(db.count_outbox(server, user), (2, 0));
-        db.mark_outbox_conflict("op_draft_1", "HTTP 409").unwrap();
+        settle_current(&db, server, user, "op_draft_1", OutboxReplayResult::Rejected("HTTP 409".into()));
         assert_eq!(db.discard_conflict_ops(server, user).unwrap(), 1);
         assert_eq!(db.count_outbox(server, user), (1, 0));
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    fn settle_current(
+        db: &OfflineDb,
+        server: &str,
+        user: &str,
+        op_id: &str,
+        result: OutboxReplayResult,
+    ) -> OutboxTransition {
+        let row = db
+            .list_outbox(server, user)
+            .unwrap()
+            .into_iter()
+            .find(|op| op.op_id == op_id)
+            .unwrap();
+        db.settle_outbox_op(server, user, &row, result).unwrap()
+    }
+
+    #[test]
+    fn stale_replay_results_never_touch_a_newer_draft_edit() {
+        let tmp = std::env::temp_dir().join(format!("frappe-mail-outbox-cas-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let db = OfflineDb::open(&tmp).unwrap();
+        let (server, user) = ("http://mailclient.localhost:18000", "alice@acme.example");
+        let draft = |subject: &str| OutboxOpInput {
+            op_id: "op_draft".to_string(),
+            op_name: "upsert_draft".to_string(),
+            method: "POST".to_string(),
+            params: json!({ "draft": "D-1", "subject": subject }),
+            via: "human_ui".to_string(),
+        };
+        let row = |db: &OfflineDb| db.list_outbox(server, user).unwrap().pop().unwrap();
+
+        let stale_results = [
+            OutboxReplayResult::Acked,
+            OutboxReplayResult::Transient("HTTP 503".into()),
+            OutboxReplayResult::Rejected("Draft is sealed".into()),
+        ];
+        for stale in stale_results {
+            db.clear_scope(server, user, false).unwrap();
+            db.enqueue_op(server, user, draft("A")).unwrap();
+            let sent_a = db.list_due_outbox(server, user, false).unwrap().remove(0);
+            db.enqueue_op(server, user, draft("B")).unwrap();
+
+            assert!(!db.is_outbox_op_current(server, user, &sent_a).unwrap());
+            assert_eq!(
+                db.settle_outbox_op(server, user, &sent_a, stale.clone()).unwrap(),
+                OutboxTransition::Superseded,
+                "{stale:?}"
+            );
+            let b = row(&db);
+            assert_eq!(
+                (b.params["subject"].as_str(), b.status.as_str(), b.attempts, b.next_retry_at, b.last_error.as_str()),
+                (Some("B"), "pending", 0, 0, ""),
+                "{stale:?}"
+            );
+            assert_eq!(db.list_due_outbox(server, user, false).unwrap().len(), 1, "{stale:?}");
+        }
+
+        let other_scope = row(&db);
+        assert_eq!(
+            db.settle_outbox_op(server, "bob@acme.example", &other_scope, OutboxReplayResult::Acked)
+                .unwrap(),
+            OutboxTransition::Superseded
+        );
+        let mut renamed = other_scope.clone();
+        renamed.op_name = "add_comment".to_string();
+        assert_eq!(
+            db.settle_outbox_op(server, user, &renamed, OutboxReplayResult::Acked).unwrap(),
+            OutboxTransition::Superseded
+        );
+
+        db.enqueue_op(server, user, draft("B")).unwrap();
+        let sent_b = row(&db);
+        assert!(db.is_outbox_op_current(server, user, &sent_b).unwrap());
+        assert_eq!(
+            db.settle_outbox_op(server, user, &sent_b, OutboxReplayResult::Transient("HTTP 503".into()))
+                .unwrap(),
+            OutboxTransition::Applied
+        );
+        let retried = row(&db);
+        assert_eq!((retried.status.as_str(), retried.attempts, retried.last_error.as_str()), ("pending", 1, "HTTP 503"));
+        assert!(retried.next_retry_at >= now_epoch_secs() + 5);
+        assert!(db.list_due_outbox(server, user, false).unwrap().is_empty());
+
+        assert_eq!(
+            db.settle_outbox_op(server, user, &retried, OutboxReplayResult::Rejected("Draft is sealed".into()))
+                .unwrap(),
+            OutboxTransition::Applied
+        );
+        assert_eq!(db.count_outbox(server, user), (0, 1));
+        assert_eq!(row(&db).last_error, "Draft is sealed");
+        assert_eq!(
+            db.settle_outbox_op(server, user, &retried, OutboxReplayResult::Acked).unwrap(),
+            OutboxTransition::Superseded
+        );
+
+        db.retry_conflict_ops(server, user).unwrap();
+        let replayed = row(&db);
+        assert_eq!(
+            db.settle_outbox_op(server, user, &replayed, OutboxReplayResult::Acked).unwrap(),
+            OutboxTransition::Applied
+        );
+        assert_eq!(db.count_outbox(server, user), (0, 0));
+        assert_eq!(
+            db.settle_outbox_op(server, user, &replayed, OutboxReplayResult::Acked).unwrap(),
+            OutboxTransition::Superseded
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 
@@ -1967,6 +2151,128 @@ mod tests {
         db.save_detail(s, u, "t-1", &thread_detail(6, json!([])), "").unwrap();
         db.save_detail(s, u, "t-1", &thread_detail(5, json!([rev_draft(3, 5, "queued_undo")])), "").unwrap();
         assert_eq!(db.get_detail(s, u, "t-1").unwrap().unwrap(), thread_detail(6, json!([])));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    fn draft_op(op_id: &str, op_name: &str, subject: &str) -> OutboxOpInput {
+        OutboxOpInput {
+            op_id: op_id.to_string(),
+            op_name: op_name.to_string(),
+            method: "POST".to_string(),
+            params: json!({ "draft": "D-1", "subject": subject }),
+            via: "human_ui".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_result_for_a_b_a_or_a_recreated_row_is_superseded() {
+        let (tmp, db) = draft_db("outbox-aba");
+        let (s, u) = ("http://mailclient.localhost:18000", "alice@acme.example");
+        let head = |db: &OfflineDb| db.list_outbox(s, u).unwrap().remove(0);
+        for stale in [
+            OutboxReplayResult::Acked,
+            OutboxReplayResult::Transient("HTTP 503".into()),
+            OutboxReplayResult::Rejected("Draft is sealed".into()),
+        ] {
+            db.clear_scope(s, u, false).unwrap();
+            db.enqueue_op(s, u, draft_op("op", "upsert_draft", "A")).unwrap();
+            let sent = head(&db);
+            db.enqueue_op(s, u, draft_op("op", "upsert_draft", "B")).unwrap();
+            db.enqueue_op(s, u, draft_op("op", "upsert_draft", "A")).unwrap();
+            assert!(!db.is_outbox_op_current(s, u, &sent).unwrap(), "{stale:?}");
+            assert_eq!(db.settle_outbox_op(s, u, &sent, stale.clone()).unwrap(), OutboxTransition::Superseded, "{stale:?}");
+
+            db.remove_outbox_op("op").unwrap();
+            db.enqueue_op(s, u, draft_op("op", "upsert_draft", "A")).unwrap();
+            assert_eq!(db.settle_outbox_op(s, u, &sent, stale.clone()).unwrap(), OutboxTransition::Superseded, "{stale:?}");
+            let row = head(&db);
+            assert_eq!(
+                (row.status.as_str(), row.attempts, row.next_retry_at, row.last_error.as_str()),
+                ("pending", 0, 0, ""),
+                "{stale:?}"
+            );
+        }
+
+        db.settle_outbox_op(s, u, &head(&db), OutboxReplayResult::Rejected("sealed".into())).unwrap();
+        let quarantined = head(&db);
+        db.retry_conflict_ops(s, u).unwrap();
+        assert_eq!(
+            db.settle_outbox_op(s, u, &quarantined, OutboxReplayResult::Acked).unwrap(),
+            OutboxTransition::Superseded
+        );
+        assert_eq!(db.count_outbox(s, u), (1, 0));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn only_the_earliest_pending_row_of_the_scope_is_current() {
+        let (tmp, db) = draft_db("outbox-head");
+        let s = "http://mailclient.localhost:18000";
+        let (alice, bob) = ("alice@acme.example", "bob@acme.example");
+        db.enqueue_op(s, alice, draft_op("old", "upsert_draft", "A")).unwrap();
+        db.enqueue_op(s, alice, draft_op("first", "upsert_draft", "B")).unwrap();
+        db.enqueue_op(s, alice, draft_op("later", "upsert_draft", "C")).unwrap();
+        db.enqueue_op(s, bob, draft_op("bob", "upsert_draft", "D")).unwrap();
+        let rows = db.list_outbox(s, alice).unwrap();
+        db.settle_outbox_op(s, alice, &rows[0], OutboxReplayResult::Rejected("sealed".into())).unwrap();
+        assert!(db.is_outbox_op_current(s, bob, &db.list_outbox(s, bob).unwrap()[0]).unwrap());
+        assert!(db.is_outbox_op_current(s, alice, &rows[1]).unwrap());
+        assert!(!db.is_outbox_op_current(s, alice, &rows[2]).unwrap());
+
+        db.settle_outbox_op(s, alice, &rows[1], OutboxReplayResult::Acked).unwrap();
+        assert!(db.is_outbox_op_current(s, alice, &rows[2]).unwrap());
+        db.retry_conflict_ops(s, alice).unwrap();
+        assert!(!db.is_outbox_op_current(s, alice, &rows[2]).unwrap());
+
+        let old = db.list_outbox(s, alice).unwrap().remove(0);
+        db.settle_outbox_op(s, alice, &old, OutboxReplayResult::Transient("HTTP 503".into())).unwrap();
+        assert!(db.list_due_outbox(s, alice, false).unwrap().is_empty());
+        assert!(!db.is_outbox_op_current(s, alice, &rows[2]).unwrap());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn an_op_id_collision_never_rewrites_another_scope_or_operation() {
+        let (tmp, db) = draft_db("outbox-collision");
+        let s = "http://mailclient.localhost:18000";
+        let (alice, bob) = ("alice@acme.example", "bob@acme.example");
+        db.enqueue_op(s, alice, draft_op("op", "upsert_draft", "A")).unwrap();
+        let before = db.list_outbox(s, alice).unwrap().remove(0);
+        assert!(db.enqueue_op(s, bob, draft_op("op", "upsert_draft", "B")).is_err());
+        assert!(db.enqueue_op(s, alice, draft_op("op", "add_comment", "C")).is_err());
+        let after = db.list_outbox(s, alice).unwrap().remove(0);
+        assert_eq!((after.params["subject"].as_str(), after.ticket), (Some("A"), before.ticket));
+        assert!(db.list_outbox(s, bob).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ticket_migration_keeps_rows_and_schema_version_and_is_idempotent() {
+        let (tmp, db) = draft_db("outbox-ticket-migration");
+        let (s, u) = ("http://mailclient.localhost:18000", "alice@acme.example");
+        db.enqueue_op(s, u, draft_op("op-1", "upsert_draft", "A")).unwrap();
+        db.enqueue_op(s, u, draft_op("op-2", "triage", "B")).unwrap();
+        drop(db);
+        {
+            let conn = Connection::open(tmp.join("mailbox.sqlite3")).unwrap();
+            conn.execute_batch("ALTER TABLE outbox_ops DROP COLUMN ticket").unwrap();
+        }
+
+        let db = OfflineDb::open(&tmp).unwrap();
+        let migrated = db.list_outbox(s, u).unwrap();
+        let tickets: Vec<&str> = migrated.iter().map(|op| op.ticket.as_str()).collect();
+        assert_eq!(migrated.iter().map(|op| op.params["subject"].as_str().unwrap()).collect::<Vec<_>>(), ["A", "B"]);
+        assert!(tickets.iter().all(|t| t.len() == 32) && tickets[0] != tickets[1], "{tickets:?}");
+        assert_eq!(
+            db.settle_outbox_op(s, u, &migrated[0], OutboxReplayResult::Acked).unwrap(),
+            OutboxTransition::Applied
+        );
+        drop(db);
+
+        let db = OfflineDb::open(&tmp).unwrap();
+        assert_eq!(db.list_outbox(s, u).unwrap()[0].ticket, tickets[1]);
+        let version: i32 = db.conn.lock().unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
         let _ = fs::remove_dir_all(&tmp);
     }
 }

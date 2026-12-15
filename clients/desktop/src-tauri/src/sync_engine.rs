@@ -1,5 +1,7 @@
 use crate::http_client::FrappeHttpClient;
-use crate::offline_db::{OfflineDb, OfflineSnapshotInput};
+use crate::offline_db::{
+    OfflineDb, OfflineSnapshotInput, OutboxOpRecord, OutboxReplayResult, OutboxTransition,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -195,6 +197,46 @@ impl SyncEngine {
         let _ = app.emit("mailclient://sync-status", self.status_snapshot());
     }
 
+    /// Settles a replayed row only if it still holds the sent ticket. `Err` is a storage
+    /// failure: the row stays as it was, which is not the same as being superseded.
+    async fn settle_outbox(
+        &self,
+        prof: &ActiveProfile,
+        item: &OutboxOpRecord,
+        result: OutboxReplayResult,
+    ) -> Result<OutboxTransition, String> {
+        let db = self.db.clone();
+        let (s, u, item) = (prof.server_url.clone(), prof.user.clone(), item.clone());
+        tauri::async_runtime::spawn_blocking(move || db.settle_outbox_op(&s, &u, &item, result))
+            .await
+            .map_err(|e| format!("Outbox settlement task failed: {e}"))?
+    }
+
+    /// Dispatch preflight: the row is still the unchanged FIFO head, and the profile is still
+    /// active after that SQLite await, since a switch can land while the check runs.
+    async fn may_dispatch(&self, prof: &ActiveProfile, item: &OutboxOpRecord) -> bool {
+        let db = self.db.clone();
+        let (s, u, sent) = (prof.server_url.clone(), prof.user.clone(), item.clone());
+        let current =
+            tauri::async_runtime::spawn_blocking(move || db.is_outbox_op_current(&s, &u, &sent))
+                .await;
+        matches!(current, Ok(Ok(true))) && self.is_epoch_current(prof.epoch)
+    }
+
+    /// Connectivity and session verdicts from a profile that is no longer active must not leak
+    /// into the profile that replaced it.
+    fn set_offline_for(&self, epoch: u64, offline: bool) {
+        if self.is_epoch_current(epoch) {
+            self.set_offline(offline);
+        }
+    }
+
+    fn emit_session_expired_for<R: Runtime>(&self, app: &AppHandle<R>, epoch: u64) {
+        if self.is_epoch_current(epoch) {
+            let _ = app.emit("mailclient://session-expired", json!({}));
+        }
+    }
+
     /// Single-flight FIFO outbox flush. Retries transient 5xx/429/network errors with backoff;
     /// preserves permanent 4xx rejections as `conflict` (never silently deletes user work).
     pub async fn flush_outbox<R: Runtime>(
@@ -250,11 +292,11 @@ impl SyncEngine {
             match self.refresh_profile_csrf(&prof).await {
                 Ok(Some(fresh_csrf)) => {
                     active_csrf = fresh_csrf;
-                    self.is_offline.store(false, Ordering::SeqCst);
+                    self.set_offline_for(prof.epoch, false);
                 }
                 Ok(None) => {
                     self.syncing.store(false, Ordering::SeqCst);
-                    let _ = app.emit("mailclient://session-expired", json!({}));
+                    self.emit_session_expired_for(app, prof.epoch);
                     self.emit_status(app);
                     let db = self.db.clone();
                     let s = prof.server_url.clone();
@@ -271,7 +313,7 @@ impl SyncEngine {
                     };
                 }
                 Err(_) => {
-                    self.is_offline.store(true, Ordering::SeqCst);
+                    self.set_offline_for(prof.epoch, true);
                     self.syncing.store(false, Ordering::SeqCst);
                     self.emit_status(app);
                     let db = self.db.clone();
@@ -292,7 +334,8 @@ impl SyncEngine {
         }
 
         for item in due {
-            if !self.is_epoch_current(prof.epoch) {
+            // Switched profile, or edited, cancelled or unreadable since listing: the next flush relists it.
+            if !self.may_dispatch(&prof, &item).await {
                 break;
             }
             let enforce_agent = item.via != "human_ui";
@@ -317,9 +360,12 @@ impl SyncEngine {
                         && (http_resp.body_text.contains("CSRF")
                             || http_resp.body_text.contains("Invalid Request")));
                 if maybe_csrf_or_auth {
+                    if !self.is_epoch_current(prof.epoch) {
+                        break;
+                    }
                     match self.refresh_profile_csrf(&prof).await {
                         Ok(Some(fresh_csrf)) => {
-                            if !self.is_epoch_current(prof.epoch) {
+                            if !self.may_dispatch(&prof, &item).await {
                                 break;
                             }
                             active_csrf = fresh_csrf;
@@ -337,36 +383,27 @@ impl SyncEngine {
                                 .await;
                         }
                         Ok(None) => {
-                            let _ = app.emit("mailclient://session-expired", json!({}));
+                            self.emit_session_expired_for(app, prof.epoch);
                             break;
                         }
                         Err(net_err) => {
-                            self.is_offline.store(true, Ordering::SeqCst);
-                            let db = self.db.clone();
-                            let op_id = item.op_id.clone();
-                            let _ = tauri::async_runtime::spawn_blocking(move || {
-                                db.schedule_outbox_retry(&op_id, &net_err)
-                            })
-                            .await;
+                            self.set_offline_for(prof.epoch, true);
+                            let _ = self
+                                .settle_outbox(&prof, &item, OutboxReplayResult::Transient(net_err))
+                                .await;
                             break;
                         }
                     }
                 }
             }
 
-            match res {
+            let result = match res {
                 Err(net_err) => {
-                    self.is_offline.store(true, Ordering::SeqCst);
-                    let db = self.db.clone();
-                    let op_id = item.op_id.clone();
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        db.schedule_outbox_retry(&op_id, &net_err)
-                    })
-                    .await;
-                    break;
+                    self.set_offline_for(prof.epoch, true);
+                    OutboxReplayResult::Transient(net_err)
                 }
                 Ok(http_resp) => {
-                    self.is_offline.store(false, Ordering::SeqCst);
+                    self.set_offline_for(prof.epoch, false);
                     let parsed: Option<Value> = serde_json::from_str(&http_resp.body_text).ok();
                     let inner_ok = parsed
                         .as_ref()
@@ -376,14 +413,7 @@ impl SyncEngine {
                         .unwrap_or(false);
 
                     if http_resp.ok && inner_ok {
-                        let db = self.db.clone();
-                        let op_id = item.op_id.clone();
-                        let sent_raw = item.params_raw_json.clone();
-                        let _ = tauri::async_runtime::spawn_blocking(move || {
-                            db.remove_outbox_op_if_raw_params_match(&op_id, &sent_raw)
-                        })
-                        .await;
-                        synced += 1;
+                        OutboxReplayResult::Acked
                     } else if http_resp.status == 401
                         || parsed
                             .as_ref()
@@ -391,39 +421,38 @@ impl SyncEngine {
                             .and_then(Value::as_str)
                             == Some("AuthenticationError")
                     {
-                        let _ = app.emit("mailclient://session-expired", json!({}));
+                        self.emit_session_expired_for(app, prof.epoch);
                         break;
                     } else if http_resp.status >= 500
                         || http_resp.status == 429
                         || http_resp.status == 408
                     {
                         // Transient server/proxy/rate-limit error: retry with backoff, NEVER delete user work!
-                        let msg = format!("Transient HTTP {}", http_resp.status);
-                        let db = self.db.clone();
-                        let op_id = item.op_id.clone();
-                        let _ = tauri::async_runtime::spawn_blocking(move || {
-                            db.schedule_outbox_retry(&op_id, &msg)
-                        })
-                        .await;
-                        break;
+                        OutboxReplayResult::Transient(format!("Transient HTTP {}", http_resp.status))
                     } else {
                         // Permanent 4xx conflict/policy rejection: quarantine for review, NEVER silently delete!
-                        let err_msg = parsed
-                            .as_ref()
-                            .and_then(|v| v.get("message"))
-                            .and_then(|m| m.get("error"))
-                            .and_then(|e| e.get("message"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("Rejected by server")
-                            .to_string();
-                        let db = self.db.clone();
-                        let op_id = item.op_id.clone();
-                        let _ = tauri::async_runtime::spawn_blocking(move || {
-                            db.mark_outbox_conflict(&op_id, &err_msg)
-                        })
-                        .await;
+                        OutboxReplayResult::Rejected(
+                            parsed
+                                .as_ref()
+                                .and_then(|v| v.get("message"))
+                                .and_then(|m| m.get("error"))
+                                .and_then(|e| e.get("message"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("Rejected by server")
+                                .to_string(),
+                        )
                     }
                 }
+            };
+            let (acked, transient) = (
+                result == OutboxReplayResult::Acked,
+                matches!(result, OutboxReplayResult::Transient(_)),
+            );
+            // FIFO: a later row may go only once this head is settled. A superseded head is still
+            // pending in a newer form, and a storage failure left it untouched.
+            match self.settle_outbox(&prof, &item, result).await {
+                Ok(OutboxTransition::Applied) if !transient => synced += usize::from(acked),
+                _ => break,
             }
         }
 
@@ -436,7 +465,7 @@ impl SyncEngine {
                 .await
                 .unwrap_or((0, 0));
         self.emit_status(app);
-        if synced > 0 {
+        if synced > 0 && self.is_epoch_current(prof.epoch) {
             let _ = self.sync_full_snapshot(app).await;
         }
         FlushOutcome {
@@ -806,7 +835,7 @@ impl SyncEngine {
             .await
             .map_err(|e| format!("Snapshot write join error: {e}"))??;
 
-            self.is_offline.store(false, Ordering::SeqCst);
+            self.set_offline_for(prof.epoch, false);
             let _ = app.emit(
                 "mailclient://mailbox-updated",
                 json!({
@@ -825,7 +854,7 @@ impl SyncEngine {
 
         self.syncing.store(false, Ordering::SeqCst);
         if result.is_err() {
-            self.is_offline.store(true, Ordering::SeqCst);
+            self.set_offline_for(prof.epoch, true);
         }
         self.emit_status(app);
         result
