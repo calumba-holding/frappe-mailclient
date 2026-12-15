@@ -1,7 +1,7 @@
 use crate::config::write_private_file;
 use crate::http_client::FrappeHttpClient;
 use crate::menu;
-use crate::offline_db::{decode_html_to_plain_text, OfflineDb, OutboxOpInput};
+use crate::offline_db::{decode_html_to_plain_text, ConversationQuery, OfflineDb, OutboxOpInput};
 use crate::sync_engine::SyncEngine;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
@@ -821,8 +821,10 @@ async fn execute_agent_api_mutation<R: Runtime>(
     let Some(mut prof) = state.sync.current_profile() else {
         return Err("Frappe Mail desktop is not signed in.".to_string());
     };
-    // After a cold offline start (where SQLite scrubbed csrf_token), refresh CSRF before session-backed POSTs.
-    if prof.csrf_token.is_empty() {
+    // Mutations run as the cookie jar's user, so confirm it is the profile user (and get a live
+    // CSRF token) whenever the profile or the jar changed since the last confirmation.
+    let mut unverified: Option<String> = None;
+    if !state.sync.is_bound(&prof) {
         match state.sync.refresh_profile_csrf(&prof).await {
             Ok(Some(fresh_csrf)) => {
                 prof.csrf_token = fresh_csrf;
@@ -831,9 +833,7 @@ async fn execute_agent_api_mutation<R: Runtime>(
                 let _ = app.emit("mailclient://session-expired", json!({}));
                 return Err("Frappe session expired; please sign in again.".to_string());
             }
-            Err(_) => {
-                // Server unreachable — continue into call_mail_op so offline outbox queueing triggers cleanly.
-            }
+            Err(e) => unverified = Some(e),
         }
     }
     let op_id = make_op_id();
@@ -844,19 +844,16 @@ async fn execute_agent_api_mutation<R: Runtime>(
         }
     }
 
-    match state
-        .http
-        .call_mail_op(
-            &prof.server_url,
-            op_name,
-            "POST",
-            &params,
-            &prof.csrf_token,
-            "webmcp",
-            true,
-        )
-        .await
-    {
+    let sent = match unverified {
+        Some(e) => Err(e),
+        None => {
+            state
+                .http
+                .call_mail_op(&prof.server_url, op_name, "POST", &params, &prof.csrf_token, "webmcp", true)
+                .await
+        }
+    };
+    match sent {
         Ok(resp) => {
             state.sync.set_offline(false);
             let parsed: Value = serde_json::from_str(&resp.body_text)
@@ -869,7 +866,7 @@ async fn execute_agent_api_mutation<R: Runtime>(
                 } else {
                     "applied"
                 };
-                // Invalidate affected detail row immediately and refresh SQLite + live UI in background.
+                // Queue the affected detail for refetch and sync in the background.
                 if let Some(tid) = params.get("thread_id").and_then(Value::as_str) {
                     if !tid.is_empty() {
                         let db = state.db.clone();
@@ -877,7 +874,7 @@ async fn execute_agent_api_mutation<R: Runtime>(
                         let u = prof.user.clone();
                         let t = tid.to_string();
                         let _ = tauri::async_runtime::spawn_blocking(move || {
-                            db.invalidate_detail(&s, &u, &t)
+                            db.queue_detail_refresh(&s, &u, &t)
                         })
                         .await;
                     }
@@ -885,7 +882,7 @@ async fn execute_agent_api_mutation<R: Runtime>(
                 let sync_bg = state.sync.clone();
                 let app_bg = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = sync_bg.sync_full_snapshot(&app_bg).await;
+                    let _ = sync_bg.sync_tick(&app_bg).await;
                 });
                 Ok(json!({ "ok": true, "status": status, "data": data }))
             } else {
@@ -988,15 +985,12 @@ async fn dispatch_tool_call<R: Runtime>(
                 db.query_conversations(
                     &s,
                     &u,
-                    folder.as_deref(),
-                    acct.as_deref(),
-                    query.as_deref(),
-                    unread_only,
-                    limit,
+                    &ConversationQuery { folder, email_account: acct, query, unread_only, before: None, limit },
                 )
             })
             .await
-            .map_err(|e| format!("SQLite query join error: {e}"))??;
+            .map_err(|e| format!("SQLite query join error: {e}"))??
+            .rows;
             Ok(json!({ "total": rows.len(), "conversations": rows }))
         }
         "mail.ui.get_conversation" => {
@@ -1025,39 +1019,51 @@ async fn dispatch_tool_call<R: Runtime>(
                     .await
                     .map_err(|e| format!("SQLite join error: {e}"))??
             };
+            // A cached detail synced without linked context is refetched with it. Only a transport failure
+            // falls back to the cache; a server answer such as a denial never does.
             let detail = match cached {
-                Some(d) => d,
-                None => {
-                    let resp = state
-                        .http
-                        .call_mail_op(
-                            &prof.server_url,
-                            "get_conversation",
-                            "GET",
-                            &json!({ "thread_id": thread_id, "include_linked_context": true }),
-                            &prof.csrf_token,
-                            "webmcp",
-                            true,
-                        )
-                        .await?;
-                    let parsed: Value = serde_json::from_str(&resp.body_text)
-                        .map_err(|e| format!("Invalid conversation JSON: {e}"))?;
-                    let Some(d) = parsed.get("message").and_then(|m| m.get("data")).cloned() else {
-                        return Err(format!("Conversation '{thread_id}' not found."));
-                    };
-                    // Never store a dedicated Agent User's fetched thread inside the human user's SQLite scope.
-                    if !resp.used_dedicated_agent_auth {
-                        let db = state.db.clone();
-                        let s = prof.server_url.clone();
-                        let u = prof.user.clone();
-                        let t = thread_id.clone();
-                        let d_clone = d.clone();
-                        let _ = tauri::async_runtime::spawn_blocking(move || {
-                            db.save_detail(&s, &u, &t, &d_clone, "")
-                        })
-                        .await;
+                Some(d) if d.get("context_complete") == Some(&Value::Bool(true)) => d,
+                cached => {
+                    let fetched: Result<Result<Value, String>, String> = async {
+                        let resp = state
+                            .http
+                            .call_mail_op(
+                                &prof.server_url,
+                                "get_conversation",
+                                "GET",
+                                &json!({ "thread_id": thread_id, "include_linked_context": true }),
+                                &prof.csrf_token,
+                                "webmcp",
+                                true,
+                            )
+                            .await?;
+                        if resp.status >= 500 || resp.status == 429 || resp.status == 408 {
+                            return Err(format!("Transient HTTP {}", resp.status));
+                        }
+                        let parsed: Value = serde_json::from_str(&resp.body_text)
+                            .map_err(|e| format!("Invalid conversation JSON: {e}"))?;
+                        let Some(d) = parsed.get("message").and_then(|m| m.get("data")).cloned() else {
+                            return Ok(Err(format!("Conversation '{thread_id}' not found.")));
+                        };
+                        // Never store a dedicated Agent User's fetched thread inside the human user's SQLite scope.
+                        if !resp.used_dedicated_agent_auth {
+                            let db = state.db.clone();
+                            let s = prof.server_url.clone();
+                            let u = prof.user.clone();
+                            let t = thread_id.clone();
+                            let d_clone = d.clone();
+                            let _ = tauri::async_runtime::spawn_blocking(move || {
+                                db.save_detail(&s, &u, &t, &d_clone, "")
+                            })
+                            .await;
+                        }
+                        Ok(Ok(d))
                     }
-                    d
+                    .await;
+                    match (fetched, cached) {
+                        (Ok(Ok(d)), _) | (Err(_), Some(d)) => d,
+                        (Ok(Err(e)), _) | (Err(e), None) => return Err(e),
+                    }
                 }
             };
             let plain_messages: Vec<Value> = detail
@@ -1092,6 +1098,7 @@ async fn dispatch_tool_call<R: Runtime>(
                 "proposals": detail.get("proposals"),
                 "todos": detail.get("todos"),
                 "context_lens": detail.get("context_lens"),
+                "context_complete": detail.get("context_complete"),
             }))
         }
         "mail.ui.search_offline_fts" => {

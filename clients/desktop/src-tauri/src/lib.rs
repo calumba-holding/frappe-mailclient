@@ -9,10 +9,14 @@ mod sync_engine;
 
 #[cfg(desktop)]
 use agent_server::{start_agent_server, AgentBridgeState, AgentRpcReply};
-use config::{load_server_config, save_server_url, ServerConfig};
+use config::{
+    forget_last_profile, load_last_profile, load_server_config, save_last_profile, save_server_url, LastProfile,
+    ServerConfig,
+};
 use http_client::{DesktopHttpRequest, DesktopHttpResponse, FrappeHttpClient};
 use offline_db::{
-    OfflineDb, OfflineSnapshotInput, OfflineSnapshotOutput, OutboxOpInput, OutboxOpRecord,
+    ConversationPage, ConversationQuery, OfflineDb, OfflineSnapshotInput, OfflineSnapshotOutput,
+    OutboxOpInput, OutboxOpRecord, PageCursor,
 };
 use serde_json::Value;
 use std::path::PathBuf;
@@ -71,7 +75,9 @@ async fn set_active_profile(
                 saved.server_url
             ));
         }
-        sync.set_active_profile(normalized, user, csrf_token)
+        let epoch = sync.set_active_profile(normalized.clone(), user.clone(), csrf_token)?;
+        save_last_profile(&config_dir, &LastProfile { server_url: normalized, user })?;
+        Ok(epoch)
     })
     .await
     .map_err(|e| format!("Profile task failed: {e}"))?
@@ -167,8 +173,21 @@ async fn offline_load_snapshot(
     state: State<'_, AppState>,
 ) -> Result<Option<OfflineSnapshotOutput>, String> {
     let db = state.offline_db.clone();
-    tauri::async_runtime::spawn_blocking(move || db.load_snapshot(&server_url, user.as_deref()))
-        .await
+    let config_dir = state.config_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let user = match user.filter(|u| !u.trim().is_empty()) {
+            Some(user) => user,
+            None => {
+                let normalized = config::normalize_server_url(&server_url)?;
+                match load_last_profile(&config_dir) {
+                    Some(last) if last.server_url.eq_ignore_ascii_case(&normalized) => last.user,
+                    _ => return Ok(None),
+                }
+            }
+        };
+        db.load_snapshot(&server_url, Some(&user))
+    })
+    .await
         .map_err(|e| format!("SQLite task failed: {e}"))?
 }
 
@@ -247,6 +266,56 @@ async fn offline_search(
     .map_err(|e| format!("SQLite task failed: {e}"))?
 }
 
+#[derive(serde::Serialize)]
+struct OfflineSearchRows {
+    thread_ids: Vec<String>,
+    rows: Vec<Value>,
+}
+
+#[tauri::command]
+async fn offline_search_rows(
+    server_url: String,
+    user: String,
+    query: String,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<OfflineSearchRows, String> {
+    let db = state.offline_db.clone();
+    let (thread_ids, rows) = tauri::async_runtime::spawn_blocking(move || {
+        db.search_fts_rows(&server_url, &user, &query, limit.unwrap_or(50))
+    })
+    .await
+    .map_err(|e| format!("SQLite task failed: {e}"))??;
+    Ok(OfflineSearchRows { thread_ids, rows })
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn offline_query_conversations(
+    server_url: String,
+    user: String,
+    folder: Option<String>,
+    email_account: Option<String>,
+    query: Option<String>,
+    unread_only: Option<bool>,
+    before: Option<PageCursor>,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<ConversationPage, String> {
+    let db = state.offline_db.clone();
+    let q = ConversationQuery {
+        folder,
+        email_account,
+        query,
+        unread_only: unread_only.unwrap_or(false),
+        before,
+        limit: limit.unwrap_or(100),
+    };
+    tauri::async_runtime::spawn_blocking(move || db.query_conversations(&server_url, &user, &q))
+        .await
+        .map_err(|e| format!("SQLite task failed: {e}"))?
+}
+
 #[tauri::command]
 async fn offline_enqueue_op(
     server_url: String,
@@ -296,12 +365,17 @@ async fn offline_clear_scope(
     preserve_outbox: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let db = state.offline_db.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        db.clear_scope(&server_url, &user, preserve_outbox.unwrap_or(false))
-    })
-    .await
-    .map_err(|e| format!("SQLite task failed: {e}"))?
+    let config_dir = state.config_dir.clone();
+    state
+        .sync_engine
+        .clear_scope(&server_url, &user, preserve_outbox.unwrap_or(false))
+        .await?;
+    let last = load_last_profile(&config_dir);
+    let normalized = config::normalize_server_url(&server_url)?;
+    if last.is_some_and(|l| l.server_url.eq_ignore_ascii_case(&normalized) && l.user == user) {
+        forget_last_profile(&config_dir);
+    }
+    Ok(())
 }
 
 #[cfg(desktop)]
@@ -517,6 +591,8 @@ pub fn run() {
         offline_get_detail,
         offline_merge_saved_draft,
         offline_search,
+        offline_search_rows,
+        offline_query_conversations,
         offline_enqueue_op,
         offline_list_outbox,
         offline_remove_outbox_op,
@@ -548,6 +624,8 @@ pub fn run() {
         offline_get_detail,
         offline_merge_saved_draft,
         offline_search,
+        offline_search_rows,
+        offline_query_conversations,
         offline_enqueue_op,
         offline_list_outbox,
         offline_remove_outbox_op,

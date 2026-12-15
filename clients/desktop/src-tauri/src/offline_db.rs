@@ -8,9 +8,13 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i32 = 2;
-const MAX_CACHED_DETAILS: i64 = 250;
+const SCHEMA_VERSION: i32 = 4;
 const MAX_SEEN_OP_IDS: usize = 256;
+/// Each completed walk refetches this many of the least recently refreshed details, so comments and
+/// drafts that changed without a thread_rev bump and whose delta was missed are repaired over a few
+/// walks without redownloading every body.
+const REPAIR_DETAILS_PER_WALK: i64 = 200;
+const REPAIR_MIN_AGE_SECS: i64 = 3600;
 
 /// Reversible operations permitted in the offline outbox.
 /// Security invariant (GP-03): seal_and_send and release_send are NEVER queued offline.
@@ -34,6 +38,7 @@ pub struct OfflineSnapshotInput {
     pub proposals: Vec<Value>,
     pub todos: Vec<Value>,
     pub imap_configs: Value,
+    /// Accepted for compatibility and ignored: only the sync engine moves the delta cursor.
     pub latest_seq: i64,
 }
 
@@ -85,6 +90,46 @@ pub struct SyncCursor {
     pub seen_op_ids: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WalkState {
+    pub generation: i64,
+    /// Keyset position of the next page while a walk runs; None when idle.
+    pub after_id: Option<String>,
+    pub completed_generation: i64,
+    pub completed_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PageCursor {
+    pub last_message_at: String,
+    pub thread_id: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ConversationQuery {
+    pub folder: Option<String>,
+    pub email_account: Option<String>,
+    pub query: Option<String>,
+    pub unread_only: bool,
+    pub before: Option<PageCursor>,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConversationPage {
+    pub rows: Vec<Value>,
+    pub next_before: Option<PageCursor>,
+}
+
+/// Read filter for a query whose scope is `?1` and whose conversation row is aliased `c`. Once an
+/// account list is confirmed (even an empty one), only its accounts are readable; a thread without a
+/// row (`c` NULL in a LEFT JOIN) is hidden too. Until a walk prunes them, revoked rows stay on disk
+/// but no read returns them.
+const VISIBLE: &str = "NOT EXISTS (
+    SELECT 1 FROM mailbox_snapshot s
+    WHERE s.scope_key = ?1 AND s.accounts_confirmed = 1
+      AND NOT EXISTS (SELECT 1 FROM json_each(s.accounts_json) a WHERE json_extract(a.value, '$.name') = c.email_account))";
+
 fn now_epoch_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -110,6 +155,203 @@ fn read_cached_detail(tx: &rusqlite::Transaction, scope: &str, thread_id: &str) 
         .optional()
         .map_err(|e| format!("Failed to read cached detail: {e}"))?;
     Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+}
+
+/// Tickets come from a durable counter so a claim can never match a later queue entry for the same thread.
+fn next_ticket(tx: &rusqlite::Transaction) -> Result<i64, String> {
+    tx.query_row("UPDATE detail_ticket SET last = last + 1 WHERE id = 1 RETURNING last", [], |r| r.get(0))
+        .map_err(|e| format!("Failed to allocate detail ticket: {e}"))
+}
+
+fn thread_visible(conn: &Connection, scope: &str, thread_id: &str) -> Result<bool, String> {
+    conn.query_row(
+        &format!("SELECT {VISIBLE} FROM (SELECT 1) LEFT JOIN conversations c ON c.scope_key = ?1 AND c.thread_id = ?2"),
+        params![scope, thread_id],
+        |r| r.get(0),
+    )
+    .map_err(|e| format!("Failed to check thread visibility: {e}"))
+}
+
+fn current_generation(tx: &rusqlite::Transaction, scope: &str) -> Result<i64, String> {
+    tx.query_row(
+        "SELECT generation FROM sync_walk WHERE scope_key = ?1",
+        params![scope],
+        |r| r.get(0),
+    )
+    .optional()
+    .map(Option::unwrap_or_default)
+    .map_err(|e| format!("Failed to read walk generation: {e}"))
+}
+
+fn delete_thread_in_tx(tx: &rusqlite::Transaction, scope: &str, thread_id: &str) -> Result<(), String> {
+    for table in ["conversations", "conversation_details", "conversations_fts", "detail_queue"] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE scope_key = ?1 AND thread_id = ?2"),
+            params![scope, thread_id],
+        )
+        .map_err(|e| format!("Failed to delete thread from {table}: {e}"))?;
+    }
+    Ok(())
+}
+
+fn ensure_scope_rows(tx: &rusqlite::Transaction, scope: &str, server_url: &str, user: &str) -> Result<(), String> {
+    tx.execute(
+        "INSERT OR IGNORE INTO mailbox_snapshot (scope_key, server_url, user, accounts_json, proposals_json, todos_json, imap_configs_json, latest_seq, updated_at)
+         VALUES (?1, ?2, ?3, '[]', '[]', '[]', '{}', 0, ?4)",
+        params![scope, server_url.trim(), user.trim(), now_epoch_secs()],
+    )
+    .map_err(|e| format!("Failed to create snapshot row: {e}"))?;
+    tx.execute("INSERT OR IGNORE INTO sync_walk (scope_key) VALUES (?1)", params![scope])
+        .map_err(|e| format!("Failed to create walk row: {e}"))?;
+    Ok(())
+}
+
+fn read_walk_state(tx: &rusqlite::Transaction, scope: &str) -> Result<WalkState, String> {
+    tx.query_row(
+        "SELECT generation, after_id, completed_generation, completed_at FROM sync_walk WHERE scope_key = ?1",
+        params![scope],
+        |r| {
+            Ok(WalkState {
+                generation: r.get(0)?,
+                after_id: r.get(1)?,
+                completed_generation: r.get(2)?,
+                completed_at: r.get(3)?,
+            })
+        },
+    )
+    .optional()
+    .map(Option::unwrap_or_default)
+    .map_err(|e| format!("Failed to read walk state: {e}"))
+}
+
+/// The first walk or legacy list seeds the delta cursor, even at watermark 0; an initialized cursor
+/// is never moved here.
+fn seed_cursor(tx: &rusqlite::Transaction, scope: &str, latest_seq: i64) -> Result<(), String> {
+    tx.execute(
+        "UPDATE mailbox_snapshot SET latest_seq = ?2, cursor_initialized = 1 WHERE scope_key = ?1 AND cursor_initialized = 0",
+        params![scope, latest_seq],
+    )
+    .map_err(|e| format!("Failed to seed sync cursor: {e}"))?;
+    Ok(())
+}
+
+fn write_cursor(tx: &rusqlite::Transaction, scope: &str, latest_seq: i64, seen_op_ids: &[String]) -> Result<(), String> {
+    let start = seen_op_ids.len().saturating_sub(MAX_SEEN_OP_IDS);
+    let trimmed_json = serde_json::to_string(&seen_op_ids[start..]).unwrap_or_else(|_| "[]".to_string());
+    tx.execute(
+        "UPDATE mailbox_snapshot
+         SET latest_seq = MAX(latest_seq, ?2), cursor_initialized = 1, seen_op_ids_json = ?3, updated_at = ?4
+         WHERE scope_key = ?1",
+        params![scope, latest_seq, trimmed_json, now_epoch_secs()],
+    )
+    .map_err(|e| format!("Failed to update sync cursor: {e}"))?;
+    Ok(())
+}
+
+/// Writes the metadata columns that were fetched; `None` keeps the stored value.
+fn write_meta_columns(tx: &rusqlite::Transaction, scope: &str, columns: &[(&str, Option<String>)]) -> Result<(), String> {
+    for (column, json) in columns {
+        if let Some(json) = json {
+            tx.execute(
+                &format!("UPDATE mailbox_snapshot SET {column} = ?2 WHERE scope_key = ?1"),
+                params![scope, json],
+            )
+            .map_err(|e| format!("Failed to update {column}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn rows_json(rows: Option<&[Value]>) -> Option<String> {
+    rows.map(|r| serde_json::to_string(r).unwrap_or_else(|_| "[]".to_string()))
+}
+
+fn enqueue_details_in_tx(tx: &rusqlite::Transaction, scope: &str, thread_ids: &[String]) -> Result<(), String> {
+    let mut stmt = tx
+        .prepare(
+            "INSERT INTO detail_queue (scope_key, thread_id, priority, ticket) VALUES (?1, ?2, 1, ?3)
+             ON CONFLICT(scope_key, thread_id) DO UPDATE SET priority = 1, ticket = excluded.ticket",
+        )
+        .map_err(|e| format!("Failed to prepare detail enqueue: {e}"))?;
+    for tid in thread_ids {
+        stmt.execute(params![scope, tid, next_ticket(tx)?])
+            .map_err(|e| format!("Failed to enqueue detail: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Queues rows whose cached detail is missing or older than the row's thread_rev.
+fn enqueue_stale_details_in_tx(tx: &rusqlite::Transaction, scope: &str, rows: &[Value]) -> Result<(), String> {
+    let mut stmt = tx
+        .prepare(
+            "INSERT OR IGNORE INTO detail_queue (scope_key, thread_id, priority, ticket)
+             SELECT ?1, ?2, 0, ?4
+             WHERE NOT EXISTS (
+               SELECT 1 FROM conversation_details d WHERE d.scope_key = ?1 AND d.thread_id = ?2
+                 AND COALESCE(json_extract(d.detail_json, '$.thread.thread_rev'), 0) >= ?3)",
+        )
+        .map_err(|e| format!("Failed to prepare stale detail scan: {e}"))?;
+    for row in rows {
+        let Some(tid) = row.get("thread_id").and_then(Value::as_str) else {
+            continue;
+        };
+        stmt.execute(params![scope, tid, int_field(row, "thread_rev").unwrap_or(0), next_ticket(tx)?])
+            .map_err(|e| format!("Failed to queue stale detail: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Deletes every thread the finished walk did not see, with its detail, FTS row and queue entry.
+/// A thread with queued delta work (priority 1) may sit behind the walk position; its detail fetch
+/// decides whether it still exists.
+fn reconcile_walk_in_tx(tx: &rusqlite::Transaction, scope: &str, generation: i64) -> Result<(), String> {
+    let stale = "SELECT thread_id FROM conversations WHERE scope_key = ?1 AND seen_gen < ?2
+        AND thread_id NOT IN (SELECT thread_id FROM detail_queue WHERE scope_key = ?1 AND priority = 1)";
+    for table in ["conversations_fts", "conversation_details", "detail_queue"] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE scope_key = ?1 AND thread_id IN ({stale})"),
+            params![scope, generation],
+        )
+        .map_err(|e| format!("Failed to reconcile {table}: {e}"))?;
+    }
+    tx.execute(
+        &format!("DELETE FROM conversations WHERE scope_key = ?1 AND thread_id IN ({stale})"),
+        params![scope, generation],
+    )
+    .map_err(|e| format!("Failed to reconcile conversations: {e}"))?;
+    let kept = "SELECT thread_id FROM conversations WHERE scope_key = ?1";
+    for table in ["conversations_fts", "conversation_details"] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE scope_key = ?1 AND thread_id NOT IN ({kept})"),
+            params![scope],
+        )
+        .map_err(|e| format!("Failed to drop orphaned {table}: {e}"))?;
+    }
+    Ok(())
+}
+
+fn enqueue_detail_repair_in_tx(tx: &rusqlite::Transaction, scope: &str) -> Result<(), String> {
+    let stale: Vec<String> = tx
+        .prepare(
+            "SELECT d.thread_id FROM conversation_details d
+             JOIN conversations c ON c.scope_key = d.scope_key AND c.thread_id = d.thread_id
+             WHERE d.scope_key = ?1 AND d.updated_at < ?2
+               AND d.thread_id NOT IN (SELECT thread_id FROM detail_queue WHERE scope_key = ?1)
+             ORDER BY d.updated_at, d.thread_id LIMIT ?3",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map(params![scope, now_epoch_secs() - REPAIR_MIN_AGE_SECS, REPAIR_DETAILS_PER_WALK], |r| r.get(0))?
+                .collect()
+        })
+        .map_err(|e| format!("Failed to select details for repair: {e}"))?;
+    for tid in stale {
+        tx.execute(
+            "INSERT OR IGNORE INTO detail_queue (scope_key, thread_id, priority, ticket) VALUES (?1, ?2, 0, ?3)",
+            params![scope, tid, next_ticket(tx)?],
+        )
+        .map_err(|e| format!("Failed to queue detail repair: {e}"))?;
+    }
+    Ok(())
 }
 
 fn make_scope_key(server_url: &str, user: &str) -> String {
@@ -292,7 +534,8 @@ impl OfflineDb {
             .unwrap_or(0);
 
         if current_version < SCHEMA_VERSION {
-            // Cleanly create or upgrade schema to v2 (adds sync_cursor, outbox status/next_retry_at, fts_hash).
+            // Create or upgrade in place: v2 added cursor, outbox retry and fts_sig columns; v3 the walk and
+            // detail queue; v4 the confirmed account list, the cursor flag and the ticket counter.
             conn.execute_batch(
                 "
                 CREATE TABLE IF NOT EXISTS mailbox_snapshot (
@@ -306,7 +549,9 @@ impl OfflineDb {
                     imap_configs_json TEXT NOT NULL,
                     latest_seq INTEGER NOT NULL DEFAULT 0,
                     seen_op_ids_json TEXT NOT NULL DEFAULT '[]',
-                    updated_at INTEGER NOT NULL
+                    updated_at INTEGER NOT NULL,
+                    accounts_confirmed INTEGER NOT NULL DEFAULT 0,
+                    cursor_initialized INTEGER NOT NULL DEFAULT 0
                 );
 
                 CREATE TABLE IF NOT EXISTS conversations (
@@ -320,7 +565,29 @@ impl OfflineDb {
                     pinned INTEGER NOT NULL DEFAULT 0,
                     fts_sig TEXT NOT NULL DEFAULT '',
                     row_json TEXT NOT NULL,
+                    seen_gen INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (scope_key, thread_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS sync_walk (
+                    scope_key TEXT PRIMARY KEY,
+                    generation INTEGER NOT NULL DEFAULT 0,
+                    after_id TEXT,
+                    completed_generation INTEGER NOT NULL DEFAULT 0,
+                    completed_at INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS detail_queue (
+                    scope_key TEXT NOT NULL,
+                    thread_id TEXT NOT NULL,
+                    priority INTEGER NOT NULL DEFAULT 0,
+                    ticket INTEGER NOT NULL,
+                    PRIMARY KEY (scope_key, thread_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS detail_ticket (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    last INTEGER NOT NULL
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_conversations_scope_date
@@ -383,6 +650,10 @@ impl OfflineDb {
                 [],
             );
             let _ = conn.execute(
+                "ALTER TABLE conversations ADD COLUMN seen_gen INTEGER NOT NULL DEFAULT 0",
+                [],
+            );
+            let _ = conn.execute(
                 "ALTER TABLE outbox_ops ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'",
                 [],
             );
@@ -390,6 +661,19 @@ impl OfflineDb {
                 "ALTER TABLE outbox_ops ADD COLUMN next_retry_at INTEGER NOT NULL DEFAULT 0",
                 [],
             );
+            for column in ["accounts_confirmed", "cursor_initialized"] {
+                let _ = conn.execute(
+                    &format!("ALTER TABLE mailbox_snapshot ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"),
+                    [],
+                );
+            }
+            // v3 treated an empty list as unknown and a zero cursor as unseeded; keep that reading.
+            conn.execute_batch(
+                "UPDATE mailbox_snapshot SET accounts_confirmed = 1 WHERE json_array_length(accounts_json) > 0;
+                 UPDATE mailbox_snapshot SET cursor_initialized = 1 WHERE latest_seq > 0;
+                 INSERT OR IGNORE INTO detail_ticket (id, last) SELECT 1, COALESCE(MAX(ticket), 0) FROM detail_queue;",
+            )
+            .map_err(|e| format!("Failed to migrate SQLite to v4: {e}"))?;
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_outbox_scope_status_id
                     ON outbox_ops (scope_key, status, id ASC)",
@@ -489,7 +773,8 @@ impl OfflineDb {
 
         let mut conv_stmt = conn
             .prepare(
-                "SELECT row_json FROM conversations WHERE scope_key = ?1 ORDER BY last_message_at DESC LIMIT 500",
+                &format!("SELECT c.row_json FROM conversations c WHERE c.scope_key = ?1 AND {VISIBLE}
+                 ORDER BY c.last_message_at DESC, c.thread_id DESC LIMIT 500"),
             )
             .map_err(|e| format!("Failed to prepare conversations query: {e}"))?;
         let conversations: Vec<Value> = conv_stmt
@@ -502,7 +787,9 @@ impl OfflineDb {
         // Hydrate only the 25 most recent details at startup to keep boot instant; older ones load on demand.
         let mut detail_stmt = conn
             .prepare(
-                "SELECT thread_id, detail_json FROM conversation_details WHERE scope_key = ?1 ORDER BY updated_at DESC LIMIT 25",
+                &format!("SELECT d.thread_id, d.detail_json FROM conversation_details d
+                 LEFT JOIN conversations c ON c.scope_key = d.scope_key AND c.thread_id = d.thread_id
+                 WHERE d.scope_key = ?1 AND {VISIBLE} ORDER BY d.updated_at DESC LIMIT 25"),
             )
             .map_err(|e| format!("Failed to prepare details query: {e}"))?;
         let mut details = HashMap::new();
@@ -550,8 +837,10 @@ impl OfflineDb {
         }))
     }
 
-    /// Incremental snapshot save: upserts metadata + conversations without wiping older cached rows
-    /// and updates FTS5 ONLY for conversations whose searchable text changed.
+    /// Upserts frontend metadata and conversation rows. A caller-supplied list may be partial, so this
+    /// never prunes rows and never moves the delta cursor; only a completed walk reconciles deletions.
+    /// The frontend list may be stale, so `accounts` is stored only until native sync confirms a list,
+    /// and it never confirms one: only `save_confirmed_meta` decides which accounts are readable.
     pub fn save_snapshot(
         &self,
         server_url: &str,
@@ -586,11 +875,11 @@ impl OfflineDb {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(scope_key) DO UPDATE SET
                boot_json = excluded.boot_json,
-               accounts_json = excluded.accounts_json,
+               accounts_json = CASE WHEN mailbox_snapshot.accounts_confirmed = 1
+                 THEN mailbox_snapshot.accounts_json ELSE excluded.accounts_json END,
                proposals_json = excluded.proposals_json,
                todos_json = excluded.todos_json,
                imap_configs_json = excluded.imap_configs_json,
-               latest_seq = MAX(mailbox_snapshot.latest_seq, excluded.latest_seq),
                updated_at = excluded.updated_at",
             params![
                 &scope,
@@ -601,127 +890,65 @@ impl OfflineDb {
                 serde_json::to_string(&snapshot.proposals).unwrap_or_else(|_| "[]".to_string()),
                 serde_json::to_string(&snapshot.todos).unwrap_or_else(|_| "[]".to_string()),
                 serde_json::to_string(&snapshot.imap_configs).unwrap_or_else(|_| "{}".to_string()),
-                snapshot.latest_seq,
+                0,
                 now,
             ],
         )
         .map_err(|e| format!("Failed to upsert mailbox snapshot: {e}"))?;
 
-        Self::upsert_conversations_in_tx(&tx, &scope, &snapshot.conversations)?;
-
-        // Reconcile deletions / revoked account permissions: prune cached threads not in the fresh full snapshot.
-        let fresh_ids: std::collections::HashSet<&str> = snapshot
-            .conversations
-            .iter()
-            .filter_map(|r| r.get("thread_id").and_then(Value::as_str))
-            .collect();
-        let existing_ids: Vec<String> = {
-            let mut stmt = tx
-                .prepare("SELECT thread_id FROM conversations WHERE scope_key = ?1")
-                .map_err(|e| format!("Failed to list existing conversation ids: {e}"))?;
-            let rows = stmt
-                .query_map(params![&scope], |r| r.get::<_, String>(0))
-                .map_err(|e| format!("Failed to query existing conversation ids: {e}"))?;
-            rows.filter_map(|r| r.ok()).collect()
-        };
-        for old_id in existing_ids {
-            if !fresh_ids.contains(old_id.as_str()) {
-                let _ = tx.execute(
-                    "DELETE FROM conversations WHERE scope_key = ?1 AND thread_id = ?2",
-                    params![&scope, &old_id],
-                );
-                let _ = tx.execute(
-                    "DELETE FROM conversation_details WHERE scope_key = ?1 AND thread_id = ?2",
-                    params![&scope, &old_id],
-                );
-                let _ = tx.execute(
-                    "DELETE FROM conversations_fts WHERE scope_key = ?1 AND thread_id = ?2",
-                    params![&scope, &old_id],
-                );
-            }
-        }
+        Self::upsert_conversations_in_tx(&tx, &scope, &snapshot.conversations, None)?;
 
         tx.commit()
             .map_err(|e| format!("Failed to commit SQLite snapshot: {e}"))?;
         Ok(())
     }
 
-    pub fn update_proposals_and_todos(
+    /// Native sync's account list is the only source of confirmed grants; an empty list hides every
+    /// row. Proposals, todos and IMAP configs that failed to load are `None` and keep their stored value.
+    pub fn save_confirmed_meta(
         &self,
         server_url: &str,
         user: &str,
+        accounts: &[Value],
         proposals: Option<&[Value]>,
         todos: Option<&[Value]>,
-    ) -> Result<(), String> {
-        let scope = make_scope_key(server_url, user);
-        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
-        if let Some(props) = proposals {
-            let json_str = serde_json::to_string(props).unwrap_or_else(|_| "[]".to_string());
-            conn.execute(
-                "UPDATE mailbox_snapshot SET proposals_json = ?2, updated_at = ?3 WHERE scope_key = ?1",
-                params![&scope, json_str, now_epoch_secs()],
-            )
-            .map_err(|e| format!("Failed to update proposals snapshot: {e}"))?;
-        }
-        if let Some(todo_rows) = todos {
-            let json_str = serde_json::to_string(todo_rows).unwrap_or_else(|_| "[]".to_string());
-            conn.execute(
-                "UPDATE mailbox_snapshot SET todos_json = ?2, updated_at = ?3 WHERE scope_key = ?1",
-                params![&scope, json_str, now_epoch_secs()],
-            )
-            .map_err(|e| format!("Failed to update todos snapshot: {e}"))?;
-        }
-        Ok(())
-    }
-
-    pub fn delete_thread(
-        &self,
-        server_url: &str,
-        user: &str,
-        thread_id: &str,
+        imap_configs: Option<&Value>,
     ) -> Result<(), String> {
         let scope = make_scope_key(server_url, user);
         let mut conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
-        let tx = conn
-            .transaction()
-            .map_err(|e| format!("Failed to start delete_thread tx: {e}"))?;
-        let _ = tx.execute(
-            "DELETE FROM conversations WHERE scope_key = ?1 AND thread_id = ?2",
-            params![&scope, thread_id],
-        );
-        let _ = tx.execute(
-            "DELETE FROM conversation_details WHERE scope_key = ?1 AND thread_id = ?2",
-            params![&scope, thread_id],
-        );
-        let _ = tx.execute(
-            "DELETE FROM conversations_fts WHERE scope_key = ?1 AND thread_id = ?2",
-            params![&scope, thread_id],
-        );
-        tx.commit()
-            .map_err(|e| format!("Failed to commit delete_thread: {e}"))?;
-        Ok(())
+        let tx = conn.transaction().map_err(|e| format!("Failed to start metadata save: {e}"))?;
+        ensure_scope_rows(&tx, &scope, server_url, user)?;
+        tx.execute(
+            "UPDATE mailbox_snapshot SET accounts_json = ?2, accounts_confirmed = 1, updated_at = ?3 WHERE scope_key = ?1",
+            params![&scope, serde_json::to_string(accounts).unwrap_or_else(|_| "[]".to_string()), now_epoch_secs()],
+        )
+        .map_err(|e| format!("Failed to confirm accounts: {e}"))?;
+        write_meta_columns(
+            &tx,
+            &scope,
+            &[
+                ("proposals_json", rows_json(proposals)),
+                ("todos_json", rows_json(todos)),
+                ("imap_configs_json", imap_configs.map(Value::to_string)),
+            ],
+        )?;
+        tx.commit().map_err(|e| format!("Failed to commit metadata: {e}"))
     }
 
-    pub fn invalidate_detail(
-        &self,
-        server_url: &str,
-        user: &str,
-        thread_id: &str,
-    ) -> Result<(), String> {
+    /// Marks a thread for refetch while keeping its cached body readable offline.
+    pub fn queue_detail_refresh(&self, server_url: &str, user: &str, thread_id: &str) -> Result<(), String> {
         let scope = make_scope_key(server_url, user);
-        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
-        conn.execute(
-            "DELETE FROM conversation_details WHERE scope_key = ?1 AND thread_id = ?2",
-            params![&scope, thread_id],
-        )
-        .map_err(|e| format!("Failed to invalidate conversation detail: {e}"))?;
-        Ok(())
+        let mut conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let tx = conn.transaction().map_err(|e| format!("Failed to start detail refresh: {e}"))?;
+        enqueue_details_in_tx(&tx, &scope, &[thread_id.to_string()])?;
+        tx.commit().map_err(|e| format!("Failed to queue detail refresh: {e}"))
     }
 
     fn upsert_conversations_in_tx(
         tx: &rusqlite::Transaction<'_>,
         scope: &str,
         rows: &[Value],
+        seen_gen: Option<i64>,
     ) -> Result<(), String> {
         let mut get_existing = tx
             .prepare("SELECT fts_sig FROM conversations WHERE scope_key = ?1 AND thread_id = ?2")
@@ -741,9 +968,14 @@ impl OfflineDb {
                    starred = excluded.starred,
                    pinned = excluded.pinned,
                    fts_sig = excluded.fts_sig,
-                   row_json = excluded.row_json",
+                   row_json = excluded.row_json
+                 WHERE COALESCE(json_extract(conversations.row_json, '$.thread_rev'), 0)
+                    <= COALESCE(json_extract(excluded.row_json, '$.thread_rev'), 0)",
             )
             .map_err(|e| format!("Failed to prepare conversation upsert: {e}"))?;
+        let mut mark_seen = tx
+            .prepare("UPDATE conversations SET seen_gen = MAX(seen_gen, ?3) WHERE scope_key = ?1 AND thread_id = ?2")
+            .map_err(|e| format!("Failed to prepare seen marker: {e}"))?;
         let mut del_fts = tx
             .prepare("DELETE FROM conversations_fts WHERE scope_key = ?1 AND thread_id = ?2")
             .map_err(|e| format!("Failed to prepare FTS delete: {e}"))?;
@@ -784,7 +1016,7 @@ impl OfflineDb {
                 .optional()
                 .unwrap_or(None);
 
-            upsert_conv
+            let changed = upsert_conv
                 .execute(params![
                     scope,
                     thread_id,
@@ -798,9 +1030,14 @@ impl OfflineDb {
                     raw_json
                 ])
                 .map_err(|e| format!("Failed to upsert conversation: {e}"))?;
+            if let Some(generation) = seen_gen {
+                mark_seen
+                    .execute(params![scope, thread_id, generation])
+                    .map_err(|e| format!("Failed to mark conversation seen: {e}"))?;
+            }
 
-            // Incremental FTS5 update: skip untouched threads completely!
-            if prev_sig.as_deref() != Some(fts_sig.as_str()) {
+            // A row older than the cached thread_rev is skipped above and keeps its FTS entry.
+            if changed > 0 && prev_sig.as_deref() != Some(fts_sig.as_str()) {
                 let cached_body: String = get_body
                     .query_row(params![scope, thread_id], |r| r.get(0))
                     .optional()
@@ -833,6 +1070,29 @@ impl OfflineDb {
         raw_body_text: &str,
     ) -> Result<(), String> {
         let scope = make_scope_key(server_url, user);
+        let mut conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Failed to start detail transaction: {e}"))?;
+        Self::save_detail_in_tx(&tx, &scope, thread_id, detail, raw_body_text, true)?;
+        tx.commit()
+            .map_err(|e| format!("Failed to commit conversation detail: {e}"))?;
+        Ok(())
+    }
+
+    /// Returns false when the answer is older than the cached detail or row and was discarded.
+    /// `full_context` says whether the answer was fetched with linked context. An answer without it
+    /// keeps the cached `context_lens`; `context_complete` records whether the stored lens came from a
+    /// full-context read, so an empty lens is a confirmed "no links" only when it is true.
+    fn save_detail_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        scope: &str,
+        thread_id: &str,
+        detail: &Value,
+        raw_body_text: &str,
+        full_context: bool,
+    ) -> Result<bool, String> {
+        let scope = scope.to_string();
         let now = now_epoch_secs();
         let body_text = if raw_body_text.trim().is_empty() {
             extract_detail_plain_text(detail)
@@ -840,23 +1100,48 @@ impl OfflineDb {
             decode_html_to_plain_text(raw_body_text)
         };
 
-        let mut conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
-        let tx = conn
-            .transaction()
-            .map_err(|e| format!("Failed to start detail transaction: {e}"))?;
-
-        // thread_rev only grows on the server, so a snapshot below the cached one was read earlier
-        // and must not undo it. Within one snapshot age, a draft keeps its higher cached revision;
-        // drafts the snapshot omits stay removed.
-        let cached = read_cached_detail(&tx, &scope, thread_id)?;
-        let cached_drafts = match &cached {
-            Some(c) if matches!((detail_thread_rev(c), detail_thread_rev(detail)), (Some(a), Some(b)) if a > b) => {
-                return Ok(());
-            }
-            Some(c) => c.get("drafts").and_then(Value::as_array).cloned().unwrap_or_default(),
-            None => Vec::new(),
-        };
+        // thread_rev only grows on the server, so a snapshot below the cached detail or list row was
+        // read earlier and must not undo it. Within one snapshot age, a draft keeps its higher cached
+        // revision. Drafts only leave the active set by sending, which bumps thread_rev, so a snapshot
+        // at the cached detail's revision that omits a cached draft was read before that draft was saved.
+        let cached = read_cached_detail(tx, &scope, thread_id)?;
+        let row_rev: Option<i64> = tx
+            .query_row(
+                "SELECT CASE json_type(row_json, '$.thread_rev') WHEN 'integer' THEN json_extract(row_json, '$.thread_rev') END
+                 FROM conversations WHERE scope_key = ?1 AND thread_id = ?2",
+                params![&scope, thread_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to read cached thread revision: {e}"))?
+            .flatten();
+        let known_rev = cached.as_ref().and_then(detail_thread_rev).max(row_rev);
+        if matches!((known_rev, detail_thread_rev(detail)), (Some(known), Some(new)) if known > new) {
+            return Ok(false);
+        }
+        let cached_drafts = cached
+            .as_ref()
+            .and_then(|c| c.get("drafts").and_then(Value::as_array).cloned())
+            .unwrap_or_default();
+        let same_age = matches!(
+            (cached.as_ref().and_then(detail_thread_rev), detail_thread_rev(detail)),
+            (Some(a), Some(b)) if a == b
+        );
         let mut detail = detail.clone();
+        if let Some(obj) = detail.as_object_mut() {
+            let cached_lens = cached.as_ref().filter(|_| !full_context).and_then(|c| {
+                let complete = c.get("context_complete").cloned().unwrap_or(Value::Bool(false));
+                Some((c.get("context_lens")?.clone(), complete))
+            });
+            let (lens, complete) = match cached_lens {
+                Some(kept) => (Some(kept.0), kept.1),
+                None => (None, Value::Bool(full_context)),
+            };
+            if let Some(lens) = lens {
+                obj.insert("context_lens".to_string(), lens);
+            }
+            obj.insert("context_complete".to_string(), complete);
+        }
         if let Some(drafts) = detail.get_mut("drafts").and_then(Value::as_array_mut) {
             for d in drafts.iter_mut() {
                 let newer = cached_drafts.iter().find(|c| {
@@ -866,6 +1151,14 @@ impl OfflineDb {
                 if let Some(newer) = newer {
                     *d = newer.clone();
                 }
+            }
+            if same_age {
+                let omitted: Vec<Value> = cached_drafts
+                    .iter()
+                    .filter(|c| !drafts.iter().any(|d| d.get("name") == c.get("name")))
+                    .cloned()
+                    .collect();
+                drafts.extend(omitted);
             }
         }
         let detail = &detail;
@@ -930,7 +1223,8 @@ impl OfflineDb {
                 merged.insert("open_todos".to_string(), Value::from(open as u64));
             }
             let merged_val = Value::Object(merged);
-            Self::upsert_conversations_in_tx(&tx, &scope, std::slice::from_ref(&merged_val))?;
+            let generation = current_generation(tx, &scope)?;
+            Self::upsert_conversations_in_tx(tx, &scope, std::slice::from_ref(&merged_val), Some(generation))?;
         }
 
         tx.execute(
@@ -978,29 +1272,15 @@ impl OfflineDb {
         )
         .map_err(|e| format!("Failed to insert FTS detail row: {e}"))?;
 
-        // LRU cache budget pruning on conversation_details so disk usage stays bounded.
-        tx.execute(
-            "DELETE FROM conversation_details
-             WHERE scope_key = ?1 AND thread_id NOT IN (
-               SELECT thread_id FROM conversation_details
-               WHERE scope_key = ?1
-               ORDER BY updated_at DESC
-               LIMIT ?2
-             )",
-            params![&scope, MAX_CACHED_DETAILS],
-        )
-        .map_err(|e| format!("Failed to prune old conversation details: {e}"))?;
-
-        tx.commit()
-            .map_err(|e| format!("Failed to commit conversation detail: {e}"))?;
-        Ok(())
+        Ok(true)
     }
 
     /// Puts a server-confirmed draft into the cached detail. The cache wins when it already holds
     /// this draft at the same or a higher revision (sealing and undo keep the revision), or when it
     /// omits the draft in a snapshot read after the thread moved past the draft's base_thread_rev
-    /// (the draft was sent or otherwise left the active set). Returns the cached detail afterwards,
-    /// or None when the thread has no cached detail.
+    /// (the draft was sent or otherwise left the active set). A queued fetch of the thread gets a new
+    /// ticket, so a batch answer read before this save is discarded and the thread is fetched again.
+    /// Returns the cached detail afterwards, or None when the thread has no readable cached detail.
     pub fn merge_saved_draft(
         &self,
         server_url: &str,
@@ -1013,7 +1293,17 @@ impl OfflineDb {
         let tx = conn
             .transaction()
             .map_err(|e| format!("Failed to start draft transaction: {e}"))?;
-        let Some(Value::Object(mut detail)) = read_cached_detail(&tx, &scope, thread_id)? else {
+        tx.execute(
+            "UPDATE detail_queue SET ticket = ?3 WHERE scope_key = ?1 AND thread_id = ?2",
+            params![&scope, thread_id, next_ticket(&tx)?],
+        )
+        .map_err(|e| format!("Failed to invalidate detail claim: {e}"))?;
+        let cached = match thread_visible(&tx, &scope, thread_id)? {
+            true => read_cached_detail(&tx, &scope, thread_id)?,
+            false => None,
+        };
+        let Some(Value::Object(mut detail)) = cached else {
+            tx.commit().map_err(|e| format!("Failed to commit draft claim: {e}"))?;
             return Ok(None);
         };
         let name = draft.get("name");
@@ -1027,6 +1317,7 @@ impl OfflineDb {
             ),
         };
         if keep_cache {
+            tx.commit().map_err(|e| format!("Failed to commit draft claim: {e}"))?;
             return Ok(Some(Value::Object(detail)));
         }
         let drafts = std::iter::once(draft.clone())
@@ -1056,7 +1347,9 @@ impl OfflineDb {
         let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
         let raw: Option<String> = conn
             .query_row(
-                "SELECT detail_json FROM conversation_details WHERE scope_key = ?1 AND thread_id = ?2",
+                &format!("SELECT d.detail_json FROM conversation_details d
+                 LEFT JOIN conversations c ON c.scope_key = d.scope_key AND c.thread_id = d.thread_id
+                 WHERE d.scope_key = ?1 AND d.thread_id = ?2 AND {VISIBLE}"),
                 params![&scope, thread_id],
                 |row| row.get(0),
             )
@@ -1065,100 +1358,80 @@ impl OfflineDb {
         Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
     }
 
+    /// Pages through every cached conversation, newest first, keyset by (last_message_at, thread_id).
     pub fn query_conversations(
         &self,
         server_url: &str,
         user: &str,
-        folder: Option<&str>,
-        email_account: Option<&str>,
-        query: Option<&str>,
-        unread_only: bool,
-        limit: usize,
-    ) -> Result<Vec<Value>, String> {
+        q: &ConversationQuery,
+    ) -> Result<ConversationPage, String> {
+        use rusqlite::types::Value as Sql;
         let scope = make_scope_key(server_url, user);
-        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT row_json FROM conversations WHERE scope_key = ?1 ORDER BY last_message_at DESC",
-            )
-            .map_err(|e| format!("Failed to query SQLite conversations: {e}"))?;
-
-        let folder_val = folder.unwrap_or("inbox");
-        let q_lower = query.unwrap_or("").trim().to_ascii_lowercase();
-        let fts_hits: Option<std::collections::HashSet<String>> = if q_lower.len() >= 2 {
-            let fts_q = sanitize_fts_query(&q_lower);
-            if !fts_q.is_empty() {
-                conn.prepare(
-                    "SELECT thread_id FROM conversations_fts WHERE scope_key = ?1 AND conversations_fts MATCH ?2 LIMIT 200",
-                )
-                .ok()
-                .and_then(|mut s| {
-                    s.query_map(params![&scope, fts_q], |r| r.get::<_, String>(0))
-                        .ok()
-                        .map(|iter| iter.filter_map(|r| r.ok()).collect())
-                })
-            } else {
-                None
+        let limit = q.limit.clamp(1, 500);
+        let mut sql = format!("SELECT c.row_json, c.last_message_at, c.thread_id FROM conversations c WHERE c.scope_key = ?1 AND {VISIBLE}");
+        let mut args: Vec<Sql> = vec![Sql::Text(scope.clone())];
+        let mut bind = |sql: &mut String, clause: &str, values: Vec<Sql>| {
+            let mut clause = clause.to_string();
+            for v in values {
+                args.push(v);
+                clause = clause.replacen("?_", &format!("?{}", args.len()), 1);
             }
-        } else {
-            None
+            sql.push_str(" AND ");
+            sql.push_str(&clause);
         };
-
-        let max_rows = limit.clamp(1, 200);
-        let rows = stmt
-            .query_map(params![&scope], |r| r.get::<_, String>(0))
-            .map_err(|e| format!("Failed to iterate conversations: {e}"))?;
-
-        let mut out = Vec::new();
-        for raw in rows.flatten() {
-            let Ok(row) = serde_json::from_str::<Value>(&raw) else {
-                continue;
-            };
-            if let Some(acct) = email_account.filter(|s| !s.is_empty()) {
-                if row.get("email_account").and_then(Value::as_str) != Some(acct) {
-                    continue;
-                }
+        if let Some(acct) = q.email_account.as_deref().filter(|s| !s.is_empty()) {
+            bind(&mut sql, "c.email_account = ?_", vec![Sql::Text(acct.to_string())]);
+        }
+        if q.unread_only {
+            bind(&mut sql, "c.seen = 0", vec![]);
+        }
+        match q.folder.as_deref().unwrap_or("inbox") {
+            "starred" => bind(&mut sql, "c.starred = 1", vec![]),
+            "pinned" => bind(&mut sql, "c.pinned = 1", vec![]),
+            f @ ("inbox" | "archived" | "snoozed" | "trashed") => {
+                bind(&mut sql, "c.folder_state = ?_", vec![Sql::Text(f.to_string())])
             }
-            if unread_only && row.get("seen").and_then(Value::as_bool).unwrap_or(false) {
-                continue;
-            }
-            match folder_val {
-                "starred" => {
-                    if !row.get("starred").and_then(Value::as_bool).unwrap_or(false) {
-                        continue;
-                    }
-                }
-                "pinned" => {
-                    if !row.get("pinned").and_then(Value::as_bool).unwrap_or(false) {
-                        continue;
-                    }
-                }
-                "inbox" | "archived" | "snoozed" | "trashed" => {
-                    if row.get("folder_state").and_then(Value::as_str) != Some(folder_val) {
-                        continue;
-                    }
-                }
-                _ => {}
-            }
-            if !q_lower.is_empty() {
-                let tid = row.get("thread_id").and_then(Value::as_str).unwrap_or("");
-                let hay = format!(
-                    "{} {}",
-                    row.get("subject").and_then(Value::as_str).unwrap_or(""),
-                    row.get("snippet").and_then(Value::as_str).unwrap_or("")
-                )
-                .to_ascii_lowercase();
-                let in_fts = fts_hits.as_ref().map(|s| s.contains(tid)).unwrap_or(false);
-                if !hay.contains(&q_lower) && !in_fts {
-                    continue;
-                }
-            }
-            out.push(row);
-            if out.len() >= max_rows {
-                break;
+            _ => {}
+        }
+        if let Some(before) = &q.before {
+            bind(
+                &mut sql,
+                "(c.last_message_at, c.thread_id) < (?_, ?_)",
+                vec![Sql::Text(before.last_message_at.clone()), Sql::Text(before.thread_id.clone())],
+            );
+        }
+        let q_lower = q.query.as_deref().unwrap_or("").trim().to_lowercase();
+        if !q_lower.is_empty() {
+            let hay = "instr(lower(COALESCE(json_extract(c.row_json, '$.subject'), '') || ' ' || COALESCE(json_extract(c.row_json, '$.snippet'), '')
+                || ' ' || COALESCE((SELECT group_concat(p.value, ' ') FROM json_each(c.row_json, '$.participants') p), '')), ?_) > 0";
+            let fts_q = if q_lower.chars().count() >= 2 { sanitize_fts_query(&q_lower) } else { String::new() };
+            if fts_q.is_empty() {
+                bind(&mut sql, hay, vec![Sql::Text(q_lower)]);
+            } else {
+                bind(
+                    &mut sql,
+                    &format!("(c.thread_id IN (SELECT thread_id FROM conversations_fts WHERE scope_key = ?1 AND conversations_fts MATCH ?_) OR {hay})"),
+                    vec![Sql::Text(fts_q), Sql::Text(q_lower)],
+                );
             }
         }
-        Ok(out)
+        sql.push_str(&format!(" ORDER BY c.last_message_at DESC, c.thread_id DESC LIMIT {limit}"));
+
+        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| format!("Failed to query SQLite conversations: {e}"))?;
+        let raw: Vec<(String, String, String)> = stmt
+            .query_map(rusqlite::params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(|e| format!("Failed to iterate conversations: {e}"))?
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("Failed to read conversation row: {e}"))?;
+        let next_before = (raw.len() == limit).then(|| {
+            let (_, at, tid) = raw.last().cloned().unwrap_or_default();
+            PageCursor { last_message_at: at, thread_id: tid }
+        });
+        let rows = raw.into_iter().filter_map(|(json, _, _)| serde_json::from_str(&json).ok()).collect();
+        Ok(ConversationPage { rows, next_before })
     }
 
     pub fn search_fts(
@@ -1168,27 +1441,7 @@ impl OfflineDb {
         raw_query: &str,
         limit: usize,
     ) -> Result<Vec<String>, String> {
-        let fts_query = sanitize_fts_query(raw_query);
-        if fts_query.is_empty() {
-            return Ok(Vec::new());
-        }
-        let scope = make_scope_key(server_url, user);
-        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT thread_id FROM conversations_fts
-                 WHERE scope_key = ?1 AND conversations_fts MATCH ?2
-                 ORDER BY bm25(conversations_fts) LIMIT ?3",
-            )
-            .map_err(|e| format!("Failed to prepare FTS5 search: {e}"))?;
-        let ids: Vec<String> = stmt
-            .query_map(params![&scope, fts_query, limit.clamp(1, 200) as i64], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(|e| format!("FTS5 search failed: {e}"))?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(ids)
+        Ok(self.search_fts_rows(server_url, user, raw_query, limit)?.0)
     }
 
     pub fn search_fts_rows(
@@ -1198,24 +1451,31 @@ impl OfflineDb {
         raw_query: &str,
         limit: usize,
     ) -> Result<(Vec<String>, Vec<Value>), String> {
-        let ids = self.search_fts(server_url, user, raw_query, limit)?;
-        if ids.is_empty() {
-            return Ok((ids, Vec::new()));
+        let fts_query = sanitize_fts_query(raw_query);
+        if fts_query.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
         }
         let scope = make_scope_key(server_url, user);
         let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
         let mut stmt = conn
-            .prepare("SELECT row_json FROM conversations WHERE scope_key = ?1 AND thread_id = ?2")
-            .map_err(|e| format!("Failed to prepare FTS row lookup: {e}"))?;
-        let mut rows = Vec::with_capacity(ids.len());
-        for tid in &ids {
-            if let Ok(Some(raw)) = stmt
-                .query_row(params![&scope, tid], |r| r.get::<_, String>(0))
-                .optional()
-            {
-                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                    rows.push(val);
-                }
+            .prepare(&format!(
+                "SELECT c.thread_id, c.row_json FROM conversations_fts
+                 JOIN conversations c ON c.scope_key = conversations_fts.scope_key AND c.thread_id = conversations_fts.thread_id
+                 WHERE conversations_fts.scope_key = ?1 AND conversations_fts MATCH ?2 AND {VISIBLE}
+                 ORDER BY bm25(conversations_fts) LIMIT ?3"
+            ))
+            .map_err(|e| format!("Failed to prepare FTS5 search: {e}"))?;
+        let hits: Vec<(String, String)> = stmt
+            .query_map(params![&scope, fts_query, limit.clamp(1, 500) as i64], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| format!("FTS5 search failed: {e}"))?
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("FTS5 row read failed: {e}"))?;
+        let mut ids = Vec::with_capacity(hits.len());
+        let mut rows = Vec::with_capacity(hits.len());
+        for (tid, raw) in hits {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                ids.push(tid);
+                rows.push(val);
             }
         }
         Ok((ids, rows))
@@ -1241,26 +1501,210 @@ impl OfflineDb {
         }
     }
 
-    pub fn save_sync_cursor(
+    /// True once a walk or legacy list seeded the delta cursor, or a delta page advanced it; a
+    /// seeded cursor may legitimately sit at seq 0.
+    pub fn cursor_initialized(&self, server_url: &str, user: &str) -> Result<bool, String> {
+        let scope = make_scope_key(server_url, user);
+        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        conn.query_row(
+            "SELECT cursor_initialized FROM mailbox_snapshot WHERE scope_key = ?1",
+            params![&scope],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()
+        .map(Option::unwrap_or_default)
+        .map_err(|e| format!("Failed to read cursor state: {e}"))
+    }
+
+    pub fn walk_state(&self, server_url: &str, user: &str) -> Result<WalkState, String> {
+        let scope = make_scope_key(server_url, user);
+        let mut conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let tx = conn.transaction().map_err(|e| format!("Failed to start walk read: {e}"))?;
+        read_walk_state(&tx, &scope)
+    }
+
+    /// Opens the next generation unless a walk is already in progress, and returns the state to resume.
+    pub fn begin_walk(&self, server_url: &str, user: &str) -> Result<WalkState, String> {
+        let scope = make_scope_key(server_url, user);
+        let mut conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let tx = conn.transaction().map_err(|e| format!("Failed to start walk: {e}"))?;
+        ensure_scope_rows(&tx, &scope, server_url, user)?;
+        tx.execute(
+            "UPDATE sync_walk SET generation = generation + 1, after_id = '' WHERE scope_key = ?1 AND after_id IS NULL",
+            params![&scope],
+        )
+        .map_err(|e| format!("Failed to open walk generation: {e}"))?;
+        let state = read_walk_state(&tx, &scope)?;
+        tx.commit().map_err(|e| format!("Failed to commit walk start: {e}"))?;
+        Ok(state)
+    }
+
+    /// Commits one keyset page of the current walk together with its position. The last page
+    /// (no next_after) reconciles deletions, so a partial or failed walk never removes anything.
+    pub fn apply_walk_page(
         &self,
         server_url: &str,
         user: &str,
+        after_id: &str,
+        rows: &[Value],
+        next_after: Option<&str>,
+        as_of_seq: i64,
+    ) -> Result<WalkState, String> {
+        let scope = make_scope_key(server_url, user);
+        let mut conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let tx = conn.transaction().map_err(|e| format!("Failed to start walk page: {e}"))?;
+        ensure_scope_rows(&tx, &scope, server_url, user)?;
+        let state = read_walk_state(&tx, &scope)?;
+        if state.after_id.as_deref() != Some(after_id) {
+            return Err("Walk position moved; page discarded.".to_string());
+        }
+        // The server orders by its own collation, so only a repeated position is detectable here.
+        if next_after.is_some_and(|next| next == after_id) {
+            return Err("Walk page did not advance the keyset.".to_string());
+        }
+        if after_id.is_empty() {
+            seed_cursor(&tx, &scope, as_of_seq)?;
+        }
+        Self::upsert_conversations_in_tx(&tx, &scope, rows, Some(state.generation))?;
+        enqueue_stale_details_in_tx(&tx, &scope, rows)?;
+        match next_after {
+            Some(next) => {
+                tx.execute("UPDATE sync_walk SET after_id = ?2 WHERE scope_key = ?1", params![&scope, next])
+                    .map_err(|e| format!("Failed to save walk position: {e}"))?;
+            }
+            None => {
+                reconcile_walk_in_tx(&tx, &scope, state.generation)?;
+                enqueue_detail_repair_in_tx(&tx, &scope)?;
+                tx.execute(
+                    "UPDATE sync_walk SET after_id = NULL, completed_generation = generation, completed_at = ?2 WHERE scope_key = ?1",
+                    params![&scope, now_epoch_secs()],
+                )
+                .map_err(|e| format!("Failed to complete walk: {e}"))?;
+            }
+        }
+        let next_state = read_walk_state(&tx, &scope)?;
+        tx.commit().map_err(|e| format!("Failed to commit walk page: {e}"))?;
+        Ok(next_state)
+    }
+
+    /// Old servers expose only a capped list: merge it, queue stale details, and never prune.
+    pub fn merge_legacy_rows(&self, server_url: &str, user: &str, rows: &[Value], latest_seq: i64) -> Result<(), String> {
+        let scope = make_scope_key(server_url, user);
+        let mut conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let tx = conn.transaction().map_err(|e| format!("Failed to start legacy merge: {e}"))?;
+        ensure_scope_rows(&tx, &scope, server_url, user)?;
+        seed_cursor(&tx, &scope, latest_seq)?;
+        Self::upsert_conversations_in_tx(&tx, &scope, rows, None)?;
+        enqueue_stale_details_in_tx(&tx, &scope, rows)?;
+        tx.execute("UPDATE sync_walk SET completed_at = ?2 WHERE scope_key = ?1", params![&scope, now_epoch_secs()])
+            .map_err(|e| format!("Failed to stamp legacy refresh: {e}"))?;
+        tx.commit().map_err(|e| format!("Failed to commit legacy merge: {e}"))
+    }
+
+    /// Queues the touched threads and advances the delta cursor in one transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_delta_page(
+        &self,
+        server_url: &str,
+        user: &str,
+        touched: &[String],
         latest_seq: i64,
         seen_op_ids: &[String],
+        proposals: Option<&[Value]>,
+        todos: Option<&[Value]>,
     ) -> Result<(), String> {
         let scope = make_scope_key(server_url, user);
-        let start = seen_op_ids.len().saturating_sub(MAX_SEEN_OP_IDS);
-        let trimmed_json = serde_json::to_string(&seen_op_ids[start..])
-            .unwrap_or_else(|_| "[]".to_string());
+        let mut conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let tx = conn.transaction().map_err(|e| format!("Failed to start delta page: {e}"))?;
+        ensure_scope_rows(&tx, &scope, server_url, user)?;
+        enqueue_details_in_tx(&tx, &scope, touched)?;
+        write_meta_columns(&tx, &scope, &[("proposals_json", rows_json(proposals)), ("todos_json", rows_json(todos))])?;
+        write_cursor(&tx, &scope, latest_seq, seen_op_ids)?;
+        tx.commit().map_err(|e| format!("Failed to commit delta page: {e}"))
+    }
+
+    /// Claims the next detail fetches: delta-touched threads first, then newest threads. `skip` holds
+    /// threads whose answer was rejected earlier in this tick; they stay queued for the next tick.
+    pub fn next_detail_batch(
+        &self,
+        server_url: &str,
+        user: &str,
+        limit: usize,
+        skip: &[String],
+    ) -> Result<Vec<(String, i64)>, String> {
+        let scope = make_scope_key(server_url, user);
         let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
-        conn.execute(
-            "UPDATE mailbox_snapshot
-             SET latest_seq = MAX(latest_seq, ?2), seen_op_ids_json = ?3, updated_at = ?4
-             WHERE scope_key = ?1",
-            params![&scope, latest_seq, trimmed_json, now_epoch_secs()],
-        )
-        .map_err(|e| format!("Failed to update sync cursor: {e}"))?;
-        Ok(())
+        let mut stmt = conn
+            .prepare(
+                "SELECT q.thread_id, q.ticket FROM detail_queue q
+                 LEFT JOIN conversations c ON c.scope_key = q.scope_key AND c.thread_id = q.thread_id
+                 WHERE q.scope_key = ?1 AND q.thread_id NOT IN (SELECT value FROM json_each(?3))
+                 ORDER BY q.priority DESC, c.last_message_at DESC, q.thread_id LIMIT ?2",
+            )
+            .map_err(|e| format!("Failed to prepare detail queue read: {e}"))?;
+        let rows = stmt
+            .query_map(params![&scope, limit as i64, Value::from(skip).to_string()], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| format!("Failed to read detail queue: {e}"))?;
+        rows.collect::<Result<_, _>>().map_err(|e| format!("Failed to read detail queue row: {e}"))
+    }
+
+    pub fn detail_queue_len(&self, server_url: &str, user: &str) -> Result<usize, String> {
+        let scope = make_scope_key(server_url, user);
+        let conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        conn.query_row("SELECT COUNT(*) FROM detail_queue WHERE scope_key = ?1", params![&scope], |r| r.get::<_, i64>(0))
+            .map(|n| n.max(0) as usize)
+            .map_err(|e| format!("Failed to count detail queue: {e}"))
+    }
+
+    /// Saves a batch answer in one transaction. Only claims whose ticket is still queued count: a
+    /// changed ticket means a newer delta or a confirmed draft save re-queued the thread during the
+    /// fetch, so its detail or missing answer is discarded and the thread stays queued; a vanished
+    /// entry means a walk pruned it. Answers were read without linked context. A detail older than
+    /// the cached revision keeps its claim queued and is returned, so the caller retries it later.
+    pub fn apply_detail_batch(
+        &self,
+        server_url: &str,
+        user: &str,
+        claimed: &[(String, i64)],
+        details: &[Value],
+        missing: &[String],
+    ) -> Result<Vec<String>, String> {
+        let scope = make_scope_key(server_url, user);
+        let mut conn = self.conn.lock().map_err(|_| "Offline DB lock poisoned.".to_string())?;
+        let tx = conn.transaction().map_err(|e| format!("Failed to start detail batch: {e}"))?;
+        let mut current = std::collections::HashSet::new();
+        {
+            let mut queued = tx
+                .prepare("SELECT 1 FROM detail_queue WHERE scope_key = ?1 AND thread_id = ?2 AND ticket = ?3")
+                .map_err(|e| format!("Failed to prepare claim check: {e}"))?;
+            for (tid, ticket) in claimed {
+                if queued.exists(params![&scope, tid, ticket]).map_err(|e| format!("Failed to check claim: {e}"))? {
+                    current.insert(tid.as_str());
+                }
+            }
+        }
+        let is_claimed = |tid: &str| current.contains(tid);
+        let mut retained: Vec<String> = Vec::new();
+        for detail in details {
+            let Some(tid) = detail.get("thread").and_then(|t| t.get("thread_id")).and_then(Value::as_str) else {
+                continue;
+            };
+            if is_claimed(tid) && !Self::save_detail_in_tx(&tx, &scope, tid, detail, "", false)? {
+                retained.push(tid.to_string());
+            }
+        }
+        for tid in missing.iter().filter(|tid| is_claimed(tid)) {
+            delete_thread_in_tx(&tx, &scope, tid)?;
+        }
+        for (tid, ticket) in claimed.iter().filter(|(tid, _)| !retained.contains(tid)) {
+            tx.execute(
+                "DELETE FROM detail_queue WHERE scope_key = ?1 AND thread_id = ?2 AND ticket = ?3",
+                params![&scope, tid, ticket],
+            )
+            .map_err(|e| format!("Failed to release detail claim: {e}"))?;
+        }
+        tx.commit().map_err(|e| format!("Failed to commit detail batch: {e}"))?;
+        Ok(retained)
     }
 
     pub fn enqueue_op(
@@ -1493,11 +1937,10 @@ impl OfflineDb {
             params![&scope],
         )
         .map_err(|e| format!("Failed to clear details: {e}"))?;
-        tx.execute(
-            "DELETE FROM conversations_fts WHERE scope_key = ?1",
-            params![&scope],
-        )
-        .map_err(|e| format!("Failed to clear FTS: {e}"))?;
+        for table in ["conversations_fts", "sync_walk", "detail_queue"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE scope_key = ?1"), params![&scope])
+                .map_err(|e| format!("Failed to clear {table}: {e}"))?;
+        }
         if !preserve_outbox {
             tx.execute(
                 "DELETE FROM outbox_ops WHERE scope_key = ?1",
@@ -1713,7 +2156,7 @@ mod tests {
     }
 
     #[test]
-    fn detail_merge_preserves_list_fields_coalesces_drafts_prunes_revoked_and_keeps_fifo() {
+    fn detail_merge_preserves_list_fields_coalesces_drafts_hides_revoked_and_keeps_fifo() {
         let tmp = std::env::temp_dir().join(format!(
             "frappe-mail-offline-r2-{}",
             std::process::id()
@@ -1785,15 +2228,18 @@ mod tests {
         .unwrap();
 
         let rows = db
-            .query_conversations(server, user, Some("inbox"), None, None, false, 10)
-            .unwrap();
+            .query_conversations(server, user, &ConversationQuery { limit: 10, ..Default::default() })
+            .unwrap()
+            .rows;
         let keep_row = rows.iter().find(|r| r["thread_id"] == "t-keep").unwrap();
         assert_eq!(keep_row["last_message_at"], "2026-12-09 10:00:00");
         assert_eq!(keep_row["imap_folder"], "INBOX");
         assert_eq!(keep_row["pending_proposals"], 1);
         assert_eq!(keep_row["open_todos"], 1);
 
-        // Full snapshot without t-revoked must prune it from conversations + FTS!
+        // A caller snapshot is partial: it never prunes, and once native sync confirms the account
+        // list the dropped account stays hidden.
+        db.save_confirmed_meta(server, user, &[json!({ "name": "Support" })], None, None, None).unwrap();
         db.save_snapshot(
             server,
             user,
@@ -1809,6 +2255,12 @@ mod tests {
         )
         .unwrap();
         assert!(db.search_fts(server, user, "Secret", 10).unwrap().is_empty());
+        let all = ConversationQuery { folder: Some("all".into()), limit: 10, ..Default::default() };
+        assert_eq!(db.query_conversations(server, user, &all).unwrap().rows.len(), 1);
+        let stored: i64 = db.conn.lock().unwrap()
+            .query_row("SELECT COUNT(*) FROM conversations", [], |r| r.get(0)).unwrap();
+        assert_eq!(stored, 2);
+        assert_eq!(db.get_sync_cursor(server, user).unwrap().latest_seq, 0);
 
         // Re-enqueueing same draft op_id must coalesce cleanly (no NOT NULL constraint error!).
         db.enqueue_op(
@@ -1915,11 +2367,38 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
-    fn draft_db(tag: &str) -> (std::path::PathBuf, OfflineDb) {
+    /// Removes the test directory even when an assertion panics.
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for Scratch {
+        type Target = std::path::PathBuf;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for Scratch {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    fn draft_db(tag: &str) -> (Scratch, OfflineDb) {
         let tmp = std::env::temp_dir().join(format!("frappe-mail-offline-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         let db = OfflineDb::open(&tmp).unwrap();
-        (tmp, db)
+        (Scratch(tmp), db)
+    }
+
+    fn claim(db: &OfflineDb, tid: &str) -> Vec<(String, i64)> {
+        db.queue_detail_refresh(S, U, tid).unwrap();
+        db.next_detail_batch(S, U, 2000, &[]).unwrap().into_iter().filter(|(id, _)| id == tid).collect()
     }
 
     fn thread_detail(thread_rev: i64, drafts: Value) -> Value {
@@ -1966,7 +2445,515 @@ mod tests {
 
         db.save_detail(s, u, "t-1", &thread_detail(6, json!([])), "").unwrap();
         db.save_detail(s, u, "t-1", &thread_detail(5, json!([rev_draft(3, 5, "queued_undo")])), "").unwrap();
-        assert_eq!(db.get_detail(s, u, "t-1").unwrap().unwrap(), thread_detail(6, json!([])));
+        let mut newest = thread_detail(6, json!([]));
+        newest["context_complete"] = json!(true);
+        assert_eq!(db.get_detail(s, u, "t-1").unwrap().unwrap(), newest);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    const S: &str = "http://mailclient.localhost:18000";
+    const U: &str = "alice@acme.example";
+
+    fn sync_row(i: usize, account: &str, rev: i64) -> Value {
+        json!({
+            "thread_id": format!("T{i:04}"),
+            "email_account": account,
+            "folder_state": "inbox",
+            "last_message_at": format!("2026-11-{:02} {:02}:{:02}:00", i / 1440 + 1, i / 60 % 24, i % 60),
+            "seen": false,
+            "thread_rev": rev,
+            "subject": format!("Subject {i}"),
+            "snippet": "synthetic",
+            "participants": ["a@b.example"]
+        })
+    }
+
+    fn sync_detail(i: usize, rev: i64, drafts: Value) -> Value {
+        json!({
+            "thread": sync_row(i, "Support", rev),
+            "messages": [{ "body_html": format!("<p>body-{i}-{rev}</p>") }],
+            "drafts": drafts
+        })
+    }
+
+    fn table_count(db: &OfflineDb, sql: &str) -> i64 {
+        db.conn.lock().unwrap().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    fn confirm(db: &OfflineDb, names: &[&str]) {
+        let names: Vec<Value> = names.iter().map(|n| json!({ "name": n })).collect();
+        db.save_confirmed_meta(S, U, &names, None, None, None).unwrap();
+    }
+
+    fn accounts(names: &[&str]) -> OfflineSnapshotInput {
+        OfflineSnapshotInput {
+            boot: None,
+            accounts: names.iter().map(|n| json!({ "name": n })).collect(),
+            conversations: vec![],
+            proposals: vec![],
+            todos: vec![],
+            imap_configs: json!({}),
+            latest_seq: 999,
+        }
+    }
+
+    #[test]
+    fn migrates_v2_cache_to_v4_keeping_rows_details_cursor_and_outbox() {
+        let (tmp, _) = draft_db("v2-mig");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        {
+            let conn = Connection::open(tmp.join("mailbox.sqlite3")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE mailbox_snapshot (scope_key TEXT PRIMARY KEY, server_url TEXT NOT NULL, user TEXT NOT NULL,
+                   boot_json TEXT, accounts_json TEXT NOT NULL, proposals_json TEXT NOT NULL, todos_json TEXT NOT NULL,
+                   imap_configs_json TEXT NOT NULL, latest_seq INTEGER NOT NULL DEFAULT 0,
+                   seen_op_ids_json TEXT NOT NULL DEFAULT '[]', updated_at INTEGER NOT NULL);
+                 CREATE TABLE conversations (scope_key TEXT NOT NULL, thread_id TEXT NOT NULL, email_account TEXT NOT NULL,
+                   folder_state TEXT NOT NULL, last_message_at TEXT NOT NULL, seen INTEGER NOT NULL,
+                   starred INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0, fts_sig TEXT NOT NULL DEFAULT '',
+                   row_json TEXT NOT NULL, PRIMARY KEY (scope_key, thread_id));
+                 CREATE TABLE conversation_details (scope_key TEXT NOT NULL, thread_id TEXT NOT NULL, detail_json TEXT NOT NULL,
+                   body_text TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL, PRIMARY KEY (scope_key, thread_id));
+                 CREATE VIRTUAL TABLE conversations_fts USING fts5(scope_key UNINDEXED, thread_id UNINDEXED, subject, snippet, participants, body_text);
+                 CREATE TABLE outbox_ops (id INTEGER PRIMARY KEY AUTOINCREMENT, scope_key TEXT NOT NULL, op_id TEXT NOT NULL UNIQUE,
+                   op_name TEXT NOT NULL, method TEXT NOT NULL, params_json TEXT NOT NULL, via TEXT NOT NULL,
+                   status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+                   next_retry_at INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '');
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+            let scope = make_scope_key(S, U);
+            conn.execute(
+                "INSERT INTO mailbox_snapshot VALUES (?1, ?2, ?3, NULL, '[{\"name\":\"Support\"}]', '[]', '[]', '{}', 77, '[\"op-77\"]', 1)",
+                params![scope, S, U],
+            )
+            .unwrap();
+            for (tid, at) in [("T0001", "2026-11-01 00:01:00"), ("T-old", "2026-01-01 00:00:00")] {
+                let row = json!({ "thread_id": tid, "email_account": "Support", "folder_state": "inbox", "last_message_at": at });
+                conn.execute(
+                    "INSERT INTO conversations (scope_key, thread_id, email_account, folder_state, last_message_at, seen, row_json)
+                     VALUES (?1, ?2, 'Support', 'inbox', ?3, 0, ?4)",
+                    params![scope, tid, at, row.to_string()],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO conversation_details VALUES (?1, ?2, ?3, 'legacy body', 1)",
+                    params![scope, tid, json!({ "thread": row, "messages": [] }).to_string()],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO outbox_ops (scope_key, op_id, op_name, method, params_json, via, created_at)
+                 VALUES (?1, 'op-draft', 'upsert_draft', 'POST', '{\"thread_id\":\"T-old\"}', 'human_ui', 1)",
+                params![scope],
+            )
+            .unwrap();
+        }
+
+        let db = OfflineDb::open(&tmp).unwrap();
+        assert_eq!(table_count(&db, "PRAGMA user_version"), 4);
+        let cursor = db.get_sync_cursor(S, U).unwrap();
+        assert_eq!((cursor.latest_seq, cursor.seen_op_ids), (77, vec!["op-77".to_string()]));
+        assert!(db.cursor_initialized(S, U).unwrap());
+        assert_eq!(db.walk_state(S, U).unwrap(), WalkState::default());
+        assert_eq!(db.get_detail(S, U, "T-old").unwrap().unwrap()["thread"]["thread_id"], "T-old");
+        let all = ConversationQuery { folder: Some("all".into()), limit: 10, ..Default::default() };
+        assert_eq!(db.query_conversations(S, U, &all).unwrap().rows.len(), 2);
+
+        let walk = db.begin_walk(S, U).unwrap();
+        assert_eq!((walk.generation, walk.after_id.as_deref()), (1, Some("")));
+        db.apply_walk_page(S, U, "", &[sync_row(1, "Support", 1)], None, 500).unwrap();
+        assert_eq!(db.get_sync_cursor(S, U).unwrap().latest_seq, 77);
+        assert!(db.get_detail(S, U, "T-old").unwrap().is_none());
+        assert!(db.get_detail(S, U, "T0001").unwrap().is_some());
+        assert_eq!(db.count_outbox(S, U), (1, 0));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn walk_of_1200_threads_resumes_after_failure_and_prunes_only_when_complete() {
+        let (tmp, db) = draft_db("walk-1200");
+        confirm(&db, &["Support"]);
+        let cached: Vec<Value> = (0..1300).map(|i| sync_row(i, "Support", 1)).collect();
+        db.merge_legacy_rows(S, U, &cached, 800).unwrap();
+        assert_eq!(db.get_sync_cursor(S, U).unwrap().latest_seq, 800);
+        db.save_detail(S, U, "T0007", &sync_detail(7, 5, json!([rev_draft(3, 5, "editing")])), "").unwrap();
+        db.enqueue_op(S, U, OutboxOpInput {
+            op_id: "op-draft".into(),
+            op_name: "upsert_draft".into(),
+            method: "POST".into(),
+            params: json!({ "thread_id": "T1250" }),
+            via: "human_ui".into(),
+        })
+        .unwrap();
+
+        let server: Vec<Value> = (0..1200).map(|i| sync_row(i, "Support", if i == 7 { 4 } else { 2 })).collect();
+        let page = |after: &str| -> (Vec<Value>, Option<String>) {
+            let rows: Vec<Value> = server
+                .iter()
+                .filter(|r| r["thread_id"].as_str().unwrap() > after)
+                .take(500)
+                .cloned()
+                .collect();
+            let next = (rows.len() == 500).then(|| rows[499]["thread_id"].as_str().unwrap().to_string());
+            (rows, next)
+        };
+
+        let state = db.begin_walk(S, U).unwrap();
+        let (rows, next) = page("");
+        let state = db.apply_walk_page(S, U, state.after_id.as_deref().unwrap(), &rows, next.as_deref(), 900).unwrap();
+        assert_eq!(state.after_id.as_deref(), Some("T0499"));
+        assert_eq!(db.get_sync_cursor(S, U).unwrap().latest_seq, 800);
+        assert!(db.apply_walk_page(S, U, "", &rows, next.as_deref(), 901).is_err());
+        db.apply_detail_batch(S, U, &claim(&db, "T9999"), &[json!({ "thread": sync_row(9999, "Support", 1), "messages": [] })], &[])
+            .unwrap();
+        drop(db);
+
+        // The walk failed after one page: nothing was pruned and the reopened cache resumes the same generation.
+        let db = OfflineDb::open(&tmp).unwrap();
+        assert_eq!(table_count(&db, "SELECT COUNT(*) FROM conversations"), 1301);
+        let resumed = db.begin_walk(S, U).unwrap();
+        assert_eq!((resumed.generation, resumed.after_id.as_deref()), (1, Some("T0499")));
+        let mut state = resumed;
+        while let Some(after) = state.after_id.clone() {
+            let (rows, next) = page(&after);
+            state = db.apply_walk_page(S, U, &after, &rows, next.as_deref(), 950).unwrap();
+        }
+        assert_eq!((state.completed_generation, state.generation), (1, 1));
+        assert_eq!(table_count(&db, "SELECT COUNT(*) FROM conversations"), 1201);
+        assert!(db.get_detail(S, U, "T9999").unwrap().is_some());
+        assert_eq!(db.count_outbox(S, U), (1, 0));
+        assert_eq!(db.get_sync_cursor(S, U).unwrap().latest_seq, 800);
+        assert_eq!(db.detail_queue_len(S, U).unwrap(), 1200);
+        assert!(db.cursor_initialized(S, U).unwrap());
+
+        // Older detail answers never undo a newer cached revision or draft.
+        db.apply_detail_batch(S, U, &claim(&db, "T0007"), &[sync_detail(7, 4, json!([rev_draft(1, 4, "editing")]))], &[]).unwrap();
+        let kept = db.get_detail(S, U, "T0007").unwrap().unwrap();
+        assert_eq!(kept["drafts"], json!([rev_draft(3, 5, "editing")]));
+
+        let mut seen = Vec::new();
+        let mut q = ConversationQuery { folder: Some("all".into()), limit: 500, ..Default::default() };
+        loop {
+            let page = db.query_conversations(S, U, &q).unwrap();
+            seen.extend(page.rows.iter().map(|r| r["thread_id"].as_str().unwrap().to_string()));
+            match page.next_before {
+                Some(cursor) => q.before = Some(cursor),
+                None => break,
+            }
+        }
+        assert_eq!(seen.len(), 1201);
+        assert_eq!(seen[1], "T1199");
+        assert_eq!(seen.last().unwrap(), "T0000");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn detail_queue_keeps_requeued_claims_and_deletes_only_missing_threads() {
+        let (tmp, db) = draft_db("detail-queue");
+        confirm(&db, &["Support"]);
+        db.begin_walk(S, U).unwrap();
+        let rows: Vec<Value> = (0..30).map(|i| sync_row(i, "Support", 1)).collect();
+        db.apply_walk_page(S, U, "", &rows, None, 40).unwrap();
+
+        let claimed = db.next_detail_batch(S, U, 20, &[]).unwrap();
+        assert_eq!(claimed.len(), 20);
+        assert_eq!(claimed[0].0, "T0029");
+        let changed = vec![claimed[0].0.clone(), "T0003".to_string()];
+        db.apply_delta_page(S, U, &changed, 41, &["op-41".to_string()], None, None).unwrap();
+
+        let details: Vec<Value> = claimed[2..].iter().map(|(tid, _)| json!({ "thread": { "thread_id": tid, "thread_rev": 1 }, "messages": [] })).collect();
+        db.apply_detail_batch(S, U, &claimed, &details, &[claimed[1].0.clone()]).unwrap();
+
+        assert!(db.get_detail(S, U, &claimed[1].0).unwrap().is_none());
+        assert_eq!(table_count(&db, "SELECT COUNT(*) FROM conversations"), 29);
+        let next = db.next_detail_batch(S, U, 20, &[]).unwrap();
+        let ids: Vec<&str> = next.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(&ids[..2], &["T0029", "T0003"]);
+        assert_eq!(next.len(), 11);
+        let cursor = db.get_sync_cursor(S, U).unwrap();
+        assert_eq!((cursor.latest_seq, cursor.seen_op_ids), (41, vec!["op-41".to_string()]));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn revoked_account_is_hidden_at_once_and_removed_when_the_next_walk_completes() {
+        let (tmp, db) = draft_db("revoke");
+        confirm(&db, &["Support", "Executive"]);
+        db.begin_walk(S, U).unwrap();
+        let rows = vec![sync_row(1, "Support", 1), sync_row(2, "Executive", 1)];
+        db.apply_walk_page(S, U, "", &rows, None, 10).unwrap();
+        let secret = json!({ "thread": sync_row(2, "Executive", 1), "messages": [{ "body_html": "board secret" }] });
+        db.apply_detail_batch(S, U, &claim(&db, "T0002"), &[secret], &[]).unwrap();
+        db.save_detail(S, U, "T0001", &json!({ "thread": sync_row(1, "Support", 1), "messages": [] }), "").unwrap();
+        assert_eq!(db.search_fts(S, U, "secret", 10).unwrap(), vec!["T0002".to_string()]);
+
+        confirm(&db, &["Support"]);
+        let all = ConversationQuery { folder: Some("all".into()), limit: 10, ..Default::default() };
+        let hidden = |db: &OfflineDb, visible: usize| {
+            assert!(db.search_fts(S, U, "secret", 10).unwrap().is_empty());
+            let searched = ConversationQuery { query: Some("secret".into()), ..all.clone() };
+            assert!(db.query_conversations(S, U, &searched).unwrap().rows.is_empty());
+            assert_eq!(db.query_conversations(S, U, &all).unwrap().rows.len(), visible);
+            assert!(db.get_detail(S, U, "T0002").unwrap().is_none());
+            assert!(db.merge_saved_draft(S, U, "T0002", &rev_draft(1, 1, "editing")).unwrap().is_none());
+            let boot = db.load_snapshot(S, Some(U)).unwrap().unwrap();
+            assert_eq!((boot.conversations.len(), boot.details.contains_key("T0002")), (visible, false));
+            assert_eq!(boot.details.len(), visible);
+        };
+        hidden(&db, 1);
+
+        // The walk that would prune is interrupted: the reopened cache still returns nothing revoked.
+        db.begin_walk(S, U).unwrap();
+        drop(db);
+        let db = OfflineDb::open(&tmp).unwrap();
+        hidden(&db, 1);
+        assert_eq!(table_count(&db, "SELECT COUNT(*) FROM conversation_details"), 2);
+
+        // A confirmed empty list is not "unknown": every account is gone.
+        confirm(&db, &[]);
+        hidden(&db, 0);
+        assert!(db.get_detail(S, U, "T0001").unwrap().is_none());
+        confirm(&db, &["Support"]);
+
+        let walk = db.walk_state(S, U).unwrap();
+        db.apply_walk_page(S, U, walk.after_id.as_deref().unwrap(), &rows[..1], Some("T0001"), 11).unwrap();
+        db.apply_walk_page(S, U, "T0001", &[], None, 11).unwrap();
+        assert!(db.get_detail(S, U, "T0002").unwrap().is_none());
+        assert_eq!(table_count(&db, "SELECT COUNT(*) FROM conversations_fts WHERE thread_id = 'T0002'"), 0);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn unknown_account_list_shows_cached_rows() {
+        let (_tmp, db) = draft_db("unknown-accounts");
+        db.begin_walk(S, U).unwrap();
+        db.apply_walk_page(S, U, "", &[sync_row(1, "Support", 1)], None, 10).unwrap();
+        db.apply_detail_batch(S, U, &claim(&db, "T0001"), &[sync_detail(1, 1, json!([]))], &[]).unwrap();
+        assert_eq!(db.get_detail(S, U, "T0001").unwrap().unwrap()["thread"]["thread_id"], "T0001");
+        assert_eq!(db.search_fts(S, U, "body-1-1", 10).unwrap(), vec!["T0001".to_string()]);
+    }
+
+    #[test]
+    fn walk_seeds_an_initialized_cursor_at_watermark_zero() {
+        let (_tmp, db) = draft_db("zero-cursor");
+        assert!(!db.cursor_initialized(S, U).unwrap());
+        confirm(&db, &["Support"]);
+        assert!(!db.cursor_initialized(S, U).unwrap());
+        db.begin_walk(S, U).unwrap();
+        db.apply_walk_page(S, U, "", &[], None, 0).unwrap();
+        assert!(db.cursor_initialized(S, U).unwrap());
+        assert_eq!(db.get_sync_cursor(S, U).unwrap().latest_seq, 0);
+        db.begin_walk(S, U).unwrap();
+        db.apply_walk_page(S, U, "", &[], None, 50).unwrap();
+        assert_eq!(db.get_sync_cursor(S, U).unwrap().latest_seq, 0);
+        db.apply_delta_page(S, U, &[], 3, &[], None, None).unwrap();
+        assert_eq!(db.get_sync_cursor(S, U).unwrap().latest_seq, 3);
+    }
+
+    #[test]
+    fn stale_claims_never_apply_missing_or_detail_answers() {
+        let (_tmp, db) = draft_db("stale-claims");
+        db.begin_walk(S, U).unwrap();
+        db.apply_walk_page(S, U, "", &[sync_row(0, "Support", 1)], None, 10).unwrap();
+
+        let old = claim(&db, "T0000");
+        db.queue_detail_refresh(S, U, "T0000").unwrap();
+        db.apply_detail_batch(S, U, &old, &[], &["T0000".to_string()]).unwrap();
+        assert_eq!(table_count(&db, "SELECT COUNT(*) FROM conversations"), 1);
+        assert_eq!(db.detail_queue_len(S, U).unwrap(), 1);
+
+        // The queue empties and the thread is queued again: the old ticket is never reissued.
+        let current = db.next_detail_batch(S, U, 1, &[]).unwrap();
+        db.apply_detail_batch(S, U, &current, &[sync_detail(0, 1, json!([]))], &[]).unwrap();
+        db.queue_detail_refresh(S, U, "T0000").unwrap();
+        db.apply_detail_batch(S, U, &current, &[], &["T0000".to_string()]).unwrap();
+        assert!(db.get_detail(S, U, "T0000").unwrap().is_some());
+        assert_eq!(db.detail_queue_len(S, U).unwrap(), 1);
+    }
+
+    #[test]
+    fn walk_reconcile_keeps_a_delta_touched_thread_behind_the_walk_position() {
+        let (_tmp, db) = draft_db("walk-delta");
+        db.begin_walk(S, U).unwrap();
+        db.apply_walk_page(S, U, "", &[sync_row(1, "Support", 1)], Some("T0001"), 1000).unwrap();
+        confirm(&db, &["Support"]);
+        let mut snapshot = accounts(&["Support"]);
+        snapshot.conversations = vec![sync_row(0, "Support", 1)];
+        db.save_snapshot(S, U, snapshot).unwrap();
+        db.apply_delta_page(S, U, &["T0000".to_string()], 1001, &["op-1001".to_string()], None, None).unwrap();
+        db.apply_walk_page(S, U, "T0001", &[], None, 1001).unwrap();
+
+        let queued = db.next_detail_batch(S, U, 20, &[]).unwrap();
+        assert_eq!(queued.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), vec!["T0000", "T0001"]);
+        assert_eq!(table_count(&db, "SELECT COUNT(*) FROM conversations"), 2);
+        assert_eq!(db.get_sync_cursor(S, U).unwrap().latest_seq, 1001);
+
+        // The fetch settles it: a missing answer deletes the thread.
+        let t0 = queued.into_iter().filter(|(id, _)| id == "T0000").collect::<Vec<_>>();
+        db.apply_detail_batch(S, U, &t0, &[], &["T0000".to_string()]).unwrap();
+        assert_eq!(table_count(&db, "SELECT COUNT(*) FROM conversations"), 1);
+    }
+
+    #[test]
+    fn detail_below_the_known_row_revision_is_rejected_with_its_fts_body() {
+        let (_tmp, db) = draft_db("row-rev");
+        db.begin_walk(S, U).unwrap();
+        db.apply_walk_page(S, U, "", &[sync_row(0, "Support", 2)], None, 10).unwrap();
+        let mut old = sync_detail(0, 1, json!([]));
+        old["messages"][0]["body_html"] = json!("historical body");
+        db.save_detail(S, U, "T0000", &old, "").unwrap();
+        assert!(db.get_detail(S, U, "T0000").unwrap().is_none());
+        assert!(db.search_fts(S, U, "historical", 5).unwrap().is_empty());
+        assert_eq!(db.search_fts(S, U, "Subject", 5).unwrap(), vec!["T0000".to_string()]);
+        assert_eq!(db.detail_queue_len(S, U).unwrap(), 1);
+
+        db.save_detail(S, U, "T0000", &sync_detail(0, 2, json!([])), "").unwrap();
+        assert_eq!(db.get_detail(S, U, "T0000").unwrap().unwrap()["thread"]["thread_rev"], 2);
+    }
+
+    #[test]
+    fn confirmed_draft_save_discards_an_equal_revision_answer_fetched_before_it() {
+        let (_tmp, db) = draft_db("draft-claim");
+        db.begin_walk(S, U).unwrap();
+        db.apply_walk_page(S, U, "", &[sync_row(0, "Support", 1)], None, 10).unwrap();
+        let before_save = sync_detail(0, 1, json!([]));
+        db.save_detail(S, U, "T0000", &before_save, "").unwrap();
+        let inflight = claim(&db, "T0000");
+        let saved = json!({ "name": "D-1", "draft_revision": 1, "base_thread_rev": 1, "draft_state": "editing" });
+        db.merge_saved_draft(S, U, "T0000", &saved).unwrap().unwrap();
+
+        db.apply_detail_batch(S, U, &inflight, &[before_save], &[]).unwrap();
+        assert_eq!(db.get_detail(S, U, "T0000").unwrap().unwrap()["drafts"], json!([saved]));
+        let refetch = db.next_detail_batch(S, U, 1, &[]).unwrap();
+        assert_eq!(refetch.len(), 1);
+        assert_ne!(refetch, inflight);
+
+        // Even a current claim cannot drop the draft at the same thread age; sending moves the thread.
+        db.apply_detail_batch(S, U, &refetch, &[sync_detail(0, 1, json!([]))], &[]).unwrap();
+        assert_eq!(db.get_detail(S, U, "T0000").unwrap().unwrap()["drafts"], json!([saved]));
+        db.apply_detail_batch(S, U, &claim(&db, "T0000"), &[sync_detail(0, 2, json!([]))], &[]).unwrap();
+        assert_eq!(db.get_detail(S, U, "T0000").unwrap().unwrap()["drafts"], json!([]));
+    }
+
+    fn all_visible(db: &OfflineDb) -> usize {
+        let q = ConversationQuery { folder: Some("all".into()), limit: 500, ..Default::default() };
+        db.query_conversations(S, U, &q).unwrap().rows.len()
+    }
+
+    #[test]
+    fn stale_frontend_snapshot_never_restores_revoked_access() {
+        let (_tmp, db) = draft_db("grant-authority");
+        let mut stale = accounts(&["Support"]);
+        stale.conversations = vec![sync_row(1, "Support", 1)];
+        db.save_snapshot(S, U, stale.clone()).unwrap();
+        db.save_detail(S, U, "T0001", &sync_detail(1, 1, json!([])), "").unwrap();
+        assert_eq!(all_visible(&db), 1, "an unconfirmed list shows cached rows");
+
+        confirm(&db, &[]);
+        db.save_snapshot(S, U, stale).unwrap();
+        assert_eq!(all_visible(&db), 0);
+        assert!(db.get_detail(S, U, "T0001").unwrap().is_none());
+        assert!(db.search_fts(S, U, "body-1-1", 10).unwrap().is_empty());
+        assert_eq!(db.load_snapshot(S, Some(U)).unwrap().unwrap().accounts, Vec::<Value>::new());
+
+        confirm(&db, &["Support"]);
+        assert_eq!(all_visible(&db), 1);
+    }
+
+    #[test]
+    fn confirmed_meta_keeps_lists_that_failed_to_load() {
+        let (_tmp, db) = draft_db("meta-partial");
+        let names = [json!({ "name": "Support" })];
+        let proposal = [json!({ "name": "P-1" })];
+        db.save_confirmed_meta(S, U, &names, Some(&proposal), Some(&[]), Some(&json!({ "Support": {} }))).unwrap();
+        db.save_confirmed_meta(S, U, &[], None, None, None).unwrap();
+        let snap = db.load_snapshot(S, Some(U)).unwrap().unwrap();
+        assert_eq!(snap.accounts, Vec::<Value>::new());
+        assert_eq!(snap.proposals, vec![json!({ "name": "P-1" })]);
+        assert_eq!(snap.imap_configs, json!({ "Support": {} }));
+    }
+
+    #[test]
+    fn detail_rejected_on_revision_keeps_its_claim_for_a_later_tick() {
+        let (_tmp, db) = draft_db("retain-claim");
+        db.begin_walk(S, U).unwrap();
+        db.apply_walk_page(S, U, "", &[sync_row(1, "Support", 2), sync_row(2, "Support", 1)], None, 10).unwrap();
+        let claimed = db.next_detail_batch(S, U, 10, &[]).unwrap();
+        let retained = db
+            .apply_detail_batch(S, U, &claimed, &[sync_detail(1, 1, json!([])), sync_detail(2, 1, json!([]))], &[])
+            .unwrap();
+        assert_eq!(retained, vec!["T0001".to_string()]);
+        assert_eq!(db.next_detail_batch(S, U, 10, &retained).unwrap(), vec![]);
+        let again = db.next_detail_batch(S, U, 10, &[]).unwrap();
+        assert_eq!(again.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), vec!["T0001"]);
+        assert!(db.apply_detail_batch(S, U, &again, &[sync_detail(1, 2, json!([]))], &[]).unwrap().is_empty());
+        assert_eq!(db.get_detail(S, U, "T0001").unwrap().unwrap()["thread"]["thread_rev"], 2);
+        assert_eq!(db.detail_queue_len(S, U).unwrap(), 0);
+    }
+
+    #[test]
+    fn background_detail_keeps_linked_context_and_marks_unknown_context() {
+        let (_tmp, db) = draft_db("context");
+        db.begin_walk(S, U).unwrap();
+        db.apply_walk_page(S, U, "", &[sync_row(1, "Support", 1), sync_row(2, "Support", 1)], None, 10).unwrap();
+        let narrow = |i: usize, rev: i64| {
+            let mut d = sync_detail(i, rev, json!([]));
+            d["context_lens"] = json!({ "linked_entities": [], "suggested_entities": [] });
+            d
+        };
+        let linked = json!({ "linked_entities": [{ "doctype": "Customer", "name": "Fixture" }], "suggested_entities": [] });
+        let mut full = sync_detail(1, 1, json!([]));
+        full["context_lens"] = linked.clone();
+        db.save_detail(S, U, "T0001", &full, "").unwrap();
+
+        let claimed = db.next_detail_batch(S, U, 10, &[]).unwrap();
+        db.apply_detail_batch(S, U, &claimed, &[narrow(1, 2), narrow(2, 1)], &[]).unwrap();
+        let kept = db.get_detail(S, U, "T0001").unwrap().unwrap();
+        assert_eq!((kept["context_lens"].clone(), kept["context_complete"].clone()), (linked, json!(true)));
+        assert_eq!(kept["thread"]["thread_rev"], 2);
+        assert_eq!(db.get_detail(S, U, "T0002").unwrap().unwrap()["context_complete"], json!(false));
+
+        db.save_detail(S, U, "T0002", &narrow(2, 1), "").unwrap();
+        let confirmed_empty = db.get_detail(S, U, "T0002").unwrap().unwrap();
+        assert_eq!((confirmed_empty["context_lens"]["linked_entities"].clone(), confirmed_empty["context_complete"].clone()), (json!([]), json!(true)));
+    }
+
+    #[test]
+    fn substring_search_matches_participants_like_the_frontend() {
+        let (_tmp, db) = draft_db("participant-substring");
+        db.begin_walk(S, U).unwrap();
+        db.apply_walk_page(S, U, "", &[sync_row(1, "Support", 1)], None, 10).unwrap();
+        let before = PageCursor { last_message_at: "2026-12-01".into(), thread_id: "T9999".into() };
+        for needle in ["b.exam", "a@b", "ample"] {
+            let q = ConversationQuery { query: Some(needle.into()), before: Some(before.clone()), limit: 50, ..Default::default() };
+            assert_eq!(db.query_conversations(S, U, &q).unwrap().rows.len(), 1, "{needle}");
+        }
+    }
+
+    #[test]
+    fn completed_walk_requeues_the_least_recently_refreshed_details() {
+        let (_tmp, db) = draft_db("repair");
+        let rows: Vec<Value> = (0..250).map(|i| sync_row(i, "Support", 1)).collect();
+        db.begin_walk(S, U).unwrap();
+        db.apply_walk_page(S, U, "", &rows, None, 10).unwrap();
+        let claimed = db.next_detail_batch(S, U, 500, &[]).unwrap();
+        let details: Vec<Value> = (0..250).map(|i| sync_detail(i, 1, json!([]))).collect();
+        db.apply_detail_batch(S, U, &claimed, &details, &[]).unwrap();
+
+        db.begin_walk(S, U).unwrap();
+        db.apply_walk_page(S, U, "", &rows, None, 10).unwrap();
+        assert_eq!(db.detail_queue_len(S, U).unwrap(), 0, "fresh details are not refetched");
+
+        db.conn.lock().unwrap().execute("UPDATE conversation_details SET updated_at = 0 WHERE thread_id < 'T0005'", []).unwrap();
+        db.begin_walk(S, U).unwrap();
+        db.apply_walk_page(S, U, "", &rows, None, 10).unwrap();
+        let queued = db.next_detail_batch(S, U, 500, &[]).unwrap();
+        assert_eq!(queued.len(), 5);
+        db.conn.lock().unwrap().execute("UPDATE conversation_details SET updated_at = 0", []).unwrap();
+        db.begin_walk(S, U).unwrap();
+        db.apply_walk_page(S, U, "", &rows, None, 10).unwrap();
+        assert_eq!(db.detail_queue_len(S, U).unwrap(), 5 + 200, "still-queued repairs plus one bounded slice");
     }
 }
