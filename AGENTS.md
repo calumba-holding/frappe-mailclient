@@ -23,4 +23,5 @@ Run `make check` and affected Playwright E2E tests (`uv run python scripts/selec
 ## Judgment
 
 - Push small atomic Conventional Commits directly to `main`.
+- Read and follow [DESIGN.md](DESIGN.md) before designing, implementing or reviewing UI.
 - Inspect live rendered UI in local Chromium (`http://mailclient.localhost:18000/mailclient`) on UI changes.
