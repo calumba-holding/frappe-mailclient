@@ -24,67 +24,67 @@ function openDeskRoute(event: MouseEvent, route: string): void {
 
 <template>
   <section
-    class="flex h-full flex-col bg-white"
+    class="flex h-full flex-col bg-mc-canvas"
     :class="
       !store.isMobileViewport && store.settings.readerLayout === 'right'
-        ? 'w-[420px] shrink-0 border-r border-[#e5e5e0]'
+        ? 'w-[420px] shrink-0 border-r border-mc-hairline'
         : 'w-full min-h-0 flex-1'
     "
     data-testid="todo-workbench"
   >
-    <div class="border-b border-[#e5e5e0] px-4 py-3">
-      <h2 class="text-[14px] font-semibold text-[#141413]">Collaborative ToDos</h2>
-      <p class="text-[12px] text-[#5c5c57]">
+    <div class="border-b border-mc-hairline px-5 py-3.5">
+      <h2 class="text-[16px] mc-w-display tracking-[-0.015em] text-mc-ink">Collaborative ToDos</h2>
+      <p class="mt-0.5 text-[12.5px] text-mc-ink-mute">
         Synced with native Frappe ToDo and WebMCP-to-MCP agent handoffs.
       </p>
     </div>
 
     <div
       v-if="store.visibleTodos.length === 0"
-      class="flex flex-1 items-center justify-center px-6 text-center text-[#5c5c57]"
+      class="flex flex-1 items-center justify-center px-6 text-center text-[13.5px] text-mc-ink-mute"
     >
       No collaborative ToDos assigned yet. Press <kbd class="mc-key">t</kbd> on a thread to assign one.
     </div>
 
-    <div v-else class="flex-1 divide-y divide-[#efefe9] overflow-y-auto">
+    <div v-else class="flex-1 divide-y divide-mc-hairline-subtle overflow-y-auto">
       <div
         v-for="todo in store.visibleTodos"
         :key="todo.name"
-        class="flex items-start gap-2.5 px-4 py-3 hover:bg-[#fafaf8]"
+        class="flex cursor-pointer items-start gap-3 px-5 py-3.5 transition-colors hover:bg-mc-canvas-soft"
         :data-testid="`todo-item-${todo.name}`"
         @click="todo.thread_id && store.openThread(todo.thread_id)"
       >
         <button
           type="button"
-          class="mt-0.5 shrink-0 text-[#5c5c57] hover:text-[#15803d]"
+          class="mt-0.5 shrink-0 text-mc-ink-mute hover:text-mc-teal-deep"
           :aria-label="todo.status === 'Closed' ? 'Reopen ToDo' : 'Close ToDo'"
           :data-testid="`toggle-todo-${todo.name}`"
           @click.stop="store.updateTodoStatus(todo.name, todo.status === 'Closed' ? 'Open' : 'Closed')"
         >
-          <CheckCircle2 v-if="todo.status === 'Closed'" class="h-4 w-4 text-[#15803d]" />
+          <CheckCircle2 v-if="todo.status === 'Closed'" class="h-4 w-4 text-mc-teal-mid" />
           <Circle v-else class="h-4 w-4" />
         </button>
 
         <div class="min-w-0 flex-1">
           <div class="flex items-center justify-between gap-2">
             <span
-              class="text-[13px] font-medium"
-              :class="todo.status === 'Closed' ? 'line-through text-[#7a7a74]' : 'text-[#141413]'"
+              class="text-[13.5px] mc-w-display"
+              :class="todo.status === 'Closed' ? 'line-through text-mc-ink-faint' : 'text-mc-ink'"
               v-html="sanitizeTodoHtml(todo.description)"
             />
             <span
-              class="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+              class="shrink-0 rounded-[4px] px-1.5 py-0.5 text-[11px] mc-w-display"
               :class="
                 todo.priority === 'High'
-                  ? 'bg-[#fef2f2] text-[#b91c1c]'
-                  : 'bg-[#f0f0ec] text-[#5c5c57]'
+                  ? 'bg-mc-danger-soft text-mc-danger'
+                  : 'border border-mc-hairline bg-mc-canvas-soft text-mc-ink-mute'
               "
             >
               {{ todo.priority }}
             </span>
           </div>
 
-          <div class="mt-1 flex flex-wrap items-center gap-2 text-[11.5px] text-[#5c5c57]">
+          <div class="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-mc-ink-mute">
             <span>Assigned to {{ todo.allocated_to }}</span>
             <span>·</span>
             <span>Handoff: {{ todo.handoff_status }}</span>
@@ -93,7 +93,7 @@ function openDeskRoute(event: MouseEvent, route: string): void {
               :href="platform.resolveUrl(todo.desk_route)"
               target="_blank"
               rel="noopener"
-              class="inline-flex items-center gap-0.5 text-[#1d4ed8] hover:underline"
+              class="inline-flex items-center gap-0.5 text-mc-ink underline decoration-mc-hairline-dark underline-offset-2 hover:text-mc-primary"
               @click="openDeskRoute($event, todo.desk_route)"
             >
               Desk <ExternalLink class="h-3 w-3" />

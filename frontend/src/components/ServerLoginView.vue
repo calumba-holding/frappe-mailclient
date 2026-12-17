@@ -102,7 +102,7 @@ async function handleSubmit(): Promise<void> {
 
 <template>
   <div
-    class="flex h-screen w-screen flex-col bg-[#f6f6f3] text-[#141413] select-none"
+    class="mc-hero-atmosphere flex h-screen w-screen flex-col text-white select-none"
     data-testid="desktop-login-view"
   >
     <div
@@ -112,30 +112,30 @@ async function handleSubmit(): Promise<void> {
     />
 
     <div class="flex flex-1 items-center justify-center p-6">
-      <div class="w-full max-w-[400px] rounded-xl border border-[#e5e5e0] bg-white p-6 shadow-sm">
-        <div class="flex items-center gap-3">
+      <div class="w-full max-w-[420px] rounded-[16px] border border-mc-hairline bg-mc-canvas p-7 text-mc-ink shadow-mc-2">
+        <div class="flex items-center gap-3.5">
           <div
-            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#e5e5e0] bg-[#f6f6f3]"
+            class="flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] bg-mc-primary text-mc-violet-soft"
           >
-            <Mail class="h-5 w-5 text-[#1d4ed8]" />
+            <Mail class="h-5 w-5" />
           </div>
           <div>
-            <h1 class="text-[16px] font-semibold tracking-tight text-[#141413]">
+            <h1 class="text-[20px] mc-w-display leading-[1.15] tracking-[-0.02em] text-mc-ink">
               Connect to Frappe Mail
             </h1>
-            <p class="text-[12px] text-[#5c5c57]">
+            <p class="mt-0.5 text-[13px] text-mc-ink-mute">
               Sign in to your ERP server for mail, ToDos, and team notes.
             </p>
           </div>
         </div>
 
-        <form class="mt-5 space-y-3.5" @submit.prevent="handleSubmit">
+        <form class="mt-6 space-y-4" @submit.prevent="handleSubmit">
           <div>
             <label
-              class="mb-1 flex items-center gap-1.5 text-[12px] font-medium text-[#444440]"
+              class="mb-1.5 flex items-center gap-1.5 text-[12.5px] mc-w-display text-mc-ink"
               for="mc-desktop-server"
             >
-              <Server class="h-3.5 w-3.5 text-[#7a7a74]" />
+              <Server class="h-3.5 w-3.5 text-mc-ink-mute" />
               <span>Frappe Server</span>
             </label>
             <input
@@ -146,15 +146,15 @@ async function handleSubmit(): Promise<void> {
               spellcheck="false"
               :disabled="submitting || isTwoFactorStep"
               placeholder="https://erp.example.com"
-              class="w-full rounded-md border border-[#d6d6d0] bg-white px-3 py-2 text-[13px] text-[#141413] placeholder:text-[#9a9a94] focus:border-[#1d4ed8] focus:outline-none disabled:bg-[#f6f6f3] disabled:text-[#7a7a74]"
+              class="w-full rounded-[6px] border border-mc-hairline bg-mc-canvas px-3 py-2.5 text-[13.5px] text-mc-ink placeholder:text-mc-ink-faint focus:border-mc-primary focus:outline-none disabled:bg-mc-canvas-soft disabled:text-mc-ink-mute"
               data-testid="desktop-server-input"
             />
-            <div v-if="suggestedServers.length > 0 && !isTwoFactorStep" class="mt-1.5 flex flex-wrap gap-1.5">
+            <div v-if="suggestedServers.length > 0 && !isTwoFactorStep" class="mt-2 flex flex-wrap gap-1.5">
               <button
                 v-for="url in suggestedServers"
                 :key="url"
                 type="button"
-                class="rounded border border-[#e5e5e0] bg-[#f6f6f3] px-2 py-0.5 text-[11px] text-[#444440] hover:border-[#cfcfc8] hover:text-[#141413]"
+                class="rounded-[4px] border border-mc-hairline bg-mc-canvas-soft px-2 py-0.5 text-[11.5px] text-mc-ink-mute hover:border-mc-hairline-dark hover:text-mc-ink"
                 @click="pickServer(url)"
               >
                 {{ url.replace("https://", "").replace("http://", "") }}
@@ -164,7 +164,7 @@ async function handleSubmit(): Promise<void> {
 
           <template v-if="!isTwoFactorStep">
             <div>
-              <label class="mb-1 block text-[12px] font-medium text-[#444440]" for="mc-desktop-usr">
+              <label class="mb-1.5 block text-[12.5px] mc-w-display text-mc-ink" for="mc-desktop-usr">
                 Email or username
               </label>
               <input
@@ -175,13 +175,13 @@ async function handleSubmit(): Promise<void> {
                 spellcheck="false"
                 :disabled="submitting"
                 placeholder="you@company.com"
-                class="w-full rounded-md border border-[#d6d6d0] bg-white px-3 py-2 text-[13px] text-[#141413] placeholder:text-[#9a9a94] focus:border-[#1d4ed8] focus:outline-none disabled:bg-[#f6f6f3]"
+                class="w-full rounded-[6px] border border-mc-hairline bg-mc-canvas px-3 py-2.5 text-[13.5px] text-mc-ink placeholder:text-mc-ink-faint focus:border-mc-primary focus:outline-none disabled:bg-mc-canvas-soft"
                 data-testid="desktop-username-input"
               />
             </div>
 
             <div>
-              <label class="mb-1 block text-[12px] font-medium text-[#444440]" for="mc-desktop-pwd">
+              <label class="mb-1.5 block text-[12.5px] mc-w-display text-mc-ink" for="mc-desktop-pwd">
                 Password
               </label>
               <input
@@ -191,22 +191,22 @@ async function handleSubmit(): Promise<void> {
                 autocomplete="current-password"
                 :disabled="submitting"
                 placeholder="••••••••"
-                class="w-full rounded-md border border-[#d6d6d0] bg-white px-3 py-2 text-[13px] text-[#141413] placeholder:text-[#9a9a94] focus:border-[#1d4ed8] focus:outline-none disabled:bg-[#f6f6f3]"
+                class="w-full rounded-[6px] border border-mc-hairline bg-mc-canvas px-3 py-2.5 text-[13.5px] text-mc-ink placeholder:text-mc-ink-faint focus:border-mc-primary focus:outline-none disabled:bg-mc-canvas-soft"
                 data-testid="desktop-password-input"
               />
             </div>
           </template>
 
           <template v-else>
-            <div class="rounded-md border border-[#e5e5e0] bg-[#fafaf8] p-3 text-[12px] text-[#444440]">
+            <div class="rounded-[8px] border border-mc-hairline bg-mc-canvas-soft p-3 text-[12.5px] text-mc-ink">
               {{ twoFactorPrompt }}
             </div>
             <div>
               <label
-                class="mb-1 flex items-center gap-1.5 text-[12px] font-medium text-[#444440]"
+                class="mb-1.5 flex items-center gap-1.5 text-[12.5px] mc-w-display text-mc-ink"
                 for="mc-desktop-otp"
               >
-                <KeyRound class="h-3.5 w-3.5 text-[#7a7a74]" />
+                <KeyRound class="h-3.5 w-3.5 text-mc-ink-mute" />
                 <span>Verification code</span>
               </label>
               <input
@@ -217,7 +217,7 @@ async function handleSubmit(): Promise<void> {
                 autocomplete="one-time-code"
                 :disabled="submitting"
                 placeholder="123456"
-                class="w-full rounded-md border border-[#d6d6d0] bg-white px-3 py-2 font-mono text-[14px] tracking-widest text-[#141413] focus:border-[#1d4ed8] focus:outline-none"
+                class="w-full rounded-[6px] border border-mc-hairline bg-mc-canvas px-3 py-2.5 font-mono text-[14px] tracking-widest text-mc-ink focus:border-mc-primary focus:outline-none"
                 data-testid="desktop-otp-input"
               />
             </div>
@@ -225,18 +225,18 @@ async function handleSubmit(): Promise<void> {
 
           <div
             v-if="errorMessage"
-            class="rounded-md border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-[12px] text-[#991b1b]"
+            class="rounded-[8px] border border-mc-danger-border bg-mc-danger-soft px-3 py-2.5 text-[12.5px] text-mc-danger"
             role="alert"
             data-testid="desktop-login-error"
           >
             {{ errorMessage }}
           </div>
 
-          <div class="flex items-center gap-2 pt-1">
+          <div class="flex items-center gap-2.5 pt-1">
             <button
               v-if="isTwoFactorStep"
               type="button"
-              class="rounded-md border border-[#d6d6d0] bg-white px-3 py-2 text-[12.5px] font-medium text-[#444440] hover:bg-[#f6f6f3]"
+              class="rounded-[8px] border border-mc-hairline-dark bg-mc-canvas px-4 py-2.5 text-[13px] mc-w-cap text-mc-ink hover:bg-mc-canvas-soft"
               :disabled="submitting"
               @click="resetTwoFactor"
             >
@@ -245,13 +245,13 @@ async function handleSubmit(): Promise<void> {
             <button
               type="submit"
               :disabled="submitting"
-              class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[#141413] px-3.5 py-2 text-[13px] font-medium text-white hover:bg-[#2a2a28] disabled:opacity-60"
+              class="inline-flex flex-1 items-center justify-center gap-2 rounded-[8px] bg-mc-primary px-5 py-2.5 text-[14px] mc-w-strong leading-none text-white transition-colors hover:bg-mc-primary-deep disabled:opacity-60"
               data-testid="desktop-login-submit"
             >
               <Loader2 v-if="submitting" class="h-4 w-4 animate-spin" />
               <template v-else>
                 <span>{{ isTwoFactorStep ? "Verify" : "Sign in" }}</span>
-                <ArrowRight class="h-3.5 w-3.5" />
+                <ArrowRight class="h-4 w-4" />
               </template>
             </button>
           </div>

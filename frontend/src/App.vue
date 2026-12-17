@@ -399,7 +399,7 @@ onUnmounted(() => {
 <template>
   <div
     v-if="store.isDesktop && store.authState === 'checking'"
-    class="flex h-screen w-screen flex-col items-center justify-center bg-[#f6f6f3] text-[#5c5c57]"
+    class="mc-hero-atmosphere flex h-screen w-screen flex-col items-center justify-center text-white/75"
     data-testid="desktop-auth-checking"
   >
     <div
@@ -407,14 +407,14 @@ onUnmounted(() => {
       class="fixed inset-x-0 top-0 h-[38px]"
       data-tauri-drag-region
     />
-    <Loader2 class="h-5 w-5 animate-spin text-[#1d4ed8]" />
+    <Loader2 class="h-5 w-5 animate-spin text-mc-violet-soft" />
   </div>
 
   <ServerLoginView v-else-if="store.isDesktop && store.authState === 'login_required'" />
 
   <div
     v-else
-    class="flex h-dvh w-screen overflow-hidden bg-white text-[#141413]"
+    class="flex h-dvh w-screen overflow-hidden bg-mc-canvas text-mc-ink"
     :class="[
       isResizingSplit ? 'select-none cursor-row-resize' : '',
       store.isMobileViewport ? 'flex-col' : '',
@@ -423,25 +423,25 @@ onUnmounted(() => {
     <template v-if="store.isMobileViewport">
       <header
         v-if="!store.mobileReaderOpen"
-        class="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[#e5e5e0] bg-[#f6f6f3] px-2.5"
+        class="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-mc-hairline-dark bg-mc-primary px-3 text-white"
         data-testid="mobile-top-bar"
       >
-        <div class="flex min-w-0 items-center gap-1.5">
+        <div class="flex min-w-0 items-center gap-2">
           <button
             type="button"
-            class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#141413] hover:bg-[#e8e8e2]"
+            class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[8px] text-white/85 hover:bg-white/10 hover:text-white"
             aria-label="Open navigation"
             data-testid="mobile-menu-button"
             @click="store.mobileNavOpen = true"
           >
             <Menu class="h-5 w-5" />
           </button>
-          <span class="truncate text-[15px] font-semibold tracking-tight text-[#141413]">
+          <span class="truncate text-[16px] mc-w-display tracking-[-0.02em] text-white">
             {{ mobileHeaderTitle }}
           </span>
           <span
             v-if="store.activeFolder === 'inbox' && store.totalInboxUnread > 0"
-            class="shrink-0 rounded-full bg-[#1d4ed8] px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums text-white"
+            class="shrink-0 rounded-[4px] bg-mc-violet-soft px-1.5 py-0.5 text-[11px] mc-w-cap tabular-nums text-mc-primary"
           >
             {{ store.totalInboxUnread }}
           </span>
@@ -449,7 +449,7 @@ onUnmounted(() => {
 
         <button
           type="button"
-          class="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#141413] px-3 text-[12.5px] font-medium text-white hover:bg-[#2a2a28]"
+          class="inline-flex h-10 items-center gap-1.5 rounded-full bg-mc-violet-soft px-4 text-[13px] mc-w-cap text-mc-primary hover:bg-[#d8c8fc] active:bg-[#baa0f7]"
           aria-label="Compose"
           data-testid="mobile-compose-button"
           @click="store.openNewComposer()"
@@ -471,29 +471,29 @@ onUnmounted(() => {
 
       <div
         v-if="store.mobileNavOpen"
-        class="fixed inset-0 z-40 flex bg-black/40"
+        class="fixed inset-0 z-40 flex bg-mc-primary-deep/55"
         data-testid="mobile-nav-drawer"
         @click.self="store.mobileNavOpen = false"
       >
-        <div class="h-full w-[280px] max-w-[84vw] shadow-2xl">
+        <div class="h-full w-[280px] max-w-[84vw] shadow-mc-2">
           <NavRail />
         </div>
       </div>
 
       <div
         v-if="store.mobileContextOpen && store.activeConversation"
-        class="fixed inset-0 z-40 flex items-end bg-black/40"
+        class="fixed inset-0 z-40 flex items-end bg-mc-primary-deep/50"
         data-testid="mobile-context-sheet"
         @click.self="store.mobileContextOpen = false"
       >
         <div
-          class="flex max-h-[82dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-[#e5e5e0] bg-[#fafaf8] shadow-2xl"
+          class="flex max-h-[82dvh] w-full flex-col overflow-hidden rounded-t-[16px] border-t border-mc-hairline bg-mc-canvas-soft shadow-mc-2"
         >
-          <div class="flex shrink-0 items-center justify-between border-b border-[#e5e5e0] bg-white px-4 py-3">
-            <span class="text-[14px] font-semibold text-[#141413]">Frappe Context</span>
+          <div class="flex shrink-0 items-center justify-between border-b border-mc-hairline bg-mc-canvas px-4 py-3">
+            <span class="text-[14px] mc-w-display tracking-[-0.015em] text-mc-ink">Frappe Context</span>
             <button
               type="button"
-              class="rounded-md p-1.5 text-[#5c5c57] hover:bg-[#f0f0ec]"
+              class="inline-flex h-9 w-9 items-center justify-center rounded-[8px] text-mc-ink-mute hover:bg-mc-canvas-soft hover:text-mc-ink"
               aria-label="Close context sheet"
               data-testid="mobile-context-close"
               @click="store.mobileContextOpen = false"
@@ -530,11 +530,11 @@ onUnmounted(() => {
           role="separator"
           aria-orientation="horizontal"
           aria-label="Resize reading pane"
-          class="group relative flex h-1.5 shrink-0 cursor-row-resize items-center justify-center bg-[#efefea] hover:bg-[#dbeafe] transition-colors"
+          class="group relative flex h-1.5 shrink-0 cursor-row-resize items-center justify-center bg-mc-hairline-subtle transition-colors hover:bg-mc-primary-soft"
           data-testid="split-resizer"
           @mousedown="startSplitResize"
         >
-          <span class="h-0.5 w-10 rounded-full bg-[#cfcfc8] group-hover:bg-[#1d4ed8]" />
+          <span class="h-0.5 w-10 rounded-full bg-mc-hairline group-hover:bg-mc-primary" />
         </div>
 
         <div class="flex min-h-0 flex-1 overflow-hidden" data-testid="bottom-reader-pane">
@@ -554,12 +554,12 @@ onUnmounted(() => {
 
         <div
           v-if="store.modalReaderOpen && store.activeConversation"
-          class="fixed inset-0 z-40 flex items-center justify-center bg-black/35 p-5"
+          class="fixed inset-0 z-40 flex items-center justify-center bg-mc-primary-deep/45 p-5"
           data-testid="reader-modal"
           @click.self="store.modalReaderOpen = false"
         >
           <div
-            class="flex h-[88vh] w-full max-w-[1240px] overflow-hidden rounded-xl border border-[#e5e5e0] bg-white shadow-2xl"
+            class="flex h-[88vh] w-full max-w-[1240px] overflow-hidden rounded-[16px] border border-mc-hairline bg-mc-canvas shadow-mc-2"
           >
             <ConversationReader ref="readerRef" />
             <ContextLensRail v-if="store.settings.showContextLens" />
@@ -586,26 +586,26 @@ onUnmounted(() => {
 
     <div
       v-if="store.toast"
-      class="fixed bottom-4 left-1/2 z-50 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2.5 rounded-md px-3.5 py-2 text-[12.5px] shadow-lg"
+      class="fixed bottom-4 left-1/2 z-50 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-3 rounded-[8px] px-4 py-2.5 text-[13px] shadow-mc-2"
       :class="
         store.toast.tone === 'error'
-          ? 'bg-[#991b1b] text-white'
+          ? 'bg-mc-danger text-white'
           : store.toast.tone === 'amber'
-            ? 'bg-[#92400e] text-white'
+            ? 'border border-mc-hairline-dark bg-mc-primary text-mc-violet-soft'
             : store.toast.tone === 'success'
-              ? 'bg-[#14532d] text-white'
-              : 'bg-[#141413] text-white'
+              ? 'bg-mc-teal-deep text-white'
+              : 'bg-mc-primary text-white'
       "
       role="status"
       data-testid="toast-notice"
       @mouseenter="store.pauseToastTimer()"
       @mouseleave="store.resumeToastTimer()"
     >
-      <span>{{ store.toast.message }}</span>
+      <span class="mc-w-body">{{ store.toast.message }}</span>
       <button
         v-if="store.toast.undoable"
         type="button"
-        class="rounded bg-white/15 px-2 py-0.5 text-[11.5px] font-medium hover:bg-white/25"
+        class="rounded-[6px] bg-white/15 px-2.5 py-1 text-[12px] mc-w-cap text-white hover:bg-white/25"
         data-testid="toast-undo-button"
         @click="store.undoLastTriage()"
       >
@@ -613,7 +613,7 @@ onUnmounted(() => {
       </button>
       <button
         type="button"
-        class="ml-0.5 rounded p-0.5 text-white/70 hover:bg-white/15 hover:text-white"
+        class="ml-0.5 rounded-[6px] p-1 text-white/70 hover:bg-white/15 hover:text-white"
         aria-label="Dismiss notification"
         data-testid="toast-close-button"
         @click="store.dismissToast()"

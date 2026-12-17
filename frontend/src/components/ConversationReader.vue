@@ -185,10 +185,11 @@ function buildSandboxedEmailDoc(rawHtml: string): string {
     anchor.setAttribute("rel", "noopener noreferrer");
   }
   return `<!doctype html><html><head><meta charset="utf-8"><style>
-    html,body{margin:0;padding:0;background:#ffffff;color:#242422;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:13.5px;line-height:1.55;word-break:break-word;}
-    a{color:#1d4ed8;text-decoration:underline;}
-    p{margin:0 0 0.65em 0;} p:last-child{margin-bottom:0;}
-    blockquote{margin:0.5em 0;padding-left:0.75em;border-left:2px solid #d6d6d0;color:#5c5c57;}
+    html,body{margin:0;padding:0;background:#ffffff;color:#292827;font-family:"Inter Variable",Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:14px;font-weight:460;font-variation-settings:"wght" 460;line-height:1.55;word-break:break-word;}
+    a{color:#292827;text-decoration:underline;text-underline-offset:2px;text-decoration-color:#3f3a52;}
+    a:hover{color:#1b1938;text-decoration-color:#1b1938;}
+    p{margin:0 0 0.7em 0;} p:last-child{margin-bottom:0;}
+    blockquote{margin:0.6em 0;padding-left:0.85em;border-left:2px solid #e8e4dd;color:#73706d;}
     pre,code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;}
     img{max-width:100%;height:auto;}
     table{max-width:100%;border-collapse:collapse;}
@@ -235,13 +236,13 @@ defineExpose({ focusComment });
 </script>
 
 <template>
-  <main class="flex h-full min-w-0 flex-1 flex-col bg-white" data-testid="conversation-reader">
+  <main class="flex h-full min-w-0 flex-1 flex-col bg-mc-canvas" data-testid="conversation-reader">
     <div
       v-if="!store.activeConversation"
-      class="flex flex-1 flex-col items-center justify-center text-[#5c5c57]"
+      class="flex flex-1 flex-col items-center justify-center text-mc-ink-mute"
     >
-      <p class="text-[14px] font-medium text-[#141413]">Select a conversation</p>
-      <p class="mt-1 text-[12px]">
+      <p class="text-[16px] mc-w-display tracking-[-0.015em] text-mc-ink">Select a conversation</p>
+      <p class="mt-1.5 text-[13px] text-mc-ink-mute">
         Use <kbd class="mc-key">j</kbd>/<kbd class="mc-key">k</kbd> to navigate or
         <kbd class="mc-key">⌘K</kbd> for any action.
       </p>
@@ -249,15 +250,15 @@ defineExpose({ focusComment });
 
     <template v-else>
       <header
-        class="border-b border-[#e5e5e0]"
-        :class="store.isMobileViewport ? 'px-3 py-2.5' : 'px-5 py-3'"
+        class="border-b border-mc-hairline bg-mc-canvas"
+        :class="store.isMobileViewport ? 'px-3.5 py-3' : 'px-6 py-4'"
       >
         <div class="flex items-center justify-between gap-2">
-          <div class="flex min-w-0 items-center gap-1.5">
+          <div class="flex min-w-0 items-center gap-2">
             <button
               v-if="store.isMobileViewport"
               type="button"
-              class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#141413] hover:bg-[#f0f0ec]"
+              class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[8px] text-mc-ink hover:bg-mc-canvas-soft"
               aria-label="Back to inbox"
               data-testid="mobile-reader-back"
               @click="
@@ -268,18 +269,18 @@ defineExpose({ focusComment });
               <ArrowLeft class="h-4 w-4" />
             </button>
             <span
-              class="truncate rounded bg-[#f0f0ec] px-2 py-0.5 text-[11px] font-medium text-[#5c5c57]"
-              :class="store.isMobileViewport ? 'max-w-[110px]' : 'shrink-0'"
+              class="truncate rounded-[4px] border border-mc-hairline bg-mc-canvas-soft px-2 py-0.5 text-[11.5px] mc-w-display text-mc-ink-mute"
+              :class="store.isMobileViewport ? 'max-w-[120px]' : 'shrink-0'"
             >
               {{ store.activeConversation.thread.email_account }}
             </span>
           </div>
 
-          <div class="flex shrink-0 items-center gap-0.5 md:gap-1">
+          <div class="flex shrink-0 items-center gap-1">
             <button
               type="button"
-              class="inline-flex items-center gap-1 rounded text-[12px] text-[#444440] hover:bg-[#f0f0ec]"
-              :class="store.isMobileViewport ? 'p-2' : 'px-2 py-1'"
+              class="inline-flex items-center gap-1 rounded-[8px] text-[12.5px] text-mc-ink-mute transition-colors hover:bg-mc-canvas-soft hover:text-mc-ink"
+              :class="store.isMobileViewport ? 'p-2.5' : 'px-2 py-1.5'"
               title="Archive (e)"
               aria-label="Archive"
               data-testid="action-archive"
@@ -290,8 +291,8 @@ defineExpose({ focusComment });
             </button>
             <button
               type="button"
-              class="inline-flex items-center gap-1 rounded text-[12px] text-[#444440] hover:bg-[#f0f0ec]"
-              :class="store.isMobileViewport ? 'p-2' : 'px-2 py-1'"
+              class="inline-flex items-center gap-1 rounded-[8px] text-[12.5px] text-mc-ink-mute transition-colors hover:bg-mc-canvas-soft hover:text-mc-ink"
+              :class="store.isMobileViewport ? 'p-2.5' : 'px-2 py-1.5'"
               title="Snooze (h)"
               aria-label="Snooze"
               data-testid="action-snooze"
@@ -306,7 +307,7 @@ defineExpose({ focusComment });
             <button
               v-if="!store.isMobileViewport"
               type="button"
-              class="inline-flex items-center gap-1 rounded px-2 py-1 text-[12px] text-[#444440] hover:bg-[#f0f0ec]"
+              class="inline-flex items-center gap-1 rounded-[8px] px-2 py-1.5 text-[12.5px] text-mc-ink-mute transition-colors hover:bg-mc-canvas-soft hover:text-mc-ink"
               title="Link DocType (l)"
               data-testid="action-link"
               @click="store.showLinkDialog = true"
@@ -317,7 +318,7 @@ defineExpose({ focusComment });
             <button
               v-if="!store.isMobileViewport"
               type="button"
-              class="inline-flex items-center gap-1 rounded px-2 py-1 text-[12px] text-[#444440] hover:bg-[#f0f0ec]"
+              class="inline-flex items-center gap-1 rounded-[8px] px-2 py-1.5 text-[12.5px] text-mc-ink-mute transition-colors hover:bg-mc-canvas-soft hover:text-mc-ink"
               title="Assign ToDo (t)"
               data-testid="action-todo"
               @click="store.showTodoDialog = true"
@@ -328,7 +329,7 @@ defineExpose({ focusComment });
             <button
               v-if="!store.isMobileViewport"
               type="button"
-              class="rounded p-1.5 text-[#444440] hover:bg-[#f0f0ec]"
+              class="rounded-[8px] p-1.5 text-mc-ink-mute transition-colors hover:bg-mc-canvas-soft hover:text-mc-ink"
               title="Pin (p)"
               @click="
                 store.toggleFlag(
@@ -337,12 +338,12 @@ defineExpose({ focusComment });
                 )
               "
             >
-              <Pin class="h-3.5 w-3.5" :class="store.activeConversation.thread.pinned ? 'text-[#1d4ed8]' : ''" />
+              <Pin class="h-3.5 w-3.5" :class="store.activeConversation.thread.pinned ? 'text-mc-primary' : ''" />
             </button>
             <button
               type="button"
-              class="rounded text-[#444440] hover:bg-[#f0f0ec]"
-              :class="store.isMobileViewport ? 'p-2' : 'p-1.5'"
+              class="rounded-[8px] text-mc-ink-mute transition-colors hover:bg-mc-canvas-soft hover:text-mc-ink"
+              :class="store.isMobileViewport ? 'p-2.5' : 'p-1.5'"
               title="Star (s)"
               aria-label="Star"
               @click="
@@ -354,13 +355,13 @@ defineExpose({ focusComment });
             >
               <Star
                 class="h-3.5 w-3.5"
-                :class="store.activeConversation.thread.starred ? 'fill-[#b45309] text-[#b45309]' : ''"
+                :class="store.activeConversation.thread.starred ? 'fill-mc-violet-soft text-mc-primary' : ''"
               />
             </button>
             <button
               type="button"
-              class="rounded text-[#444440] hover:bg-[#f0f0ec]"
-              :class="store.isMobileViewport ? 'p-2' : 'p-1.5'"
+              class="rounded-[8px] text-mc-ink-mute transition-colors hover:bg-mc-danger-soft hover:text-mc-danger"
+              :class="store.isMobileViewport ? 'p-2.5' : 'p-1.5'"
               title="Move to Trash (#)"
               aria-label="Move to Trash"
               @click="store.runTriage(store.activeConversation.thread.thread_id, 'trash')"
@@ -370,17 +371,17 @@ defineExpose({ focusComment });
             <button
               v-if="store.isMobileViewport && store.settings.showContextLens"
               type="button"
-              class="inline-flex items-center gap-1 rounded-md border border-[#e5e5e0] bg-[#fafaf8] px-2 py-1 text-[11.5px] font-medium text-[#141413] hover:bg-[#f0f0ec]"
+              class="inline-flex items-center gap-1 rounded-[8px] border border-mc-hairline bg-mc-canvas-soft px-2.5 py-1.5 text-[12px] mc-w-display text-mc-ink hover:border-mc-hairline-dark"
               aria-label="Open Frappe Context"
               data-testid="mobile-context-button"
               @click="store.mobileContextOpen = true"
             >
-              <Layers class="h-3.5 w-3.5 text-[#1d4ed8]" />
+              <Layers class="h-3.5 w-3.5 text-mc-primary" />
               <span v-if="contextBadgeCount > 0" class="tabular-nums">{{ contextBadgeCount }}</span>
             </button>
             <button
               type="button"
-              class="ml-0.5 inline-flex items-center gap-1 rounded-md bg-[#1d4ed8] px-2.5 py-1 text-[12px] font-medium text-white hover:bg-[#1e40af] md:ml-1"
+              class="ml-1 inline-flex items-center gap-1.5 rounded-[8px] bg-mc-primary px-3 py-1.5 text-[12.5px] mc-w-cap leading-none text-white transition-colors hover:bg-mc-primary-deep"
               data-testid="action-reply"
               @click="store.openReplyComposer(store.activeConversation.thread.thread_id)"
             >
@@ -389,7 +390,7 @@ defineExpose({ focusComment });
             </button>
             <button
               type="button"
-              class="inline-flex items-center gap-1 rounded-md border border-[#d6d6d0] bg-white px-2.5 py-1 text-[12px] font-medium text-[#141413] hover:bg-[#f0f0ec]"
+              class="inline-flex items-center gap-1.5 rounded-[8px] border border-mc-hairline-dark bg-mc-canvas px-3 py-1.5 text-[12.5px] mc-w-cap leading-none text-mc-ink transition-colors hover:bg-mc-canvas-soft"
               title="Forward (f)"
               aria-label="Forward"
               data-testid="action-forward"
@@ -402,7 +403,7 @@ defineExpose({ focusComment });
               <button
                 v-if="store.settings.readerLayout !== 'modal'"
                 type="button"
-                class="rounded p-1.5 text-[#5c5c57] hover:bg-[#f0f0ec] hover:text-[#141413]"
+                class="rounded-[8px] p-1.5 text-mc-ink-mute transition-colors hover:bg-mc-canvas-soft hover:text-mc-ink"
                 title="Open reading pane as modal"
                 data-testid="reader-pop-modal"
                 @click="
@@ -415,7 +416,7 @@ defineExpose({ focusComment });
               <template v-else>
                 <button
                   type="button"
-                  class="rounded p-1.5 text-[#5c5c57] hover:bg-[#f0f0ec] hover:text-[#141413]"
+                  class="rounded-[8px] p-1.5 text-mc-ink-mute transition-colors hover:bg-mc-canvas-soft hover:text-mc-ink"
                   title="Dock reading pane to bottom"
                   data-testid="reader-dock-bottom"
                   @click="store.updateSettings({ readerLayout: 'bottom' })"
@@ -424,7 +425,7 @@ defineExpose({ focusComment });
                 </button>
                 <button
                   type="button"
-                  class="rounded p-1.5 text-[#5c5c57] hover:bg-[#f0f0ec] hover:text-[#141413]"
+                  class="rounded-[8px] p-1.5 text-mc-ink-mute transition-colors hover:bg-mc-canvas-soft hover:text-mc-ink"
                   title="Close modal (Esc)"
                   aria-label="Close modal"
                   data-testid="reader-modal-close"
@@ -437,16 +438,16 @@ defineExpose({ focusComment });
           </div>
         </div>
 
-        <div class="mt-2 flex flex-wrap items-baseline justify-between gap-2">
+        <div class="mt-2.5 flex flex-wrap items-baseline justify-between gap-2">
           <h1
-            class="min-w-0 break-words text-[16px] font-semibold leading-snug tracking-tight text-[#141413] md:text-[17px]"
+            class="min-w-0 break-words text-[18px] mc-w-display leading-[1.2] tracking-[-0.02em] text-mc-ink md:text-[20px]"
             data-testid="reader-subject"
           >
             {{ store.activeConversation.thread.subject }}
           </h1>
           <span
             v-if="store.activeConversation.thread.claim_holder"
-            class="shrink-0 rounded bg-[#f0fdf4] px-2 py-0.5 text-[11.5px] font-medium text-[#15803d]"
+            class="shrink-0 rounded-[4px] bg-mc-teal-soft px-2 py-0.5 text-[11.5px] mc-w-display text-mc-teal-deep"
             data-testid="presence-bar"
           >
             {{ store.activeConversation.thread.claim_holder }} is
@@ -457,36 +458,36 @@ defineExpose({ focusComment });
 
       <div
         class="flex-1 overflow-y-auto"
-        :class="store.isMobileViewport ? 'px-3.5 py-3' : 'px-5 py-4'"
+        :class="store.isMobileViewport ? 'px-4 py-4' : 'px-6 py-5'"
       >
         <div
           v-if="store.activeConversation.proposals.length > 0"
-          class="mb-4 rounded-md border border-[#fde68a] bg-[#fffbeb] p-3"
+          class="mb-5 rounded-[12px] border border-mc-violet-soft/80 bg-mc-violet-tint p-4"
           data-testid="inline-proposals"
         >
-          <div class="text-[12px] font-semibold text-[#92400e]">
+          <div class="text-[12.5px] mc-w-display text-mc-primary">
             Pending agent proposals ({{ store.activeConversation.proposals.length }})
           </div>
           <div
             v-for="prop in store.activeConversation.proposals"
             :key="prop.name"
-            class="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#fde68a] pt-2 first:border-t-0 first:pt-0"
+            class="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-mc-violet-soft/45 pt-2.5 first:border-t-0 first:pt-0"
           >
-            <div class="min-w-0 text-[12.5px] text-[#78350f]">
-              <span class="font-medium">{{ prop.op_kind }}</span>
-              <span> by {{ prop.proposer_user }}: {{ prop.rationale }}</span>
+            <div class="min-w-0 text-[13px] text-mc-ink">
+              <span class="mc-w-display text-mc-primary">{{ prop.op_kind }}</span>
+              <span class="text-mc-ink-mute"> by {{ prop.proposer_user }}: {{ prop.rationale }}</span>
             </div>
             <div class="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
-                class="inline-flex items-center gap-1 rounded bg-[#15803d] px-2 py-1 text-[11.5px] font-medium text-white"
+                class="inline-flex items-center gap-1 rounded-[8px] bg-mc-teal-deep px-3 py-1.5 text-[12px] mc-w-cap leading-none text-white hover:bg-mc-teal-mid"
                 @click="store.decideProposal(prop.name, 'accept')"
               >
                 <Check class="h-3 w-3" /> Accept
               </button>
               <button
                 type="button"
-                class="inline-flex items-center gap-1 rounded border border-[#d6d6d0] bg-white px-2 py-1 text-[11.5px] text-[#444440]"
+                class="inline-flex items-center gap-1 rounded-[8px] border border-mc-hairline-dark bg-mc-canvas px-3 py-1.5 text-[12px] mc-w-cap leading-none text-mc-ink hover:bg-mc-canvas-soft"
                 @click="store.decideProposal(prop.name, 'reject')"
               >
                 <X class="h-3 w-3" /> Reject
@@ -497,60 +498,63 @@ defineExpose({ focusComment });
 
         <div
           v-if="store.activeConversation.drafts.length > 0"
-          class="mb-4 rounded-md border border-[#bfdbfe] bg-[#eff6ff] p-3"
+          class="mb-5 rounded-[12px] border border-mc-hairline bg-mc-primary-soft p-4"
           data-testid="inline-draft-banner"
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="text-[12.5px] font-medium text-[#1e3a8a]">
+            <div class="text-[13px] mc-w-display text-mc-primary">
               Unsealed draft ({{ store.activeConversation.drafts[0]?.actor_kind }} ·
               {{ store.activeConversation.drafts[0]?.draft_state }})
-              <span v-if="store.activeConversation.drafts[0]?.draft_state === 'stale'" class="ml-1 inline-flex items-center gap-1 text-[#b45309]">
+              <span
+                v-if="store.activeConversation.drafts[0]?.draft_state === 'stale'"
+                class="ml-1.5 inline-flex items-center gap-1 text-mc-danger"
+              >
                 <ShieldAlert class="h-3.5 w-3.5" /> New reply arrived
               </span>
             </div>
             <button
               type="button"
-              class="rounded bg-[#1d4ed8] px-2.5 py-1 text-[11.5px] font-medium text-white"
+              class="rounded-[8px] bg-mc-primary px-3 py-1.5 text-[12px] mc-w-cap leading-none text-white hover:bg-mc-primary-deep"
               @click="store.openReplyComposer(store.activeConversation.thread.thread_id)"
             >
               Review and seal
             </button>
           </div>
-          <p v-if="store.activeConversation.drafts[0]?.rationale" class="mt-1 text-[12px] text-[#1e40af]">
+          <p v-if="store.activeConversation.drafts[0]?.rationale" class="mt-1.5 text-[12.5px] text-mc-ink-mute">
             {{ store.activeConversation.drafts[0]?.rationale }}
           </p>
         </div>
 
-        <div class="space-y-4">
+        <div class="space-y-5">
           <article
             v-for="msg in store.activeConversation.messages"
             :key="msg.name"
-            class="border-b border-[#efefe9] pb-4 last:border-b-0"
+            class="border-b border-mc-hairline-subtle pb-5 last:border-b-0"
             :data-testid="`message-${msg.name}`"
           >
             <div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-              <div class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-                <span class="text-[13px] font-semibold text-[#141413]">
+              <div class="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <span class="text-[13.5px] mc-w-display text-mc-ink">
                   {{ msg.sender_full_name || msg.sender }}
                 </span>
-                <span class="break-all text-[11.5px] text-[#7a7a74]">&lt;{{ msg.sender }}&gt;</span>
+                <span class="break-all text-[12px] text-mc-ink-faint">&lt;{{ msg.sender }}&gt;</span>
                 <span
                   v-if="msg.sent_or_received === 'Sent'"
-                  class="rounded bg-[#f0fdf4] px-1.5 py-0.5 text-[10.5px] text-[#15803d]"
+                  class="rounded-[4px] bg-mc-teal-soft px-1.5 py-0.5 text-[11px] mc-w-display text-mc-teal-deep"
                 >
                   Sent
                 </span>
               </div>
-              <span class="shrink-0 text-[11.5px] tabular-nums text-[#7a7a74]">
+              <span class="shrink-0 text-[12px] tabular-nums text-mc-ink-faint">
                 {{ formatMessageDate(msg.communication_date) }}
               </span>
             </div>
-            <div class="mt-0.5 break-words text-[11.5px] text-[#7a7a74]">
+            <div class="mt-0.5 break-words text-[12px] text-mc-ink-mute">
               To: {{ msg.recipients }}<span v-if="msg.cc"> · Cc: {{ msg.cc }}</span>
             </div>
             <iframe
               v-if="store.isDesktop"
-              class="mt-3 block w-full border-0 bg-white"
+              class="mt-3.5 block w-full border-0 bg-mc-canvas"
               :style="{ height: `${estimateEmailFrameHeight(msg.body_html)}px` }"
               sandbox="allow-popups allow-popups-to-escape-sandbox"
               referrerpolicy="no-referrer"
@@ -559,42 +563,42 @@ defineExpose({ focusComment });
             />
             <div
               v-else
-              class="mc-mail-body mt-3"
+              class="mc-mail-body mt-3.5"
               v-html="sanitizeHtml(msg.body_html)"
             />
           </article>
         </div>
 
         <section
-          class="mt-6 rounded-md border border-[#e5e5e0] bg-[#f8f8f5] p-3.5"
+          class="mt-6 rounded-[12px] border border-mc-hairline bg-mc-canvas-soft p-4"
           data-testid="internal-comments"
         >
           <div class="flex flex-wrap items-center justify-between gap-1">
-            <div class="flex items-center gap-1.5 text-[12px] font-semibold text-[#141413]">
-              <MessageSquare class="h-3.5 w-3.5 text-[#5c5c57]" />
+            <div class="flex items-center gap-1.5 text-[13px] mc-w-display text-mc-ink">
+              <MessageSquare class="h-3.5 w-3.5 text-mc-ink-mute" />
               <span>Internal team notes</span>
             </div>
-            <span class="text-[11px] text-[#7a7a74]">Never sent to external recipients</span>
+            <span class="text-[11.5px] text-mc-ink-faint">Never sent to external recipients</span>
           </div>
 
-          <div v-if="store.activeConversation.comments.length > 0" class="mt-2.5 space-y-2">
+          <div v-if="store.activeConversation.comments.length > 0" class="mt-3 space-y-2">
             <div
               v-for="comment in store.activeConversation.comments"
               :key="comment.name"
-              class="rounded bg-white px-3 py-2 text-[12.5px] border border-[#ebebea]"
+              class="rounded-[8px] border border-mc-hairline bg-mc-canvas px-3.5 py-2.5 text-[13px]"
             >
-              <div class="flex items-center justify-between text-[11px] text-[#7a7a74]">
-                <span class="font-medium text-[#141413]">{{ comment.author_name }}</span>
+              <div class="flex items-center justify-between text-[11.5px] text-mc-ink-faint">
+                <span class="mc-w-display text-mc-ink">{{ comment.author_name }}</span>
                 <span>{{ formatMessageDate(comment.creation) }}</span>
               </div>
-              <div class="mt-1 text-[#2e2e2b]" v-html="sanitizeHtml(comment.content)" />
+              <div class="mt-1 text-mc-ink" v-html="sanitizeHtml(comment.content)" />
             </div>
           </div>
 
-          <form class="relative mt-2.5 flex gap-2" @submit.prevent="submitComment">
+          <form class="relative mt-3 flex gap-2" @submit.prevent="submitComment">
             <div
               v-if="mentionCandidates.length > 0"
-              class="absolute bottom-full left-0 z-30 mb-1 w-full max-w-[320px] rounded-lg border border-[#d6d6d0] bg-white p-1 shadow-lg"
+              class="absolute bottom-full left-0 z-30 mb-1.5 w-full max-w-[320px] rounded-[12px] border border-mc-hairline bg-mc-canvas p-1.5 shadow-mc-2"
               role="listbox"
               aria-label="Mention teammate"
               data-testid="mention-autocomplete"
@@ -605,16 +609,16 @@ defineExpose({ focusComment });
                 type="button"
                 role="option"
                 :aria-selected="idx === mentionActiveIdx"
-                class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px]"
+                class="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px]"
                 :class="
                   idx === mentionActiveIdx
-                    ? 'bg-[#eff6ff] text-[#1e3a8a]'
-                    : 'text-[#141413] hover:bg-[#f6f6f3]'
+                    ? 'bg-mc-primary-soft mc-w-display text-mc-primary'
+                    : 'text-mc-ink hover:bg-mc-canvas-soft'
                 "
                 @mousedown.prevent="insertMention(user)"
               >
-                <span class="truncate font-medium">{{ user.full_name }}</span>
-                <span class="truncate text-[11px] text-[#7a7a74]">{{ user.name }}</span>
+                <span class="truncate mc-w-display">{{ user.full_name }}</span>
+                <span class="truncate text-[11.5px] text-mc-ink-faint">{{ user.name }}</span>
               </button>
             </div>
             <input
@@ -622,13 +626,13 @@ defineExpose({ focusComment });
               v-model="commentInput"
               type="text"
               placeholder="Write an internal note with @mentions..."
-              class="min-w-0 flex-1 rounded-md border border-[#d6d6d0] bg-white px-2.5 py-1.5 text-[12.5px] focus:border-[#1d4ed8] focus:outline-none"
+              class="min-w-0 flex-1 rounded-[6px] border border-mc-hairline bg-mc-canvas px-3 py-2 text-[13px] text-mc-ink placeholder:text-mc-ink-faint focus:border-mc-primary focus:outline-none"
               data-testid="comment-input"
               @keydown="handleCommentKeydown"
             />
             <button
               type="submit"
-              class="shrink-0 rounded-md bg-[#141413] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2a2a28]"
+              class="shrink-0 rounded-[8px] bg-mc-primary px-4 py-2 text-[12.5px] mc-w-cap leading-none text-white hover:bg-mc-primary-deep"
               data-testid="comment-submit"
             >
               Post note

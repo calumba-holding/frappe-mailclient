@@ -19,29 +19,29 @@ const props = withDefaults(
 const classes = computed<string>(() => {
   const palette: Record<BadgeTheme, Record<BadgeVariant, string>> = {
     gray: {
-      solid: "bg-[#141413] text-white",
-      subtle: "bg-[#f0f0ec] text-[#444440]",
-      outline: "border border-[#d6d6d0] text-[#444440]",
+      solid: "bg-mc-primary text-white",
+      subtle: "bg-mc-canvas-soft text-mc-ink-mute border border-mc-hairline",
+      outline: "border border-mc-hairline text-mc-ink-mute",
     },
     blue: {
-      solid: "bg-[#1d4ed8] text-white",
-      subtle: "bg-[#eff6ff] text-[#1d4ed8]",
-      outline: "border border-[#93c5fd] text-[#1d4ed8]",
+      solid: "bg-mc-primary text-white",
+      subtle: "bg-mc-primary-soft text-mc-primary",
+      outline: "border border-mc-hairline-dark text-mc-primary",
     },
     green: {
-      solid: "bg-[#15803d] text-white",
-      subtle: "bg-[#f0fdf4] text-[#15803d]",
-      outline: "border border-[#86efac] text-[#15803d]",
+      solid: "bg-mc-teal-deep text-white",
+      subtle: "bg-mc-teal-soft text-mc-teal-deep",
+      outline: "border border-mc-teal-mid text-mc-teal-deep",
     },
     amber: {
-      solid: "bg-[#b45309] text-white",
-      subtle: "bg-[#fffbeb] text-[#b45309]",
-      outline: "border border-[#fcd34d] text-[#b45309]",
+      solid: "bg-mc-violet-soft text-mc-primary",
+      subtle: "bg-mc-violet-tint text-mc-primary border border-mc-violet-soft/60",
+      outline: "border border-mc-violet-soft text-mc-primary",
     },
     red: {
-      solid: "bg-[#b91c1c] text-white",
-      subtle: "bg-[#fef2f2] text-[#b91c1c]",
-      outline: "border border-[#fca5a5] text-[#b91c1c]",
+      solid: "bg-mc-danger text-white",
+      subtle: "bg-mc-danger-soft text-mc-danger",
+      outline: "border border-mc-danger-border text-mc-danger",
     },
   };
   return palette[props.theme][props.variant];
@@ -50,7 +50,7 @@ const classes = computed<string>(() => {
 
 <template>
   <span
-    class="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium leading-tight"
+    class="inline-flex items-center rounded-[4px] px-1.5 py-0.5 text-[11.5px] mc-w-display leading-tight"
     :class="classes"
   >
     {{ props.label }}

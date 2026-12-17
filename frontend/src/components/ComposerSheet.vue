@@ -153,31 +153,31 @@ onUnmounted(stopClock);
 <template>
   <div
     v-if="store.showComposer && !store.isMobileViewport && !store.composerMinimized"
-    class="fixed inset-0 z-40 bg-black/25"
+    class="fixed inset-0 z-40 bg-mc-primary-deep/40"
     data-testid="composer-backdrop"
   />
   <div
     v-if="store.showComposer"
-    class="fixed flex flex-col bg-white"
+    class="fixed flex flex-col overflow-hidden bg-mc-canvas text-mc-ink"
     :class="
       store.isMobileViewport
         ? 'inset-0 z-50 h-dvh w-full rounded-none'
         : store.composerMinimized
-          ? 'bottom-4 right-4 z-40 w-[560px] rounded-lg border border-[#d6d6d0] shadow-xl'
-          : 'left-1/2 top-1/2 z-50 h-[88vh] w-[68vw] min-w-[640px] max-w-[1200px] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-[#d6d6d0] shadow-2xl'
+          ? 'bottom-4 right-4 z-40 w-[560px] rounded-[12px] border border-mc-hairline shadow-mc-2'
+          : 'left-1/2 top-1/2 z-50 h-[88vh] w-[68vw] min-w-[640px] max-w-[1200px] -translate-x-1/2 -translate-y-1/2 rounded-[16px] border border-mc-hairline shadow-mc-2'
     "
     role="dialog"
     :aria-label="title"
     data-testid="composer-sheet"
   >
-    <div class="flex items-center justify-between border-b border-[#e5e5e0] bg-[#f6f6f3] px-4 py-2.5">
-      <div class="flex items-center gap-2">
-        <span class="text-[13px] font-semibold text-[#141413]" data-testid="composer-title">
+    <div class="flex items-center justify-between border-b border-mc-hairline-dark bg-mc-primary px-5 py-3 text-white">
+      <div class="flex items-center gap-2.5">
+        <span class="text-[14px] mc-w-display tracking-[-0.015em] text-white" data-testid="composer-title">
           {{ title }}
         </span>
         <span
           v-if="store.activeDraft?.payload_sha256"
-          class="font-mono text-[10.5px] text-[#5c5c57]"
+          class="font-mono text-[11px] text-mc-violet-soft/85"
           data-testid="draft-sha"
         >
           {{ store.activeDraft.payload_sha256.slice(0, 12) }}
@@ -187,7 +187,7 @@ onUnmounted(stopClock);
         <button
           v-if="!store.isMobileViewport"
           type="button"
-          class="rounded p-1 text-[#5c5c57] hover:bg-[#e5e5e0]"
+          class="rounded-[8px] p-1.5 text-white/75 transition-colors hover:bg-white/15 hover:text-white"
           :aria-label="store.composerMinimized ? 'Expand composer' : 'Minimize composer'"
           :title="store.composerMinimized ? 'Expand' : 'Minimize'"
           data-testid="composer-size-toggle"
@@ -198,7 +198,7 @@ onUnmounted(stopClock);
         </button>
         <button
           type="button"
-          class="rounded p-1 text-[#5c5c57] hover:bg-[#e5e5e0] disabled:opacity-40"
+          class="rounded-[8px] p-1.5 text-white/75 transition-colors hover:bg-white/15 hover:text-white disabled:opacity-40"
           aria-label="Close composer"
           :disabled="!store.composerCanClose"
           @click="store.closeComposer()"
@@ -208,14 +208,14 @@ onUnmounted(stopClock);
       </div>
     </div>
 
-    <div class="space-y-2 border-b border-[#efefe9] px-4 py-2.5 text-[12.5px]">
-      <div class="flex items-center gap-2">
-        <label class="w-14 shrink-0 text-[#7a7a74]" for="mc-from">From</label>
+    <div class="space-y-2.5 border-b border-mc-hairline-subtle px-5 py-3 text-[13px]">
+      <div class="flex items-center gap-2.5">
+        <label class="w-16 shrink-0 text-mc-ink-mute" for="mc-from">From</label>
         <select
           id="mc-from"
           v-model="account"
           :disabled="store.enabledAccounts.length === 0 || locked"
-          class="min-w-0 flex-1 rounded border border-[#e5e5e0] bg-white px-2 py-1 text-[#141413] disabled:bg-[#f6f6f3] disabled:text-[#7a7a74]"
+          class="min-w-0 flex-1 rounded-[6px] border border-mc-hairline bg-mc-canvas px-2.5 py-1.5 text-mc-ink focus:border-mc-primary focus:outline-none disabled:bg-mc-canvas-soft disabled:text-mc-ink-faint"
           data-testid="composer-account"
         >
           <option v-if="store.enabledAccounts.length === 0" value="">
@@ -226,26 +226,26 @@ onUnmounted(stopClock);
           </option>
         </select>
       </div>
-      <div class="flex items-center gap-2">
-        <label class="w-14 shrink-0 text-[#7a7a74]" for="mc-to">To</label>
+      <div class="flex items-center gap-2.5">
+        <label class="w-16 shrink-0 text-mc-ink-mute" for="mc-to">To</label>
         <input
           id="mc-to"
           v-model="toField"
           type="text"
           :readonly="locked"
           placeholder="recipient@company.com"
-          class="min-w-0 flex-1 rounded border border-[#e5e5e0] px-2 py-1 text-[#141413] focus:border-[#1d4ed8] focus:outline-none read-only:bg-[#f6f6f3]"
+          class="min-w-0 flex-1 rounded-[6px] border border-mc-hairline bg-mc-canvas px-2.5 py-1.5 text-mc-ink placeholder:text-mc-ink-faint focus:border-mc-primary focus:outline-none read-only:bg-mc-canvas-soft"
           data-testid="composer-to"
         />
       </div>
-      <div class="flex items-center gap-2">
-        <label class="w-14 shrink-0 text-[#7a7a74]" for="mc-subject">Subject</label>
+      <div class="flex items-center gap-2.5">
+        <label class="w-16 shrink-0 text-mc-ink-mute" for="mc-subject">Subject</label>
         <input
           id="mc-subject"
           v-model="subjectField"
           type="text"
           :readonly="locked"
-          class="min-w-0 flex-1 rounded border border-[#e5e5e0] px-2 py-1 text-[#141413] focus:border-[#1d4ed8] focus:outline-none read-only:bg-[#f6f6f3]"
+          class="min-w-0 flex-1 rounded-[6px] border border-mc-hairline bg-mc-canvas px-2.5 py-1.5 text-mc-ink focus:border-mc-primary focus:outline-none read-only:bg-mc-canvas-soft"
           data-testid="composer-subject"
         />
       </div>
@@ -261,7 +261,7 @@ onUnmounted(stopClock);
           ? 'Write your message...'
           : 'Write your message. Press ⌘Enter to create a human Send Seal...'
       "
-      class="w-full resize-none px-4 py-3 text-[13.5px] leading-relaxed text-[#141413] focus:outline-none read-only:bg-[#fafaf8]"
+      class="w-full resize-none bg-mc-canvas px-5 py-4 text-[14px] leading-relaxed text-mc-ink placeholder:text-mc-ink-faint focus:outline-none read-only:bg-mc-canvas-soft"
       :class="docked ? '' : 'min-h-0 flex-1'"
       data-testid="composer-body"
       @keydown.meta.enter.prevent="handleSealAndSend"
@@ -270,20 +270,20 @@ onUnmounted(stopClock);
 
     <ul
       v-if="attachments.length > 0"
-      class="flex flex-wrap gap-1.5 border-t border-[#efefe9] px-4 py-2"
+      class="flex flex-wrap gap-1.5 border-t border-mc-hairline-subtle px-5 py-2.5"
       data-testid="composer-attachments"
     >
       <li
         v-for="att in attachments"
         :key="att.name"
-        class="inline-flex max-w-full items-center gap-1 rounded border border-[#e5e5e0] bg-[#fafaf8] py-0.5 pl-2 pr-0.5 text-[12px] text-[#141413]"
+        class="inline-flex max-w-full items-center gap-1.5 rounded-[4px] border border-mc-hairline bg-mc-canvas-soft py-0.5 pl-2.5 pr-1 text-[12px] text-mc-ink"
         data-testid="composer-attachment"
       >
-        <Paperclip class="h-3 w-3 shrink-0 text-[#7a7a74]" />
+        <Paperclip class="h-3 w-3 shrink-0 text-mc-ink-faint" />
         <span class="truncate">{{ att.file_name }}</span>
         <button
           type="button"
-          class="rounded p-0.5 text-[#5c5c57] hover:bg-[#e5e5e0]"
+          class="rounded-[4px] p-0.5 text-mc-ink-mute hover:bg-mc-hairline/70 hover:text-mc-ink"
           :aria-label="`Remove attachment ${att.file_name}`"
           :disabled="locked"
           data-testid="composer-attachment-remove"
@@ -295,16 +295,27 @@ onUnmounted(stopClock);
     </ul>
 
     <div
-      class="flex flex-wrap items-center gap-2 border-t border-[#e5e5e0] bg-[#fafaf8] px-4 py-2.5"
+      class="flex flex-wrap items-center gap-2.5 border-t px-5 py-3"
       :class="[
         sendStatus || !store.isMobileViewport ? 'justify-between' : 'justify-end',
         store.isMobileViewport ? 'pb-[max(0.75rem,env(safe-area-inset-bottom))]' : '',
+        sealControls && !sendProblem
+          ? 'border-mc-teal-mid bg-mc-teal-deep text-white'
+          : sendProblem
+            ? 'border-mc-danger-border bg-mc-danger-soft text-mc-danger'
+            : 'border-mc-hairline bg-mc-canvas-soft text-mc-ink-mute',
       ]"
     >
       <div
         v-if="sendStatus"
-        class="flex min-w-0 items-center gap-2 text-[12px]"
-        :class="sendProblem ? 'text-[#b91c1c]' : 'text-[#15803d]'"
+        class="flex min-w-0 items-center gap-2 text-[12.5px] mc-w-display"
+        :class="
+          sendProblem
+            ? 'text-mc-danger'
+            : sealControls
+              ? 'text-white'
+              : 'text-mc-teal-deep'
+        "
         :role="sendProblem ? 'alert' : 'status'"
         data-testid="undo-send-bar"
       >
@@ -315,7 +326,7 @@ onUnmounted(stopClock);
           }}
         </span>
       </div>
-      <div v-else-if="!store.isMobileViewport" class="text-[11.5px] text-[#7a7a74]">
+      <div v-else-if="!store.isMobileViewport" class="text-[12px] text-mc-ink-mute">
         Human Send Seal required before outbound delivery
       </div>
 
@@ -323,7 +334,7 @@ onUnmounted(stopClock);
         <button
           v-if="canCheckSeal"
           type="button"
-          class="rounded border border-[#d6d6d0] bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#141413] disabled:opacity-50"
+          class="rounded-[8px] border border-mc-hairline-dark bg-mc-canvas px-3 py-2 text-[12.5px] mc-w-cap leading-none text-mc-ink hover:bg-mc-canvas-soft disabled:opacity-50"
           :disabled="send.phase !== 'unconfirmed'"
           data-testid="check-seal-button"
           @click="store.checkSeal()"
@@ -333,7 +344,12 @@ onUnmounted(stopClock);
         <template v-if="sealControls">
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded border border-[#d6d6d0] bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#141413] disabled:opacity-50"
+            class="inline-flex items-center gap-1.5 rounded-[8px] border px-3 py-2 text-[12.5px] mc-w-cap leading-none transition-colors disabled:opacity-50"
+            :class="
+              sendProblem
+                ? 'border-mc-hairline-dark bg-mc-canvas text-mc-ink hover:bg-mc-canvas-soft'
+                : 'border-white/30 bg-white/10 text-white hover:bg-white/20'
+            "
             :disabled="!sealActionable"
             data-testid="undo-send-button"
             @click="store.undoSend()"
@@ -342,7 +358,12 @@ onUnmounted(stopClock);
           </button>
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded bg-[#15803d] px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-50"
+            class="inline-flex items-center gap-1.5 rounded-[8px] px-4 py-2 text-[12.5px] mc-w-strong leading-none transition-colors disabled:opacity-50"
+            :class="
+              sendProblem
+                ? 'bg-mc-teal-deep text-white hover:bg-mc-teal-mid'
+                : 'bg-mc-canvas text-mc-teal-deep hover:bg-mc-canvas-soft'
+            "
             :disabled="!sealActionable"
             data-testid="send-now-button"
             @click="store.sendNow()"
@@ -353,7 +374,7 @@ onUnmounted(stopClock);
         <template v-else-if="!sendStatus">
           <button
             type="button"
-            class="rounded border border-[#d6d6d0] bg-white px-2.5 py-1.5 text-[12px] text-[#444440] disabled:opacity-50"
+            class="rounded-[8px] border border-mc-hairline-dark bg-mc-canvas px-3.5 py-2 text-[12.5px] mc-w-cap leading-none text-mc-ink transition-colors hover:bg-mc-canvas-soft disabled:opacity-50"
             data-testid="save-draft-button"
             :disabled="!editable"
             @click="handleSaveDraft"
@@ -362,7 +383,7 @@ onUnmounted(stopClock);
           </button>
           <button
             type="button"
-            class="inline-flex items-center gap-1.5 rounded bg-[#1d4ed8] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#1e40af] disabled:opacity-50"
+            class="inline-flex items-center gap-1.5 rounded-[8px] bg-mc-primary px-4 py-2 text-[12.5px] mc-w-strong leading-none text-white transition-colors hover:bg-mc-primary-deep disabled:opacity-50"
             data-testid="seal-send-button"
             :disabled="!editable"
             @click="handleSealAndSend"

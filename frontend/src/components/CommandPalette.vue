@@ -90,18 +90,18 @@ function executeSelected(idx?: number): void {
 <template>
   <div
     v-if="store.showCommandPalette"
-    class="fixed inset-0 z-50 flex items-start justify-center bg-black/25 px-3 pt-16 md:pt-24"
+    class="fixed inset-0 z-50 flex items-start justify-center bg-mc-primary-deep/40 px-3 pt-16 md:pt-24"
     data-testid="command-palette"
     @click.self="store.showCommandPalette = false"
   >
-    <div class="w-full max-w-[520px] overflow-hidden rounded-lg border border-[#d6d6d0] bg-white shadow-2xl">
-      <div class="border-b border-[#e5e5e0] px-3.5 py-2.5">
+    <div class="w-full max-w-[540px] overflow-hidden rounded-[16px] border border-mc-hairline bg-mc-canvas shadow-mc-2">
+      <div class="border-b border-mc-hairline px-4 py-3">
         <input
           ref="inputRef"
           v-model="query"
           type="text"
           placeholder="Type a command or DocType action..."
-          class="w-full text-[13.5px] text-[#141413] placeholder:text-[#7a7a74] focus:outline-none"
+          class="w-full bg-transparent text-[14px] text-mc-ink placeholder:text-mc-ink-faint focus:outline-none"
           data-testid="command-palette-input"
           @keydown.down.prevent="selectedIndex = Math.min(commands.length - 1, selectedIndex + 1)"
           @keydown.up.prevent="selectedIndex = Math.max(0, selectedIndex - 1)"
@@ -109,12 +109,16 @@ function executeSelected(idx?: number): void {
           @keydown.escape.prevent="store.showCommandPalette = false"
         />
       </div>
-      <ul class="max-h-[320px] divide-y divide-[#f2f2ee] overflow-y-auto">
+      <ul class="max-h-[340px] divide-y divide-mc-hairline-subtle overflow-y-auto p-1.5">
         <li
           v-for="(cmd, idx) in commands"
           :key="cmd.id"
-          class="flex cursor-pointer items-center justify-between px-3.5 py-2 text-[13px]"
-          :class="idx === selectedIndex ? 'bg-[#eff6ff] text-[#1d4ed8]' : 'text-[#141413] hover:bg-[#fafaf8]'"
+          class="flex cursor-pointer items-center justify-between rounded-[8px] px-3 py-2 text-[13px] transition-colors"
+          :class="
+            idx === selectedIndex
+              ? 'bg-mc-primary-soft mc-w-display text-mc-primary'
+              : 'text-mc-ink hover:bg-mc-canvas-soft'
+          "
           :data-testid="`palette-cmd-${cmd.id}`"
           @click="executeSelected(idx)"
         >

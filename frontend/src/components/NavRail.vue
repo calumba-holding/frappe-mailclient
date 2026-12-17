@@ -166,15 +166,15 @@ function unreadCountForAccount(accountName: string | null): number {
 
 <template>
   <aside
-    class="flex h-full shrink-0 flex-col border-r border-[#e5e5e0] bg-[#f6f6f3] select-none"
+    class="flex h-full shrink-0 flex-col border-r border-mc-hairline-dark bg-mc-primary text-white select-none"
     :class="
       store.isMobileViewport
         ? 'w-full'
         : isCollapsed
           ? store.isNativeMac
             ? 'w-[78px]'
-            : 'w-[56px]'
-          : 'w-[224px]'
+            : 'w-[60px]'
+          : 'w-[232px]'
     "
     data-testid="nav-rail"
   >
@@ -187,17 +187,17 @@ function unreadCountForAccount(accountName: string | null): number {
     <div
       v-if="!store.isDesktop"
       ref="switcherRef"
-      class="relative px-2 pt-2.5 pb-1"
+      class="relative px-2.5 pt-3 pb-1.5"
     >
-      <div class="flex items-center gap-1">
+      <div class="flex items-center gap-1.5">
         <button
           type="button"
-          class="flex min-w-0 flex-1 items-center rounded-lg border py-1.5 text-left"
+          class="flex min-w-0 flex-1 items-center rounded-[8px] border py-1.5 text-left transition-colors"
           :class="[
             isCollapsed ? 'justify-center px-1' : 'gap-2.5 px-2',
             menuOpen
-              ? 'border-[#e5e5e0] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.06)]'
-              : 'border-transparent hover:bg-white/75',
+              ? 'border-mc-hairline-dark bg-mc-primary-deep'
+              : 'border-transparent hover:bg-white/10',
           ]"
           :title="isCollapsed ? `${store.brandName} · ${store.currentUserFullName}` : undefined"
           :aria-expanded="menuOpen"
@@ -206,27 +206,27 @@ function unreadCountForAccount(accountName: string | null): number {
           @click="toggleMenu"
         >
           <div
-            class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#e5e5e0] bg-white"
+            class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-[8px] border border-mc-hairline-dark bg-white/10"
           >
             <img
               v-if="store.brandLogo"
               :src="resolveAsset(store.brandLogo)"
               :alt="store.brandName"
-              class="h-6 w-6 object-contain"
+              class="h-6 w-6 rounded-[4px] bg-white object-contain p-0.5"
             />
-            <Mail v-else class="h-4 w-4 text-[#1d4ed8]" />
+            <Mail v-else class="h-4 w-4 text-mc-violet-soft" />
           </div>
           <template v-if="!isCollapsed">
             <div class="min-w-0 flex-1">
-              <div class="truncate text-[13.5px] font-semibold leading-tight text-[#141413]">
+              <div class="truncate text-[14px] mc-w-display leading-tight tracking-[-0.015em] text-white">
                 {{ store.brandName }}
               </div>
-              <div class="truncate text-[11.5px] leading-tight text-[#5c5c57]">
+              <div class="truncate text-[11.5px] leading-tight text-white/70">
                 {{ store.currentUserFullName }}
               </div>
             </div>
             <ChevronDown
-              class="h-3.5 w-3.5 shrink-0 text-[#5c5c57]"
+              class="h-3.5 w-3.5 shrink-0 text-white/60 transition-transform"
               :class="menuOpen ? 'rotate-180' : ''"
             />
           </template>
@@ -235,7 +235,7 @@ function unreadCountForAccount(accountName: string | null): number {
         <button
           v-if="store.isMobileViewport"
           type="button"
-          class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#5c5c57] hover:bg-[#e8e8e2] hover:text-[#141413]"
+          class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[8px] text-white/75 hover:bg-white/10 hover:text-white"
           aria-label="Close navigation"
           data-testid="mobile-nav-close"
           @click="store.mobileNavOpen = false"
@@ -247,8 +247,8 @@ function unreadCountForAccount(accountName: string | null): number {
       <div
         v-if="menuOpen"
         role="menu"
-        class="absolute top-full z-50 rounded-xl border border-[#e5e5e0] bg-white p-1.5 shadow-lg"
-        :class="store.isMobileViewport ? 'inset-x-2' : 'left-2 w-[208px]'"
+        class="absolute top-full z-50 mt-1 rounded-[12px] border border-mc-hairline bg-mc-canvas p-1.5 text-mc-ink shadow-mc-2"
+        :class="store.isMobileViewport ? 'inset-x-2.5' : 'left-2.5 w-[216px]'"
         data-testid="app-switcher-menu"
       >
         <div
@@ -259,27 +259,27 @@ function unreadCountForAccount(accountName: string | null): number {
           <button
             type="button"
             role="menuitem"
-            class="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
-            :class="appsOpen ? 'bg-[#f4f4f0]' : ''"
+            class="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left text-[13px] text-mc-ink hover:bg-mc-canvas-soft"
+            :class="appsOpen ? 'bg-mc-canvas-soft' : ''"
             data-testid="app-switcher-apps-trigger"
             @click="appsOpen = !appsOpen"
           >
             <span class="flex items-center gap-2.5">
-              <LayoutGrid class="h-4 w-4 text-[#5c5c57]" />
+              <LayoutGrid class="h-4 w-4 text-mc-ink-mute" />
               <span>Apps</span>
             </span>
             <ChevronDown
               v-if="store.isMobileViewport"
-              class="h-3.5 w-3.5 text-[#7a7a74]"
+              class="h-3.5 w-3.5 text-mc-ink-faint"
               :class="appsOpen ? 'rotate-180' : ''"
             />
-            <ChevronRight v-else class="h-3.5 w-3.5 text-[#7a7a74]" />
+            <ChevronRight v-else class="h-3.5 w-3.5 text-mc-ink-faint" />
           </button>
 
           <div
             v-if="appsOpen && store.isMobileViewport"
             role="menu"
-            class="mt-1 space-y-0.5 border-l border-[#e5e5e0] pl-2"
+            class="mt-1 space-y-0.5 border-l border-mc-hairline pl-2"
             data-testid="app-switcher-apps-list"
           >
             <a
@@ -287,18 +287,18 @@ function unreadCountForAccount(accountName: string | null): number {
               :key="`m:${app.name}:${app.route}`"
               :href="resolveAsset(app.route)"
               role="menuitem"
-              class="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-[12.5px] text-[#141413] hover:bg-[#f4f4f0]"
-              :class="app.name === 'mailclient' ? 'bg-[#f6f6f3] font-medium' : ''"
+              class="flex items-center gap-2.5 rounded-[8px] px-2 py-1.5 text-[12.5px] text-mc-ink hover:bg-mc-canvas-soft"
+              :class="app.name === 'mailclient' ? 'bg-mc-primary-soft mc-w-display text-mc-primary' : ''"
               :data-testid="`app-switch-${app.name}`"
               @click="handleAppRouteClick($event, app.route, app.name)"
             >
               <img
                 :src="resolveAsset(app.logo)"
                 :alt="app.title"
-                class="h-4 w-4 shrink-0 rounded object-contain"
+                class="h-4 w-4 shrink-0 rounded-[4px] object-contain"
               />
               <span class="min-w-0 flex-1 truncate">{{ app.title }}</span>
-              <Check v-if="app.name === 'mailclient'" class="h-3.5 w-3.5 shrink-0 text-[#1d4ed8]" />
+              <Check v-if="app.name === 'mailclient'" class="h-3.5 w-3.5 shrink-0 text-mc-teal-mid" />
             </a>
           </div>
 
@@ -308,7 +308,7 @@ function unreadCountForAccount(accountName: string | null): number {
           >
             <div
               role="menu"
-              class="w-[224px] rounded-xl border border-[#e5e5e0] bg-white p-1.5 shadow-lg"
+              class="w-[228px] rounded-[12px] border border-mc-hairline bg-mc-canvas p-1.5 text-mc-ink shadow-mc-2"
               data-testid="app-switcher-apps-list"
             >
               <a
@@ -316,18 +316,18 @@ function unreadCountForAccount(accountName: string | null): number {
                 :key="`${app.name}:${app.route}`"
                 :href="resolveAsset(app.route)"
                 role="menuitem"
-                class="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
-                :class="app.name === 'mailclient' ? 'bg-[#f6f6f3] font-medium' : ''"
+                class="flex items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-[13px] text-mc-ink hover:bg-mc-canvas-soft"
+                :class="app.name === 'mailclient' ? 'bg-mc-primary-soft mc-w-display text-mc-primary' : ''"
                 :data-testid="`app-switch-${app.name}`"
                 @click="handleAppRouteClick($event, app.route, app.name)"
               >
                 <img
                   :src="resolveAsset(app.logo)"
                   :alt="app.title"
-                  class="h-5 w-5 shrink-0 rounded object-contain"
+                  class="h-5 w-5 shrink-0 rounded-[4px] object-contain"
                 />
                 <span class="min-w-0 flex-1 truncate">{{ app.title }}</span>
-                <Check v-if="app.name === 'mailclient'" class="h-3.5 w-3.5 shrink-0 text-[#1d4ed8]" />
+                <Check v-if="app.name === 'mailclient'" class="h-3.5 w-3.5 shrink-0 text-mc-teal-mid" />
               </a>
             </div>
           </div>
@@ -336,11 +336,11 @@ function unreadCountForAccount(accountName: string | null): number {
         <a
           :href="resolveAsset('/app')"
           role="menuitem"
-          class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          class="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[13px] text-mc-ink hover:bg-mc-canvas-soft"
           data-testid="app-switcher-desk"
           @click="handleAppRouteClick($event, '/app')"
         >
-          <ExternalLink class="h-4 w-4 text-[#5c5c57]" />
+          <ExternalLink class="h-4 w-4 text-mc-ink-mute" />
           <span>Frappe Desk</span>
         </a>
 
@@ -348,12 +348,12 @@ function unreadCountForAccount(accountName: string | null): number {
           v-if="!store.isMobileViewport"
           type="button"
           role="menuitem"
-          class="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          class="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left text-[13px] text-mc-ink hover:bg-mc-canvas-soft"
           data-testid="app-switcher-shortcuts"
           @click="openShortcutsFromMenu"
         >
           <span class="flex items-center gap-2.5">
-            <Keyboard class="h-4 w-4 text-[#5c5c57]" />
+            <Keyboard class="h-4 w-4 text-mc-ink-mute" />
             <span>Shortcuts</span>
           </span>
           <kbd class="mc-key">⌘K</kbd>
@@ -362,43 +362,42 @@ function unreadCountForAccount(accountName: string | null): number {
         <button
           type="button"
           role="menuitem"
-          class="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          class="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left text-[13px] text-mc-ink hover:bg-mc-canvas-soft"
           data-testid="app-switcher-settings"
           @click="openSettingsFromMenu"
         >
           <span class="flex items-center gap-2.5">
-            <Settings class="h-4 w-4 text-[#5c5c57]" />
+            <Settings class="h-4 w-4 text-mc-ink-mute" />
             <span>Settings</span>
           </span>
           <kbd v-if="!store.isMobileViewport" class="mc-key">,</kbd>
         </button>
 
-        <div class="my-1 border-t border-[#efefe9]" />
+        <div class="my-1 border-t border-mc-hairline-subtle" />
 
         <button
           type="button"
           role="menuitem"
-          class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          class="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[13px] text-mc-ink hover:bg-mc-canvas-soft"
           data-testid="app-switcher-logout"
           @click="store.logout()"
         >
-          <LogOut class="h-4 w-4 text-[#5c5c57]" />
+          <LogOut class="h-4 w-4 text-mc-ink-mute" />
           <span>Log out</span>
         </button>
       </div>
     </div>
 
     <div
-      class="flex items-center gap-1.5 pb-2"
+      class="flex items-center gap-2 pb-2.5 pt-1"
       :class="[
-        isCollapsed && store.isNativeMac ? 'px-4' : 'px-2',
-        store.isDesktop ? 'pt-1' : '',
+        isCollapsed && store.isNativeMac ? 'px-4' : 'px-2.5',
       ]"
     >
       <button
         type="button"
-        class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[#141413] py-1.5 text-[12px] font-medium text-white hover:bg-[#2a2a28]"
-        :class="isCollapsed ? 'px-0' : 'px-2.5'"
+        class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-mc-violet-soft py-2 text-[13px] mc-w-cap leading-none text-mc-primary transition-colors hover:bg-[#d8c8fc] active:bg-[#baa0f7]"
+        :class="isCollapsed ? 'h-9 px-0' : 'px-3.5'"
         :title="isCollapsed ? 'Compose (c)' : undefined"
         aria-label="Compose"
         data-testid="compose-button"
@@ -410,86 +409,100 @@ function unreadCountForAccount(accountName: string | null): number {
       <button
         v-if="!isCollapsed && !store.isMobileViewport"
         type="button"
-        class="inline-flex items-center justify-center rounded-md border border-[#e5e5e0] bg-white px-2 py-1.5 text-[11.5px] text-[#5c5c57] hover:border-[#cfcfc8] hover:text-[#141413]"
+        class="inline-flex h-8 items-center justify-center rounded-[8px] border border-mc-hairline-dark bg-white/5 px-2 text-[11.5px] text-white/75 transition-colors hover:bg-white/15 hover:text-white"
         title="Command palette (⌘K)"
         data-testid="open-command-palette"
         @click="store.showCommandPalette = true"
       >
-        <kbd class="mc-key border-0 bg-transparent px-0">⌘K</kbd>
+        <kbd class="mc-key-dark border-0 bg-transparent px-0">⌘K</kbd>
       </button>
     </div>
 
-    <nav class="flex-1 overflow-y-auto px-2 py-1" aria-label="Mailbox folders">
+    <nav class="flex-1 overflow-y-auto px-2.5 py-1" aria-label="Mailbox folders">
       <div class="space-y-0.5">
         <button
           v-for="item in navItems"
           :key="item.id"
           type="button"
-          class="relative flex w-full items-center rounded-md text-left text-[13px] transition-colors"
+          class="relative flex w-full items-center rounded-[8px] text-left text-[13px] transition-colors"
           :class="[
-            store.isMobileViewport ? 'py-2' : 'py-1.5',
+            store.isMobileViewport ? 'min-h-[44px] py-2.5' : 'py-1.5',
             isCollapsed ? 'justify-center px-0' : 'justify-between px-2.5',
             store.activeFolder === item.id
-              ? 'bg-white font-medium text-[#141413] shadow-[0_1px_2px_rgba(0,0,0,0.04)]'
-              : 'text-[#444440] hover:bg-[#ecece7]',
+              ? 'bg-white/15 mc-w-display text-white'
+              : 'text-white/75 hover:bg-white/10 hover:text-white',
           ]"
           :title="isCollapsed ? `${item.label} (${item.shortcut})` : undefined"
           :aria-label="item.label"
           :data-testid="`nav-${item.id}`"
           @click="selectFolder(item.id)"
         >
-          <span class="flex items-center gap-2">
-            <Inbox v-if="item.id === 'inbox'" class="h-3.5 w-3.5 text-[#5c5c57]" />
-            <Sparkles v-else-if="item.id === 'proposals'" class="h-3.5 w-3.5 text-[#b45309]" />
-            <CheckSquare v-else-if="item.id === 'todos'" class="h-3.5 w-3.5 text-[#1d4ed8]" />
-            <Clock v-else-if="item.id === 'snoozed'" class="h-3.5 w-3.5 text-[#5c5c57]" />
-            <Pin v-else-if="item.id === 'pinned'" class="h-3.5 w-3.5 text-[#5c5c57]" />
-            <Star v-else-if="item.id === 'starred'" class="h-3.5 w-3.5 text-[#5c5c57]" />
-            <Archive v-else-if="item.id === 'archived'" class="h-3.5 w-3.5 text-[#5c5c57]" />
-            <Trash2 v-else class="h-3.5 w-3.5 text-[#5c5c57]" />
+          <span class="flex items-center gap-2.5">
+            <Inbox
+              v-if="item.id === 'inbox'"
+              class="h-4 w-4"
+              :class="store.activeFolder === item.id ? 'text-mc-violet-soft' : 'text-white/60'"
+            />
+            <Sparkles
+              v-else-if="item.id === 'proposals'"
+              class="h-4 w-4 text-mc-violet-soft"
+            />
+            <CheckSquare
+              v-else-if="item.id === 'todos'"
+              class="h-4 w-4"
+              :class="store.activeFolder === item.id ? 'text-mc-violet-soft' : 'text-white/65'"
+            />
+            <Clock v-else-if="item.id === 'snoozed'" class="h-4 w-4 text-white/60" />
+            <Pin v-else-if="item.id === 'pinned'" class="h-4 w-4 text-white/60" />
+            <Star v-else-if="item.id === 'starred'" class="h-4 w-4 text-white/60" />
+            <Archive v-else-if="item.id === 'archived'" class="h-4 w-4 text-white/60" />
+            <Trash2 v-else class="h-4 w-4 text-white/60" />
             <span v-if="!isCollapsed">{{ item.label }}</span>
           </span>
           <span
             v-if="isCollapsed && item.id === 'inbox' && unreadCountForAccount(store.selectedAccount) > 0"
-            class="absolute right-1.5 top-1 h-1.5 w-1.5 rounded-full bg-[#1d4ed8]"
+            class="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-mc-violet-soft"
           />
           <span
             v-else-if="isCollapsed && item.id === 'proposals' && store.pendingProposalCount > 0"
-            class="absolute right-1.5 top-1 h-1.5 w-1.5 rounded-full bg-[#b45309]"
+            class="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-mc-violet-soft"
           />
           <span v-else-if="!isCollapsed" class="flex items-center gap-1.5">
             <span
               v-if="item.id === 'inbox' && unreadCountForAccount(store.selectedAccount) > 0"
-              class="rounded bg-[#1d4ed8] px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-white"
+              class="rounded-[4px] bg-mc-violet-soft px-1.5 py-0.5 text-[11px] mc-w-cap leading-none tabular-nums text-mc-primary"
             >
               {{ unreadCountForAccount(store.selectedAccount) }}
             </span>
             <span
               v-else-if="item.id === 'proposals' && store.pendingProposalCount > 0"
-              class="rounded bg-[#b45309] px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-white"
+              class="rounded-[4px] border border-mc-violet-soft/40 bg-mc-violet-soft/15 px-1.5 py-0.5 text-[11px] mc-w-cap leading-none tabular-nums text-mc-violet-soft"
               data-testid="proposal-count-badge"
             >
               {{ store.pendingProposalCount }}
             </span>
             <span
               v-else-if="item.id === 'todos' && store.openTodoCount > 0"
-              class="rounded bg-[#e5e5e0] px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-[#141413]"
+              class="rounded-[4px] bg-mc-teal-mid px-1.5 py-0.5 text-[11px] mc-w-cap leading-none tabular-nums text-white"
               data-testid="todo-count-badge"
             >
               {{ store.openTodoCount }}
             </span>
-            <kbd v-else-if="store.settings.showKeyboardHints && !store.isMobileViewport" class="mc-key">{{ item.shortcut }}</kbd>
+            <kbd
+              v-else-if="store.settings.showKeyboardHints && !store.isMobileViewport"
+              class="mc-key-dark"
+            >{{ item.shortcut }}</kbd>
           </span>
         </button>
       </div>
 
-      <div v-if="!isCollapsed" class="mt-5 border-t border-[#e5e5e0] pt-3">
+      <div v-if="!isCollapsed" class="mt-5 border-t border-mc-hairline-dark pt-3.5">
         <div class="flex items-center justify-between px-2.5 pb-1.5">
-          <span class="text-[11px] font-medium text-[#5c5c57]">Accounts</span>
+          <span class="text-[11.5px] mc-w-display text-white/50">Accounts</span>
           <button
             v-if="store.disabledAccounts.length > 0"
             type="button"
-            class="text-[11px] text-[#7a7a74] hover:text-[#141413] hover:underline"
+            class="text-[11px] text-white/55 hover:text-mc-violet-soft hover:underline"
             data-testid="nav-disabled-accounts-hint"
             @click="
               store.mobileNavOpen = false;
@@ -501,17 +514,17 @@ function unreadCountForAccount(accountName: string | null): number {
         </div>
         <button
           type="button"
-          class="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-[12.5px]"
+          class="flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors"
           :class="
             store.selectedAccount === null
-              ? 'bg-white font-medium text-[#141413]'
-              : 'text-[#444440] hover:bg-[#ecece7]'
+              ? 'bg-white/15 mc-w-display text-white'
+              : 'text-white/75 hover:bg-white/10 hover:text-white'
           "
           data-testid="account-all"
           @click="selectAccountFilter(null)"
         >
           <span>All Inboxes</span>
-          <span class="text-[11px] tabular-nums text-[#5c5c57]">
+          <span class="text-[11px] tabular-nums text-white/55">
             {{ unreadCountForAccount(null) }}
           </span>
         </button>
@@ -520,17 +533,17 @@ function unreadCountForAccount(accountName: string | null): number {
           v-for="acct in store.enabledAccounts"
           :key="acct.name"
           type="button"
-          class="mt-0.5 flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-[12.5px]"
+          class="mt-0.5 flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors"
           :class="
             store.selectedAccount === acct.name
-              ? 'bg-white font-medium text-[#141413]'
-              : 'text-[#444440] hover:bg-[#ecece7]'
+              ? 'bg-white/15 mc-w-display text-white'
+              : 'text-white/75 hover:bg-white/10 hover:text-white'
           "
           :data-testid="`account-${acct.name}`"
           @click="selectAccountFilter(acct.name)"
         >
           <span class="truncate" :title="acct.email_id">{{ acct.label }}</span>
-          <span class="text-[11px] tabular-nums text-[#5c5c57]">
+          <span class="text-[11px] tabular-nums text-white/55">
             {{ unreadCountForAccount(acct.name) }}
           </span>
         </button>
@@ -540,7 +553,7 @@ function unreadCountForAccount(accountName: string | null): number {
     <div
       v-if="store.isDesktop"
       ref="switcherRef"
-      class="relative border-t border-[#e5e5e0] p-2 text-[11.5px] text-[#5c5c57]"
+      class="relative border-t border-mc-hairline-dark p-2.5 text-[11.5px] text-white/70"
     >
       <div
         v-if="
@@ -549,18 +562,18 @@ function unreadCountForAccount(accountName: string | null): number {
           store.conflictSyncCount > 0 ||
           store.syncingOutbox
         "
-        class="mb-1.5"
+        class="mb-2"
       >
         <button
           type="button"
-          class="flex w-full items-center rounded-md border text-[11px] font-medium"
+          class="flex w-full items-center rounded-[8px] border text-[11.5px] mc-w-display"
           :class="[
-            store.settings.sidebarCollapsed ? 'justify-center px-1 py-1' : 'justify-between px-2 py-1',
+            store.settings.sidebarCollapsed ? 'justify-center px-1 py-1.5' : 'justify-between px-2.5 py-1.5',
             store.conflictSyncCount > 0
-              ? 'border-[#fecaca] bg-[#fef2f2] text-[#991b1b]'
+              ? 'border-mc-danger-border/50 bg-mc-danger/25 text-[#fecaca]'
               : store.isOffline
-                ? 'border-[#fde68a] bg-[#fffbeb] text-[#92400e]'
-                : 'border-[#bfdbfe] bg-[#eff6ff] text-[#1e3a8a]',
+                ? 'border-mc-violet-soft/40 bg-mc-violet-soft/15 text-mc-violet-soft'
+                : 'border-mc-teal-mid bg-mc-teal-deep text-white',
           ]"
           :title="
             store.conflictSyncCount > 0
@@ -597,19 +610,19 @@ function unreadCountForAccount(accountName: string | null): number {
         </button>
         <div
           v-if="!store.settings.sidebarCollapsed && store.conflictSyncCount > 0"
-          class="mt-1 flex gap-1"
+          class="mt-1.5 flex gap-1.5"
           data-testid="desktop-conflict-actions"
         >
           <button
             type="button"
-            class="flex-1 rounded border border-[#e5e5e0] bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-[#141413] hover:bg-[#f4f4f0]"
+            class="flex-1 rounded-[6px] border border-mc-hairline-dark bg-white/10 px-2 py-1 text-[11px] mc-w-display text-white hover:bg-white/15"
             @click="store.retrySyncConflicts()"
           >
             Retry
           </button>
           <button
             type="button"
-            class="flex-1 rounded border border-[#fecaca] bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-[#991b1b] hover:bg-[#fef2f2]"
+            class="flex-1 rounded-[6px] border border-mc-danger-border/40 bg-mc-danger/20 px-2 py-1 text-[11px] mc-w-display text-[#fecaca] hover:bg-mc-danger/35"
             @click="store.discardSyncConflicts()"
           >
             Discard
@@ -619,55 +632,55 @@ function unreadCountForAccount(accountName: string | null): number {
       <div
         v-if="menuOpen"
         role="menu"
-        class="absolute bottom-full left-2 z-50 mb-1.5 w-[208px] rounded-xl border border-[#e5e5e0] bg-white p-1.5 shadow-lg"
+        class="absolute bottom-full left-2.5 z-50 mb-1.5 w-[216px] rounded-[12px] border border-mc-hairline bg-mc-canvas p-1.5 text-mc-ink shadow-mc-2"
         data-testid="app-switcher-menu"
       >
         <a
           :href="resolveAsset('/app')"
           role="menuitem"
-          class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          class="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[13px] text-mc-ink hover:bg-mc-canvas-soft"
           data-testid="app-switcher-desk"
           @click="handleAppRouteClick($event, '/app')"
         >
-          <ExternalLink class="h-4 w-4 text-[#5c5c57]" />
+          <ExternalLink class="h-4 w-4 text-mc-ink-mute" />
           <span>Open Frappe Desk</span>
         </a>
 
         <button
           type="button"
           role="menuitem"
-          class="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          class="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left text-[13px] text-mc-ink hover:bg-mc-canvas-soft"
           data-testid="app-switcher-settings"
           @click="openSettingsFromMenu"
         >
           <span class="flex items-center gap-2.5">
-            <Settings class="h-4 w-4 text-[#5c5c57]" />
+            <Settings class="h-4 w-4 text-mc-ink-mute" />
             <span>Settings</span>
           </span>
           <kbd class="mc-key">⌘,</kbd>
         </button>
 
-        <div class="my-1 border-t border-[#efefe9]" />
+        <div class="my-1 border-t border-mc-hairline-subtle" />
 
         <button
           type="button"
           role="menuitem"
-          class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          class="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[13px] text-mc-ink hover:bg-mc-canvas-soft"
           data-testid="app-switcher-server"
           @click="openSwitchServerFromMenu"
         >
-          <Server class="h-4 w-4 shrink-0 text-[#5c5c57]" />
+          <Server class="h-4 w-4 shrink-0 text-mc-ink-mute" />
           <span class="truncate">{{ serverDisplayHost || "Switch server" }}</span>
         </button>
 
         <button
           type="button"
           role="menuitem"
-          class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[#141413] hover:bg-[#f4f4f0]"
+          class="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[13px] text-mc-ink hover:bg-mc-canvas-soft"
           data-testid="app-switcher-logout"
           @click="store.logout()"
         >
-          <LogOut class="h-4 w-4 text-[#5c5c57]" />
+          <LogOut class="h-4 w-4 text-mc-ink-mute" />
           <span>Log out</span>
         </button>
       </div>
@@ -678,12 +691,12 @@ function unreadCountForAccount(accountName: string | null): number {
       >
         <button
           type="button"
-          class="flex items-center rounded-md hover:bg-[#ecece7]"
+          class="flex items-center rounded-[8px] transition-colors hover:bg-white/10"
           :class="[
             store.settings.sidebarCollapsed
-              ? 'h-7 w-7 justify-center text-[11px] font-semibold text-[#141413]'
+              ? 'h-8 w-8 justify-center text-[12px] mc-w-cap text-white'
               : 'min-w-0 flex-1 gap-2 px-2 py-1.5 text-left',
-            menuOpen ? 'bg-white shadow-[0_1px_2px_rgba(0,0,0,0.05)]' : '',
+            menuOpen ? 'bg-white/15' : '',
           ]"
           :title="store.settings.sidebarCollapsed ? `${store.currentUserFullName} (${serverDisplayHost || 'Account'})` : undefined"
           :aria-expanded="menuOpen"
@@ -696,15 +709,15 @@ function unreadCountForAccount(accountName: string | null): number {
           </span>
           <template v-else>
             <div class="min-w-0 flex-1">
-              <div class="truncate text-[12px] font-medium leading-tight text-[#141413]" data-testid="current-user">
+              <div class="truncate text-[12.5px] mc-w-display leading-tight text-white" data-testid="current-user">
                 {{ store.currentUserFullName }}
               </div>
-              <div v-if="serverDisplayHost" class="truncate text-[10.5px] leading-tight text-[#7a7a74]">
+              <div v-if="serverDisplayHost" class="truncate text-[11px] leading-tight text-white/55">
                 {{ serverDisplayHost }}
               </div>
             </div>
             <ChevronDown
-              class="h-3.5 w-3.5 shrink-0 text-[#5c5c57]"
+              class="h-3.5 w-3.5 shrink-0 text-white/60"
               :class="menuOpen ? 'rotate-180' : ''"
             />
           </template>
@@ -712,7 +725,7 @@ function unreadCountForAccount(accountName: string | null): number {
 
         <button
           type="button"
-          class="inline-flex shrink-0 items-center justify-center rounded-md p-1.5 text-[#5c5c57] hover:bg-[#ecece7] hover:text-[#141413]"
+          class="inline-flex shrink-0 items-center justify-center rounded-[8px] p-1.5 text-white/65 hover:bg-white/10 hover:text-white"
           :title="store.settings.sidebarCollapsed ? 'Expand sidebar (⌘B)' : 'Collapse sidebar (⌘B)'"
           :aria-label="store.settings.sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'"
           data-testid="sidebar-collapse-toggle"
@@ -724,52 +737,52 @@ function unreadCountForAccount(accountName: string | null): number {
       </div>
     </div>
 
-    <div v-else class="border-t border-[#e5e5e0] p-2 text-[11.5px] text-[#5c5c57]">
+    <div v-else class="border-t border-mc-hairline-dark p-2.5 text-[11.5px] text-white/70">
       <button
         v-if="!store.isMobileViewport"
         type="button"
-        class="flex w-full items-center rounded-md py-1.5 text-[12.5px] text-[#444440] hover:bg-[#ecece7] hover:text-[#141413]"
-        :class="isCollapsed ? 'justify-center px-0' : 'justify-between px-2'"
+        class="flex w-full items-center rounded-[8px] py-1.5 text-[12.5px] text-white/75 transition-colors hover:bg-white/10 hover:text-white"
+        :class="isCollapsed ? 'justify-center px-0' : 'justify-between px-2.5'"
         :title="isCollapsed ? 'Expand sidebar (⌘B)' : 'Collapse sidebar (⌘B)'"
         :aria-label="isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'"
         data-testid="sidebar-collapse-toggle"
         @click="toggleSidebar"
       >
         <span class="flex items-center gap-2">
-          <PanelLeftOpen v-if="isCollapsed" class="h-4 w-4 text-[#5c5c57]" />
-          <PanelLeftClose v-else class="h-4 w-4 text-[#5c5c57]" />
+          <PanelLeftOpen v-if="isCollapsed" class="h-4 w-4 text-white/65" />
+          <PanelLeftClose v-else class="h-4 w-4 text-white/65" />
           <span v-if="!isCollapsed">Collapse</span>
         </span>
-        <kbd v-if="!isCollapsed && store.settings.showKeyboardHints" class="mc-key">⌘B</kbd>
+        <kbd v-if="!isCollapsed && store.settings.showKeyboardHints" class="mc-key-dark">⌘B</kbd>
       </button>
 
       <div
         v-if="!isCollapsed"
-        class="px-2"
-        :class="store.isMobileViewport ? 'py-1' : 'mt-1.5 border-t border-[#ecece7] pt-1.5'"
+        class="px-2.5"
+        :class="store.isMobileViewport ? 'py-1' : 'mt-2 border-t border-mc-hairline-dark pt-2'"
       >
         <div class="flex items-center justify-between gap-2">
-          <div class="truncate font-medium text-[#141413]" data-testid="current-user">
+          <div class="truncate text-[12px] mc-w-display text-white" data-testid="current-user">
             {{ store.currentUser }}
           </div>
           <button
             v-if="store.isMobileViewport"
             type="button"
-            class="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#e5e5e0] bg-white px-2 py-1 text-[11.5px] font-medium text-[#141413]"
+            class="inline-flex shrink-0 items-center gap-1.5 rounded-[8px] border border-mc-hairline-dark bg-white/10 px-2.5 py-1.5 text-[12px] mc-w-display text-white hover:bg-white/15"
             data-testid="mobile-nav-settings"
             @click="openSettingsFromMenu"
           >
-            <Settings class="h-3.5 w-3.5 text-[#5c5c57]" />
+            <Settings class="h-3.5 w-3.5 text-mc-violet-soft" />
             <span>Settings</span>
           </button>
         </div>
         <div
           v-if="store.settings.showKeyboardHints && !store.isMobileViewport"
-          class="mt-1.5 flex items-center justify-between whitespace-nowrap text-[11px] text-[#5c5c57]"
+          class="mt-2 flex items-center justify-between whitespace-nowrap text-[11px] text-white/55"
         >
-          <span><kbd class="mc-key">j</kbd><kbd class="mc-key ml-0.5">k</kbd> move</span>
-          <span><kbd class="mc-key">e</kbd> archive</span>
-          <span><kbd class="mc-key">h</kbd> snooze</span>
+          <span><kbd class="mc-key-dark">j</kbd><kbd class="mc-key-dark ml-0.5">k</kbd> move</span>
+          <span><kbd class="mc-key-dark">e</kbd> archive</span>
+          <span><kbd class="mc-key-dark">h</kbd> snooze</span>
         </div>
       </div>
     </div>

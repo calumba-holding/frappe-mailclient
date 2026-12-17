@@ -54,22 +54,22 @@ async function submit(): Promise<void> {
 <template>
   <div
     v-if="store.showTodoDialog"
-    class="fixed inset-0 z-50 flex items-start justify-center bg-black/25 px-3 pt-16 md:pt-24"
+    class="fixed inset-0 z-50 flex items-start justify-center bg-mc-primary-deep/40 px-3 pt-16 md:pt-24"
     data-testid="todo-assign-dialog"
     @click.self="store.showTodoDialog = false"
   >
     <form
-      class="w-full max-w-[440px] rounded-lg border border-[#d6d6d0] bg-white p-4 shadow-2xl"
+      class="w-full max-w-[460px] rounded-[16px] border border-mc-hairline bg-mc-canvas p-5 shadow-mc-2"
       @submit.prevent="submit"
     >
-      <h2 class="text-[14px] font-semibold text-[#141413]">Assign collaborative ToDo</h2>
-      <p class="mt-0.5 text-[12px] text-[#5c5c57]">
+      <h2 class="text-[16px] mc-w-display tracking-[-0.015em] text-mc-ink">Assign collaborative ToDo</h2>
+      <p class="mt-1 text-[12.5px] text-mc-ink-mute">
         Creates a native Frappe ToDo and Mail Handoff for a teammate or Agent User.
       </p>
 
-      <div class="mt-3 space-y-2.5 text-[12.5px]">
+      <div class="mt-4 space-y-3 text-[13px]">
         <div>
-          <label class="block text-[#5c5c57]" for="mc-todo-desc">Task</label>
+          <label class="block text-[12.5px] mc-w-display text-mc-ink" for="mc-todo-desc">Task</label>
           <input
             id="mc-todo-desc"
             ref="descRef"
@@ -77,35 +77,35 @@ async function submit(): Promise<void> {
             type="text"
             required
             placeholder="Verify invoice and draft follow-up"
-            class="mt-1 w-full rounded border border-[#d6d6d0] px-2.5 py-1.5 focus:border-[#1d4ed8] focus:outline-none"
+            class="mt-1 w-full rounded-[6px] border border-mc-hairline bg-mc-canvas px-3 py-2 text-mc-ink placeholder:text-mc-ink-faint focus:border-mc-primary focus:outline-none"
             data-testid="todo-description-input"
           />
         </div>
         <div>
-          <label class="block text-[#5c5c57]" for="mc-todo-user">Assign to (Frappe User)</label>
+          <label class="block text-[12.5px] mc-w-display text-mc-ink" for="mc-todo-user">Assign to (Frappe User)</label>
           <input
             id="mc-todo-user"
             v-model="assignee"
             type="text"
             required
             autocomplete="off"
-            class="mt-1 w-full rounded border border-[#d6d6d0] px-2.5 py-1.5 focus:border-[#1d4ed8] focus:outline-none"
+            class="mt-1 w-full rounded-[6px] border border-mc-hairline bg-mc-canvas px-3 py-2 text-mc-ink focus:border-mc-primary focus:outline-none"
             data-testid="todo-assignee-input"
           />
           <div
             v-if="matchingTeammates.length > 0"
-            class="mt-1.5 flex flex-wrap gap-1"
+            class="mt-2 flex flex-wrap gap-1.5"
             data-testid="todo-teammate-suggestions"
           >
             <button
               v-for="user in matchingTeammates"
               :key="user.name"
               type="button"
-              class="rounded border px-2 py-0.5 text-[11px] transition-colors"
+              class="rounded-[4px] border px-2 py-0.5 text-[11.5px] transition-colors"
               :class="
                 assignee.trim() === user.name
-                  ? 'border-[#1d4ed8] bg-[#eff6ff] font-medium text-[#1d4ed8]'
-                  : 'border-[#e5e5e0] bg-[#f6f6f3] text-[#444440] hover:border-[#cfcfc8] hover:text-[#141413]'
+                  ? 'border-mc-primary bg-mc-primary-soft mc-w-display text-mc-primary'
+                  : 'border-mc-hairline bg-mc-canvas-soft text-mc-ink-mute hover:border-mc-hairline-dark hover:text-mc-ink'
               "
               @click="assignee = user.name"
             >
@@ -113,13 +113,13 @@ async function submit(): Promise<void> {
             </button>
           </div>
         </div>
-        <div class="grid grid-cols-2 gap-2">
+        <div class="grid grid-cols-2 gap-2.5">
           <div>
-            <label class="block text-[#5c5c57]" for="mc-todo-prio">Priority</label>
+            <label class="block text-[12.5px] mc-w-display text-mc-ink" for="mc-todo-prio">Priority</label>
             <select
               id="mc-todo-prio"
               v-model="priority"
-              class="mt-1 w-full rounded border border-[#d6d6d0] bg-white px-2.5 py-1.5"
+              class="mt-1 w-full rounded-[6px] border border-mc-hairline bg-mc-canvas px-3 py-2 text-mc-ink focus:border-mc-primary focus:outline-none"
               data-testid="todo-priority-select"
             >
               <option value="High">High</option>
@@ -128,28 +128,28 @@ async function submit(): Promise<void> {
             </select>
           </div>
           <div>
-            <label class="block text-[#5c5c57]" for="mc-todo-date">Due date</label>
+            <label class="block text-[12.5px] mc-w-display text-mc-ink" for="mc-todo-date">Due date</label>
             <input
               id="mc-todo-date"
               v-model="dueDate"
               type="date"
-              class="mt-1 w-full rounded border border-[#d6d6d0] px-2.5 py-1.5"
+              class="mt-1 w-full rounded-[6px] border border-mc-hairline bg-mc-canvas px-3 py-2 text-mc-ink focus:border-mc-primary focus:outline-none"
             />
           </div>
         </div>
       </div>
 
-      <div class="mt-4 flex justify-end gap-2">
+      <div class="mt-5 flex justify-end gap-2">
         <button
           type="button"
-          class="rounded border border-[#d6d6d0] px-3 py-1.5 text-[12px]"
+          class="rounded-[8px] border border-mc-hairline-dark bg-mc-canvas px-3.5 py-2 text-[12.5px] mc-w-cap leading-none text-mc-ink hover:bg-mc-canvas-soft"
           @click="store.showTodoDialog = false"
         >
           Cancel
         </button>
         <button
           type="submit"
-          class="rounded bg-[#141413] px-3 py-1.5 text-[12px] font-medium text-white"
+          class="rounded-[8px] bg-mc-primary px-4 py-2 text-[12.5px] mc-w-strong leading-none text-white hover:bg-mc-primary-deep"
           data-testid="todo-submit-button"
         >
           Assign ToDo

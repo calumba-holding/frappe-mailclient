@@ -46,15 +46,15 @@ async function confirm(): Promise<void> {
 <template>
   <div
     v-if="store.showSnoozeDialog"
-    class="fixed inset-0 z-50 flex items-start justify-center bg-black/25 px-3 pt-20 md:pt-28"
+    class="fixed inset-0 z-50 flex items-start justify-center bg-mc-primary-deep/40 px-3 pt-20 md:pt-28"
     data-testid="snooze-dialog"
     @click.self="store.showSnoozeDialog = false"
   >
     <form
-      class="w-full max-w-[420px] rounded-lg border border-[#d6d6d0] bg-white p-4 shadow-2xl"
+      class="w-full max-w-[440px] rounded-[16px] border border-mc-hairline bg-mc-canvas p-5 shadow-mc-2"
       @submit.prevent="confirm"
     >
-      <h2 class="text-[14px] font-semibold text-[#141413]">
+      <h2 class="text-[16px] mc-w-display tracking-[-0.015em] text-mc-ink">
         {{
           store.snoozeMode === "reply_reminder"
             ? store.selectedThreadIds.length > 1
@@ -65,27 +65,27 @@ async function confirm(): Promise<void> {
               : "Snooze conversation"
         }}
       </h2>
-      <p class="mt-1 text-[12px] text-[#5c5c57]">
+      <p class="mt-1 text-[12.5px] text-mc-ink-mute">
         Type a natural time such as "tomorrow 9am", "in 2 hours", or "next monday 8:30".
       </p>
       <input
         ref="inputRef"
         v-model="text"
         type="text"
-        class="mt-3 w-full rounded-md border border-[#d6d6d0] px-3 py-2 text-[13px] focus:border-[#1d4ed8] focus:outline-none"
+        class="mt-3.5 w-full rounded-[6px] border border-mc-hairline bg-mc-canvas px-3 py-2 text-[13.5px] text-mc-ink focus:border-mc-primary focus:outline-none"
         data-testid="snooze-input"
         @keydown.escape.prevent="store.showSnoozeDialog = false"
       />
-      <div class="mt-2 text-[12px]" data-testid="snooze-preview">
-        <span v-if="parsedDate" class="font-medium text-[#15803d]">
+      <div class="mt-2 text-[12.5px]" data-testid="snooze-preview">
+        <span v-if="parsedDate" class="mc-w-display text-mc-teal-mid">
           Scheduled for {{ parsedDate.toLocaleString() }}
         </span>
-        <span v-else class="text-[#b45309]">Enter a recognizable date or time.</span>
+        <span v-else class="text-mc-ink-mute">Enter a recognizable date or time.</span>
       </div>
-      <div class="mt-4 flex justify-end gap-2">
+      <div class="mt-5 flex justify-end gap-2">
         <button
           type="button"
-          class="rounded border border-[#d6d6d0] px-3 py-1.5 text-[12px]"
+          class="rounded-[8px] border border-mc-hairline-dark bg-mc-canvas px-3.5 py-2 text-[12.5px] mc-w-cap leading-none text-mc-ink hover:bg-mc-canvas-soft"
           @click="store.showSnoozeDialog = false"
         >
           Cancel
@@ -93,7 +93,7 @@ async function confirm(): Promise<void> {
         <button
           type="submit"
           :disabled="!parsedDate"
-          class="rounded bg-[#141413] px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-40"
+          class="rounded-[8px] bg-mc-primary px-4 py-2 text-[12.5px] mc-w-strong leading-none text-white hover:bg-mc-primary-deep disabled:opacity-40"
           data-testid="snooze-confirm"
         >
           Confirm
