@@ -166,6 +166,9 @@ importers:
 
   .:
     devDependencies:
+      '@anomaly/tear':
+        specifier: 0.4.0
+        version: 0.4.0(typescript@5.9.3)(vitest@3.2.7(@types/node@22.20.7)(happy-dom@17.6.3)(jiti@2.7.0)(yaml@2.9.1))
       '@playwright/test':
         specifier: ^1.52.0
         version: 1.65.2
@@ -251,6 +254,66 @@ packages:
   '@alloc/quick-lru@5.3.0':
     resolution: {integrity: sha512-U4+70Pc5ZS9osnCBCE5Jha/ciHM+Yp+CNMNC/7HvYbNRk1Ldd+f7qO65W5qfhu/TCv+/ozljlXXe9Nj8419DMA==}
     engines: {node: '>=10'}
+
+  '@anomaly/tear-cli-darwin-arm64@0.4.0':
+    resolution: {integrity: sha512-afTnNvhKzwRfjMdGED6o/WlMFkjJWbCUjI2z8Fju3iuMxwHzJ5kUZ/qH3PFoTTx0gP17sviMFfU4YloMh3MtJQ==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@anomaly/tear-cli-darwin-x64@0.4.0':
+    resolution: {integrity: sha512-1ImBNiKexankpSis554/4bqFHM4+TOtZDKgJsilOxNhbVOf4oNUFlpODFcLdJDvTEBAM5VQhcx6vXsoNu4rkJA==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@anomaly/tear-cli-linux-arm64@0.4.0':
+    resolution: {integrity: sha512-VoxLmAoLTRtqoL8J67mP92dgcYrD79axQQ6jNC4xIEcoN25MaJ/NdTlDb3SKLl9mi6SgWUWKYqxknT2hbBLLEQ==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@anomaly/tear-cli-linux-x64@0.4.0':
+    resolution: {integrity: sha512-jzBTpsc1masrV6J4p5IB332vko6vZV2qgKeuHoR91gZh939i0VCqMh2EEHF9YRncbYrs4GyJRfkA0qeFC/d+6Q==}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@anomaly/tear-cli-win32-arm64@0.4.0':
+    resolution: {integrity: sha512-Kvtai9ag1jGT0w+2JHevfOWOz/VvwU7/CGtF5Z6ZrVDr9XLNNj28VnNQoX/fejJVbvCSiG/liuFg/lzNf2KYSA==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@anomaly/tear-cli-win32-x64@0.4.0':
+    resolution: {integrity: sha512-ExrnJG9L6pA61yYS+SocnKrBKomrvvsI4KileYFf2sP+K2HwxOA8dLk4bqGfJSfygc0ZKvp8wRWv0xPM5KVoUw==}
+    cpu: [x64]
+    os: [win32]
+
+  '@anomaly/tear@0.4.0':
+    resolution: {integrity: sha512-qn9IZvQZnnf76S7FkC0sp9VvFrze9fDb5KbexRCrid4tB4SDkvkgB5yMZdxY9A6j3rLARLb2cJ0HBzCr3b2Y/w==}
+    engines: {node: '>=18'}
+    hasBin: true
+    peerDependencies:
+      '@jest/globals': '>=29.0.0'
+      effect: ^4.0.0
+      jest: '>=29.0.0'
+      jest-environment-node: '>=29.0.0'
+      jest-runner: '>=29.0.0'
+      typescript: '>=5.0.0'
+      vitest: '>=1.0.0'
+    peerDependenciesMeta:
+      '@jest/globals':
+        optional: true
+      effect:
+        optional: true
+      jest:
+        optional: true
+      jest-environment-node:
+        optional: true
+      jest-runner:
+        optional: true
+      typescript:
+        optional: true
+      vitest:
+        optional: true
 
   '@babel/helper-string-parser@7.29.17':
     resolution: {integrity: sha512-iY5lvqFhfgMXp4o4zWads4NvQZXizBxzCoADPOgFMcMwk1XefAdBJbc9i1y94aflY57lokjOjRTa3AOOW9R7BQ==}
@@ -1695,6 +1758,35 @@ snapshots:
 
   '@alloc/quick-lru@5.3.0': {}
 
+  '@anomaly/tear-cli-darwin-arm64@0.4.0':
+    optional: true
+
+  '@anomaly/tear-cli-darwin-x64@0.4.0':
+    optional: true
+
+  '@anomaly/tear-cli-linux-arm64@0.4.0':
+    optional: true
+
+  '@anomaly/tear-cli-linux-x64@0.4.0':
+    optional: true
+
+  '@anomaly/tear-cli-win32-arm64@0.4.0':
+    optional: true
+
+  '@anomaly/tear-cli-win32-x64@0.4.0':
+    optional: true
+
+  '@anomaly/tear@0.4.0(typescript@5.9.3)(vitest@3.2.7(@types/node@22.20.7)(happy-dom@17.6.3)(jiti@2.7.0)(yaml@2.9.1))':
+    optionalDependencies:
+      '@anomaly/tear-cli-darwin-arm64': 0.4.0
+      '@anomaly/tear-cli-darwin-x64': 0.4.0
+      '@anomaly/tear-cli-linux-arm64': 0.4.0
+      '@anomaly/tear-cli-linux-x64': 0.4.0
+      '@anomaly/tear-cli-win32-arm64': 0.4.0
+      '@anomaly/tear-cli-win32-x64': 0.4.0
+      typescript: 5.9.3
+      vitest: 3.2.7(@types/node@22.20.7)(happy-dom@17.6.3)(jiti@2.7.0)(yaml@2.9.1)
+
   '@babel/helper-string-parser@7.29.17': {}
 
   '@babel/helper-validator-identifier@7.29.17': {}
@@ -2089,6 +2181,15 @@ snapshots:
       magic-string: 0.30.21
     optionalDependencies:
       vite: 6.4.6(@types/node@22.20.7)(jiti@1.21.7)(yaml@2.9.1)
+
+  '@vitest/mocker@3.2.7(vite@6.4.6(@types/node@22.20.7)(jiti@2.7.0)(yaml@2.9.1))':
+    dependencies:
+      '@vitest/spy': 3.2.7
+      estree-walker: 3.0.3
+      magic-string: 0.30.21
+    optionalDependencies:
+      vite: 6.4.6(@types/node@22.20.7)(jiti@2.7.0)(yaml@2.9.1)
+    optional: true
 
   '@vitest/pretty-format@3.2.7':
     dependencies:
@@ -2846,6 +2947,28 @@ snapshots:
       - tsx
       - yaml
 
+  vite-node@3.2.4(@types/node@22.20.7)(jiti@2.7.0)(yaml@2.9.1):
+    dependencies:
+      cac: 6.7.14
+      debug: 4.4.3
+      es-module-lexer: 1.7.0
+      pathe: 2.0.3
+      vite: 6.4.6(@types/node@22.20.7)(jiti@2.7.0)(yaml@2.9.1)
+    transitivePeerDependencies:
+      - '@types/node'
+      - jiti
+      - less
+      - lightningcss
+      - sass
+      - sass-embedded
+      - stylus
+      - sugarss
+      - supports-color
+      - terser
+      - tsx
+      - yaml
+    optional: true
+
   vite@6.4.6(@types/node@22.20.7)(jiti@1.21.7)(yaml@2.9.1):
     dependencies:
       esbuild: 0.25.12
@@ -2859,6 +2982,21 @@ snapshots:
       fsevents: 2.3.3
       jiti: 1.21.7
       yaml: 2.9.1
+
+  vite@6.4.6(@types/node@22.20.7)(jiti@2.7.0)(yaml@2.9.1):
+    dependencies:
+      esbuild: 0.25.12
+      fdir: 6.5.0(picomatch@4.0.7)
+      picomatch: 4.0.7
+      postcss: 8.5.34
+      rollup: 4.70.0
+      tinyglobby: 0.2.17
+    optionalDependencies:
+      '@types/node': 22.20.7
+      fsevents: 2.3.3
+      jiti: 2.7.0
+      yaml: 2.9.1
+    optional: true
 
   vitest@3.2.7(@types/node@22.20.7)(happy-dom@17.6.3)(jiti@1.21.7)(yaml@2.9.1):
     dependencies:
@@ -2901,6 +3039,49 @@ snapshots:
       - terser
       - tsx
       - yaml
+
+  vitest@3.2.7(@types/node@22.20.7)(happy-dom@17.6.3)(jiti@2.7.0)(yaml@2.9.1):
+    dependencies:
+      '@types/chai': 5.2.3
+      '@vitest/expect': 3.2.7
+      '@vitest/mocker': 3.2.7(vite@6.4.6(@types/node@22.20.7)(jiti@2.7.0)(yaml@2.9.1))
+      '@vitest/pretty-format': 3.2.7
+      '@vitest/runner': 3.2.7
+      '@vitest/snapshot': 3.2.7
+      '@vitest/spy': 3.2.7
+      '@vitest/utils': 3.2.7
+      chai: 5.3.3
+      debug: 4.4.3
+      expect-type: 1.4.0
+      magic-string: 0.30.21
+      pathe: 2.0.3
+      picomatch: 4.0.7
+      std-env: 3.10.0
+      tinybench: 2.9.0
+      tinyexec: 0.3.2
+      tinyglobby: 0.2.17
+      tinypool: 1.1.1
+      tinyrainbow: 2.0.0
+      vite: 6.4.6(@types/node@22.20.7)(jiti@2.7.0)(yaml@2.9.1)
+      vite-node: 3.2.4(@types/node@22.20.7)(jiti@2.7.0)(yaml@2.9.1)
+      why-is-node-running: 2.3.0
+    optionalDependencies:
+      '@types/node': 22.20.7
+      happy-dom: 17.6.3
+    transitivePeerDependencies:
+      - jiti
+      - less
+      - lightningcss
+      - msw
+      - sass
+      - sass-embedded
+      - stylus
+      - sugarss
+      - supports-color
+      - terser
+      - tsx
+      - yaml
+    optional: true
 
   vscode-uri@3.2.0: {}
 

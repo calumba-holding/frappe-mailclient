@@ -3,7 +3,7 @@
   "ignoreBinaries": ["uv"],
   "workspaces": {
     "frontend": {
-      "entry": ["src/**/*.test.ts"],
+      "entry": ["src/**/*.test.ts", "src/**/*.tear.ts"],
       "project": ["src/**/*.{ts,vue}"],
       "ignore": ["src/client/generated.ts"]
     }
