@@ -112,6 +112,22 @@ CONTRACT_SCHEMA: dict[str, Any] = {
             },
         },
         {
+            "name": "restore_sent",
+            "method": "POST",
+            "tier": "external_irreversible",
+            "description": "Preview or restore missing IMAP copies of the user's own sent mail in a human UI session.",
+            "input_schema": {
+                "type": "object",
+                "required": ["email_account"],
+                "properties": {
+                    "email_account": {"type": "string"},
+                    "action": {"type": "string", "enum": ["preview", "restore"]},
+                    "digest": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "read_imap_folder",
             "method": "POST",
             "tier": "read_only",

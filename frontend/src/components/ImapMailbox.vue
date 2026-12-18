@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { RefreshCw } from "lucide-vue-next";
 import { callMailApi, MailApiError } from "@/client/api";
 import type { EmailAccountSummary, ImapFolderName } from "@/client/types";
@@ -19,6 +19,16 @@ interface MailboxPage {
   before: number;
 }
 
+interface SentReport {
+  digest: string;
+  missing: number;
+  verified: number;
+  present: number;
+  unconfirmed: number;
+  unavailable: number;
+  ambiguous: number;
+}
+
 const props = defineProps<{ account: EmailAccountSummary; folder: ImapFolderName }>();
 const params = { email_account: props.account.name, folder: props.folder };
 const page = ref<MailboxPage | null>(null);
@@ -27,6 +37,35 @@ const error = ref("");
 const openUid = ref<number | null>(null);
 const detail = ref<{ body: string; truncated: boolean } | null>(null);
 let request = 0;
+
+const checking = ref<"preview" | "restore" | null>(null);
+const report = ref<SentReport | null>(null);
+const restoreError = ref("");
+const pending = computed(() => report.value && report.value.missing > 0 && !report.value.verified);
+const skipped = computed(() => {
+  const result = report.value;
+  return result ? result.unconfirmed + result.unavailable + result.ambiguous : 0;
+});
+
+async function checkSent(action: "preview" | "restore"): Promise<void> {
+  const digest = report.value?.digest;
+  if (checking.value || (action === "restore" && !digest)) return;
+  checking.value = action;
+  report.value = null;
+  restoreError.value = "";
+  try {
+    report.value = await callMailApi<SentReport>("restore_sent", {
+      email_account: props.account.name, action, ...(action === "restore" ? { digest } : {}),
+    });
+  } catch {
+    restoreError.value = action === "restore"
+      ? "Could not confirm all copies. Check for missing messages again."
+      : "Could not check the Sent folder. Try again later.";
+  } finally {
+    if (action === "restore") await load();
+    checking.value = null;
+  }
+}
 
 function identity() {
   return { uidvalidity: page.value?.uidvalidity, mailbox: page.value?.mailbox };
@@ -87,12 +126,39 @@ onMounted(() => load());
         <span v-if="page" class="ml-2 text-xs text-mc-ink-mute">{{ page.mailbox }}</span>
       </h2>
       <button
+        v-if="folder === 'sent' && account.enable_outgoing && !pending"
+        type="button" :disabled="loading || !!checking"
+        class="ml-auto min-h-11 shrink-0 rounded-lg border border-mc-hairline bg-mc-canvas px-3 text-xs mc-w-cap hover:bg-mc-canvas-soft disabled:opacity-60 md:min-h-8"
+        @click="checkSent('preview')"
+      >{{ checking === "restore" ? "Restoring…" : checking ? "Checking…" : "Check for missing mail" }}</button>
+      <button
         type="button" class="grid h-11 w-11 shrink-0 place-items-center rounded-lg hover:bg-mc-hairline md:h-8 md:w-8"
-        :aria-label="`Refresh ${account.name}`" :disabled="loading" @click="load()"
+        :aria-label="`Refresh ${account.name}`" :disabled="loading || !!checking" @click="load()"
       >
         <RefreshCw class="h-4 w-4" :class="{ 'animate-spin': loading }" />
       </button>
     </header>
+    <p v-if="restoreError" role="alert" class="px-6 py-4 text-mc-danger">{{ restoreError }}</p>
+    <div v-if="report" class="flex flex-wrap items-center gap-3 border-b border-mc-hairline px-4 py-3 md:px-6">
+      <div role="status" class="mr-auto">
+        <p v-if="pending">Found {{ report.missing }} missing {{ report.missing === 1 ? "copy" : "copies" }} of mail you sent. Restoring won't resend any messages.</p>
+        <p v-else-if="report.verified">Restored {{ report.verified }} to Sent.</p>
+        <p v-else>No missing copies to restore.</p>
+        <p class="mt-1 text-xs text-mc-ink-mute">
+          {{ report.present }} already in Sent.
+          <span v-if="skipped">{{ skipped }} skipped because the original or its delivery could not be verified.</span>
+        </p>
+      </div>
+      <button
+        type="button" class="min-h-11 rounded-lg px-3 text-mc-ink-mute hover:bg-mc-canvas-soft md:min-h-9"
+        @click="report = null"
+      >{{ pending ? "Cancel" : "Dismiss" }}</button>
+      <button
+        v-if="pending" type="button" :disabled="loading || !!checking"
+        class="min-h-11 rounded-lg bg-mc-primary px-4 mc-w-cap text-white hover:bg-mc-primary-deep md:min-h-9"
+        @click="checkSent('restore')"
+      >Restore to Sent</button>
+    </div>
     <p v-if="error" role="alert" class="px-6 py-4 text-mc-danger">{{ error }}</p>
     <p v-else-if="!page || !page.messages.length" role="status" class="px-6 py-4 text-mc-ink-mute">
       {{ loading ? "Loading messages…" : "No messages in this folder." }}

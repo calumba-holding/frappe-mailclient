@@ -102,6 +102,13 @@ def save_imap_sync_config(email_account: str, config: Any = None) -> dict[str, A
     )
 
 
+@frappe.whitelist(methods=["POST"])
+def restore_sent(email_account: str, action: str = "preview", digest: str = "") -> dict[str, Any]:
+    return _run_facade(
+        lambda: mail.restore_sent(email_account=email_account, action=action, digest=digest, via=_via_header())
+    )
+
+
 @frappe.whitelist()
 def read_imap_folder(
     email_account: str, folder: str, before: int = 0, uid: int = 0, uidvalidity: str = "", mailbox: str = ""

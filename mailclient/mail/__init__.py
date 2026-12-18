@@ -50,6 +50,7 @@ if TYPE_CHECKING:
         discover_imap_folders,
         list_imap_sync_configs,
         read_imap_folder,
+        restore_sent,
         save_imap_sync_config,
     )
     from mailclient.mail._core.links import (
@@ -111,6 +112,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "get_deltas_since": ("mailclient.mail._core.events", "get_deltas_since"),
     "list_imap_sync_configs": ("mailclient.mail._core.imap_sync", "list_imap_sync_configs"),
     "save_imap_sync_config": ("mailclient.mail._core.imap_sync", "save_imap_sync_config"),
+    "restore_sent": ("mailclient.mail._core.imap_sync", "restore_sent"),
     "read_imap_folder": ("mailclient.mail._core.imap_sync", "read_imap_folder"),
     "discover_imap_folders": ("mailclient.mail._core.imap_sync", "discover_imap_folders"),
     "link_doctype_to_thread": ("mailclient.mail._core.links", "link_doctype_to_thread"),
@@ -198,6 +200,7 @@ __all__ = [
     "record_event",
     "release_claim",
     "release_sealed_draft",
+    "restore_sent",
     "save_imap_sync_config",
     "save_user_settings",
     "seal_and_queue_draft",

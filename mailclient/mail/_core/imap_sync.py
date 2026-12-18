@@ -57,6 +57,7 @@ __all__ = [
     "match_inbound_split_folder",
     "read_imap_folder",
     "resolve_inbound_folder_mapping",
+    "restore_sent",
     "run_imap_backfill_batch",
     "run_imap_flag_sync",
     "run_imap_move_communication",
@@ -359,6 +360,31 @@ def _read_body(imap: Any, uid: int) -> dict[str, Any]:
         if part.get_content_type() == "text/html":
             text = html_to_plain_text(text)
     return {"body": text, "truncated": len(raw) > limit}
+
+
+def restore_sent(
+    *, email_account: str, action: str = "preview", digest: str = "", via: ActorVia = "human_ui",
+) -> dict[str, int | str]:
+    user = frappe.session.user
+    if via != "human_ui" or not user or user == "Guest" or is_agent_user(user):
+        raise PolicyDeniedError("Only human UI sessions can restore Sent copies.")
+    grant = assert_account_access(email_account, user=user, require_outgoing=True)
+    if not grant["enable_incoming"] or not grant["enabled_in_mailclient"]:
+        raise PolicyDeniedError("An enabled incoming account is required.")
+    if action not in ("preview", "restore") or (action == "restore" and not digest):
+        raise ValidationError("Check for missing Sent copies before restoring them.")
+
+    from mailclient.mail._core.sent_backfill import backfill_sent
+
+    try:
+        return backfill_sent(
+            email_account=email_account, sealed_by=user, dry_run=action == "preview",
+            expected_digest=digest if action == "restore" else None,
+        )
+    except Exception as exc:
+        if action == "restore":
+            raise ValidationError("Could not confirm all copies. Check for missing messages again.") from exc
+        raise ValidationError("Could not check the Sent folder. Try again later.") from exc
 
 
 def read_imap_folder(
