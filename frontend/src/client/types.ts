@@ -1,6 +1,7 @@
 import type { FolderState, SplitCategory } from "@/policy/triage";
 
-export type ViewFolder = FolderState | "all" | "starred" | "pinned" | "proposals" | "todos";
+export type ImapFolderName = "sent" | "junk";
+export type ViewFolder = ImapFolderName | FolderState | "all" | "starred" | "pinned" | "proposals" | "todos";
 export type ActorVia = "human_ui" | "webmcp" | "mcp";
 
 export interface EmailAccountSummary {

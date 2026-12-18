@@ -17,6 +17,8 @@ import {
   PanelLeftOpen,
   PenSquare,
   Pin,
+  Send,
+  ShieldAlert,
   Server,
   Settings,
   Sparkles,
@@ -117,12 +119,14 @@ interface NavEntry {
 
 const navItems: readonly NavEntry[] = [
   { id: "inbox", label: "Inbox", shortcut: "g i" },
+  { id: "sent", label: "Sent", shortcut: "g s" },
   { id: "proposals", label: "Proposals", shortcut: "g p" },
   { id: "todos", label: "Assigned ToDos", shortcut: "g t" },
   { id: "snoozed", label: "Snoozed", shortcut: "g z" },
   { id: "pinned", label: "Pinned", shortcut: "p" },
   { id: "starred", label: "Starred", shortcut: "s" },
   { id: "archived", label: "Archive", shortcut: "e" },
+  { id: "junk", label: "Spam", shortcut: "g j" },
   { id: "trashed", label: "Trash", shortcut: "#" },
 ];
 
@@ -456,6 +460,8 @@ function unreadCountForAccount(accountName: string | null): number {
             <Pin v-else-if="item.id === 'pinned'" class="h-4 w-4 text-white/60" />
             <Star v-else-if="item.id === 'starred'" class="h-4 w-4 text-white/60" />
             <Archive v-else-if="item.id === 'archived'" class="h-4 w-4 text-white/60" />
+            <Send v-else-if="item.id === 'sent'" class="h-4 w-4 text-white/60" />
+            <ShieldAlert v-else-if="item.id === 'junk'" class="h-4 w-4 text-white/60" />
             <Trash2 v-else class="h-4 w-4 text-white/60" />
             <span v-if="!isCollapsed">{{ item.label }}</span>
           </span>

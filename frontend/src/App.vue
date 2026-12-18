@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { Loader2, Menu, PenSquare, X } from "lucide-vue-next";
+import ImapFolder from "@/components/ImapFolder.vue";
 import NavRail from "@/components/NavRail.vue";
 import ConversationList from "@/components/ConversationList.vue";
 import ProposalLane from "@/components/ProposalLane.vue";
@@ -39,6 +40,7 @@ function handleMobileMediaChange(event: MediaQueryListEvent): void {
 }
 
 const mobileHeaderTitle = computed<string>(() => {
+  if (store.imapFolder) return store.imapFolder === "sent" ? "Sent" : "Spam";
   if (store.activeFolder === "proposals") return "Proposals";
   if (store.activeFolder === "todos") return "Assigned ToDos";
   if (store.activeFolder === "snoozed") return "Snoozed";
@@ -179,6 +181,8 @@ function handleKeydown(event: KeyboardEvent): void {
     if (chordTimeout) clearTimeout(chordTimeout);
     const key = event.key.toLowerCase();
     if (key === "i") store.activeFolder = "inbox";
+    else if (key === "s") store.activeFolder = "sent";
+    else if (key === "j") store.activeFolder = "junk";
     else if (key === "p") store.activeFolder = "proposals";
     else if (key === "t") store.activeFolder = "todos";
     else if (key === "z") store.activeFolder = "snoozed";
@@ -196,6 +200,8 @@ function handleKeydown(event: KeyboardEvent): void {
     }, 800);
     return;
   }
+
+  if (store.imapFolder && event.key !== "c" && event.key !== ",") return;
 
   const tid = store.selectedThreadId;
   const hasTarget = Boolean(tid) || store.selectedThreadIds.length > 0;
@@ -290,6 +296,12 @@ watch(
   () => store.activeFolder,
   (folder) => {
     store.clearMultiSelection();
+    if (store.imapFolder) {
+      store.selectedThreadId = null;
+      store.modalReaderOpen = false;
+      store.mobileReaderOpen = false;
+      return;
+    }
     if (folder === "proposals" && store.visibleProposals[0]) {
       void store.selectThread(store.visibleProposals[0].thread_id, undefined, false);
     } else if (folder === "todos" && store.visibleTodos[0]?.thread_id) {
@@ -460,8 +472,9 @@ onUnmounted(() => {
       </header>
 
       <div class="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="layout-mobile">
+        <ImapFolder v-if="store.imapFolder" :key="store.imapFolder" :folder="store.imapFolder" />
         <ConversationReader
-          v-if="store.mobileReaderOpen && store.activeConversation"
+          v-else-if="store.mobileReaderOpen && store.activeConversation"
           ref="readerRef"
         />
         <ProposalLane v-else-if="store.activeFolder === 'proposals'" />
@@ -511,8 +524,9 @@ onUnmounted(() => {
     <template v-else>
       <NavRail />
 
+      <ImapFolder v-if="store.imapFolder" :key="store.imapFolder" :folder="store.imapFolder" />
       <div
-        v-if="store.settings.readerLayout === 'bottom'"
+        v-else-if="store.settings.readerLayout === 'bottom'"
         ref="splitContainerRef"
         class="flex min-w-0 flex-1 flex-col overflow-hidden"
         data-testid="layout-bottom"

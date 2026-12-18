@@ -15,7 +15,7 @@ from mailclient.mail._core.triage_policy import FolderState, SplitCategory
 _log = logging.getLogger(__name__)
 
 ImapSyncMode = Literal["flags_and_triage", "full_with_splits"]
-SpecialFolderRole = Literal["archive_folder", "trash_folder", "snoozed_folder"]
+SpecialFolderRole = Literal["archive_folder", "trash_folder", "snoozed_folder", "sent_folder", "junk_folder"]
 
 SPECIAL_USE_FLAGS = frozenset(
     {"\\archive", "\\trash", "\\sent", "\\junk", "\\drafts", "\\all", "\\flagged"}
@@ -40,11 +40,18 @@ LEGACY_DEFAULT_FOLDERS: dict[str, str] = {
     "trash_folder": "Trash",
     "snoozed_folder": "Snoozed",
 }
-_ROLE_SPECIAL_USE: dict[str, str] = {"archive_folder": "\\archive", "trash_folder": "\\trash"}
+_ROLE_SPECIAL_USE: dict[str, str] = {
+    "archive_folder": "\\archive",
+    "trash_folder": "\\trash",
+    "sent_folder": "\\sent",
+    "junk_folder": "\\junk",
+}
 _ROLE_NAMES: dict[str, tuple[str, ...]] = {
     "archive_folder": ("archive", "archiv", "archives"),
     "trash_folder": ("trash", "deleted items", "deleted messages", "papierkorb"),
     "snoozed_folder": ("snoozed",),
+    "sent_folder": ("sent", "sent messages", "sent items", "gesendet", "gesendete elemente", "gesendete objekte", "send"),
+    "junk_folder": ("junk", "spam", "junk email", "junk e-mail", "junk-mail", "werbung"),
 }
 
 
@@ -177,16 +184,18 @@ def resolve_special_folder(
     role: SpecialFolderRole,
     configured: str = "",
 ) -> str:
-    """Resolve Archive/Trash/Snoozed against the server LIST (RFC 6154 SPECIAL-USE first, then name).
+    """Resolve a special folder against the server LIST (RFC 6154 SPECIAL-USE first, then name).
 
-    Returns "" when no Archive/Trash folder exists; a missing Snoozed folder is placed under the
+    Returns "" when no matching folder exists; a missing Snoozed folder is placed under the
     server's personal hierarchy (e.g. INBOX.Snoozed) so it can be created there.
     """
     selectable = _selectable(entries)
     by_lower = {e.name.lower(): e.name for e in selectable}
     wanted = configured.strip()
-    if wanted and (wanted.lower() in by_lower or wanted != LEGACY_DEFAULT_FOLDERS[role]):
-        return by_lower.get(wanted.lower(), wanted)
+    if wanted.lower() in by_lower:
+        return by_lower[wanted.lower()]
+    if wanted and role in LEGACY_DEFAULT_FOLDERS and wanted != LEGACY_DEFAULT_FOLDERS[role]:
+        return wanted
 
     special = _ROLE_SPECIAL_USE.get(role)
     if special:
@@ -222,6 +231,8 @@ def detect_special_folders(entries: list[ImapFolderEntry]) -> dict[str, Any]:
         "folders": [e.name for e in selectable],
         "suggested": {
             "inbox_folder": inbox,
+            "sent_folder": resolve_special_folder(entries, "sent_folder"),
+            "junk_folder": resolve_special_folder(entries, "junk_folder"),
             "archive_folder": resolve_special_folder(entries, "archive_folder"),
             "trash_folder": resolve_special_folder(entries, "trash_folder"),
             "snoozed_folder": resolve_special_folder(entries, "snoozed_folder"),
@@ -307,8 +318,15 @@ def imap_fetch_message_ids(imap: Any, uid_set: str) -> dict[int, str] | None:
     status, data = imap.uid("FETCH", uid_set, "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
     if status != "OK":
         return None
+    return {
+        uid: normalize_message_id(BytesHeaderParser().parsebytes(raw).get("Message-ID"))
+        for uid, raw in fetch_literals(data)
+    }
+
+
+def fetch_literals(data: Any) -> list[tuple[int, bytes]]:
     items = list(data or [])
-    out: dict[int, str] = {}
+    out: list[tuple[int, bytes]] = []
     for idx, part in enumerate(items):
         if not isinstance(part, tuple) or len(part) < 2:
             continue
@@ -320,7 +338,7 @@ def imap_fetch_message_ids(imap: Any, uid_set: str) -> dict[int, str] | None:
         if uid is None:
             continue
         raw = part[1] if isinstance(part[1], bytes) else str(part[1]).encode()
-        out[uid] = normalize_message_id(BytesHeaderParser().parsebytes(raw).get("Message-ID"))
+        out.append((uid, raw))
     return out
 
 

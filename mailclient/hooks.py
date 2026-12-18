@@ -47,3 +47,7 @@ scheduler_events = {
         ],
     },
 }
+
+extend_doctype_class = {
+    "Email Queue": ["mailclient.mail.framework.MailclientEmailQueue"],
+}

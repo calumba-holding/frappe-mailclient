@@ -32,12 +32,12 @@
         "mailclient/mail/_core/compose.py": "13d243b5bad059f293373a054ed4c8d5e4a7fecc36edfaac4462b1d68b13417e",
         "mailclient/mail/_core/triage_policy.py": "81dcf7209edacc7f2607b58fe0727fa3ad7ab8a0d31b54bf54b68310cf1b0dc5",
         "mailclient/mail/_core/conversations.py": "08a18758cc4581cd947e3770ce7695793cf65af5249f2d6aea3d81de0450cd73",
-        "mailclient/mail/http/routes.py": "286618605a7583e4b427fa85b360175f9ea00edae694989ad2baac9f7317e87b",
-        "mailclient/mail/mcp/server.py": "0d2c07b1896800bfc6efafe0146a5b0e413007c6a3c1abd5fff123d9898b328a",
+        "mailclient/mail/http/routes.py": "b64d1f6bab30343a8e3b172ad0a8eb71fddb982e4a5e1ac5869bb2632f2ef42c",
+        "mailclient/mail/mcp/server.py": "1319664ab294e001d20c8abb18b24f3f4cafdc13ed464f684c3399b4a3cc1340",
         "mailclient/mail/_core/proposals.py": "045c9162b42b44625124f910ae6dd0fb6ec95391f718c82732b19dc6889434e3",
-        "mailclient/mail/framework.py": "c044dade6c4ec8d17e194e5dd9b517f7e2b94ce41aa8260209620a0fc149bbf1",
+        "mailclient/mail/framework.py": "32f538911bf80fe8e7179dffdd0c93c43593727e0df98b31ffa30bd53a1a70c1",
         "frontend/src/policy/composerSend.ts": "0d9bbe63e2d910b582e1bef0c4e3b5c69af8680ca5b854f12115cd45973dcded",
-        "frontend/src/stores/mail.ts": "ea72268544a79e920e0dece389cdb05b36a18a49795ea31cf7655d599b3e0cd3",
+        "frontend/src/stores/mail.ts": "b6652da445abb0954b2e8450a9a9b31362eb21b1927c8c37c992fdfa83d74ebe",
         "specs/tla/GP03_SealClient.tla": "6f9a0557e4ad789cc3a2b69424f60b33630ddc870faba89a603a0f7f4d7f0109",
         "specs/tla/GP03_SealClient.cfg": "565bc6e10b26a00c302b5b19f96faab633e8cb4ca782852c3f3b4f081821583a",
         "specs/tla/GP03_SchedulerBlock.tla": "6a2d54db72ff4e2b346d55799484a78728ea49317788aa64d2bb83931190fb45",
@@ -80,7 +80,7 @@
       "tla_cfg_sha256": "4c64053aaa5bcd5d63221dcb3cfd274edb6801edf9f13235b1f91a3ecd26f426",
       "tla_broken_cfg_sha256": "8750dc260c6c86dc4bd198cf3165b2d8fb9ae272f4af272438dfe2863e9de8f0",
       "owner_files_sha256": {
-        "mailclient/mail/mcp/server.py": "0d2c07b1896800bfc6efafe0146a5b0e413007c6a3c1abd5fff123d9898b328a",
+        "mailclient/mail/mcp/server.py": "1319664ab294e001d20c8abb18b24f3f4cafdc13ed464f684c3399b4a3cc1340",
         "mailclient/mail/_core/proposals.py": "045c9162b42b44625124f910ae6dd0fb6ec95391f718c82732b19dc6889434e3",
         "frontend/src/webmcp/bridge.ts": "5841a806f8a0409d1b2dc7447ccdc8809781df3b03c83d3ce9f8a19411cff7b0"
       }

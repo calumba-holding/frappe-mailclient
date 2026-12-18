@@ -101,12 +101,31 @@ CONTRACT_SCHEMA: dict[str, Any] = {
             "name": "discover_imap_folders",
             "method": "POST",
             "tier": "read_only",
-            "description": "Probe the Email Account's IMAP server via LIST and SPECIAL-USE to detect available folders and Archive/Trash defaults.",
+            "description": "Probe the Email Account's IMAP server via LIST and SPECIAL-USE to detect available folders and special folders.",
             "input_schema": {
                 "type": "object",
                 "required": ["email_account"],
                 "properties": {
                     "email_account": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "read_imap_folder",
+            "method": "POST",
+            "tier": "read_only",
+            "description": "Browse Sent or Spam on the IMAP server in a human UI session.",
+            "input_schema": {
+                "type": "object",
+                "required": ["email_account", "folder"],
+                "properties": {
+                    "email_account": {"type": "string"},
+                    "folder": {"type": "string", "enum": ["sent", "junk"]},
+                    "before": {"type": "integer"},
+                    "uid": {"type": "integer"},
+                    "uidvalidity": {"type": "string"},
+                    "mailbox": {"type": "string"},
                 },
                 "additionalProperties": False,
             },

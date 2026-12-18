@@ -1077,7 +1077,12 @@ export const useMailStore = defineStore("mail", () => {
     return !disabledAccountSet.value.has(accountName);
   }
 
+  const imapFolder = computed(() =>
+    activeFolder.value === "sent" || activeFolder.value === "junk" ? activeFolder.value : null,
+  );
+
   const visibleConversations = computed<ConversationRow[]>(() => {
+    if (imapFolder.value) return [];
     const query = searchQuery.value.trim().toLowerCase();
     return conversations.value.filter((row) => {
       if (disabledAccountSet.value.has(row.email_account)) return false;
@@ -2720,6 +2725,7 @@ export const useMailStore = defineStore("mail", () => {
     enableAllAccounts,
     selectedAccount,
     activeFolder,
+    imapFolder,
     activeSplit,
     searchQuery,
     conversations,

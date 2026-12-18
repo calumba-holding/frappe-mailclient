@@ -1246,3 +1246,149 @@ def test_saving_config_registers_only_inbox_and_split_folders(sync_mod: tuple[An
         },
     )
     assert saved == [["INBOX", "Updates", "Billing"]]
+
+
+def test_sent_and_junk_resolve_server_names() -> None:
+    entries = [
+        ImapFolderEntry("INBOX.Send", ".", (), None),
+        ImapFolderEntry("INBOX.Spam", ".", (), None),
+    ]
+    assert resolve_special_folder(entries, "sent_folder") == "INBOX.Send"
+    assert resolve_special_folder(entries, "junk_folder") == "INBOX.Spam"
+    entries.extend([
+        ImapFolderEntry("Sent Messages", "/", (), "\\sent"),
+        ImapFolderEntry("Quarantine", "/", (), "\\junk"),
+    ])
+    detected = detect_special_folders(entries)["suggested"]
+    assert detected["sent_folder"] == "Sent Messages"
+    assert detected["junk_folder"] == "Quarantine"
+
+
+class SpecialMailbox(FakeImapClient):
+    def list(self, *_: str) -> tuple[str, list[bytes]]:
+        return "OK", [rb'(\Sent) "/" "Sent Messages"', rb'(\Junk) "." "INBOX.Spam"']
+
+    def select(self, mailbox: str, readonly: bool = False) -> tuple[str, list[bytes]]:
+        self._responses["UIDVALIDITY"] = [b"98"]
+        return super().select(mailbox, readonly)
+
+    def append(self, *args: Any) -> tuple[str, list[bytes]]:
+        self.calls.append(("APPEND", *args))
+        return ("NO" if self.fail == "APPEND" else "OK"), []
+
+    def logout(self) -> None:
+        self.calls.append(("LOGOUT",))
+
+    def uid(self, command: str, *args: str) -> tuple[str, list[Any]]:
+        self.calls.append(("UID", command, *args))
+        if command == "SEARCH":
+            return "OK", [b"42" if self.fail == "duplicate" else b""]
+        return "OK", [(b"1 (UID 42 BODY[]", b"Subject: Offer\r\n\r\nTest message"), b")"]
+
+    def fetch(self, seq: str, fields: str) -> tuple[str, list[Any]]:
+        self.calls.append(("FETCH", seq, fields))
+        return "OK", [(b"1 (BODY[HEADER.FIELDS", b"Subject: Offer\r\n\r\n"), b" UID 42)"]
+
+
+@pytest.mark.parametrize("failure", ["", "duplicate", "APPEND"])
+def test_sent_copy_after_delivery(sync_mod: Any, failure: str) -> None:
+    mod, log = sync_mod
+    imap = SpecialMailbox(fail=failure)
+    account = FakeAccount(imap, ())
+    account.name = "Support"
+    raw = b"Message-ID: <mailclient-a@frappe.local>\r\n\r\nbody"
+    mod.append_sent_copy(account, raw)
+    copies = [c for c in imap.calls if c[0] == "APPEND"]
+    assert copies == ([] if failure == "duplicate" else [("APPEND", '"Sent Messages"', "\\Seen", None, raw)])
+    assert imap.calls[-1] == ("LOGOUT",)
+    assert bool(log["errors"]) == (failure == "APPEND")
+
+
+def test_read_junk_without_marking_seen_or_importing_uids(sync_mod: Any, monkeypatch: Any) -> None:
+    mod, log = sync_mod
+    imap = SpecialMailbox()
+    account = FakeAccount(imap, ())
+    monkeypatch.setattr(mod, "assert_account_access", lambda *_a, **_kw: {"enable_incoming": True})
+    monkeypatch.setattr(mod, "is_agent_user", lambda *_: False)
+    monkeypatch.setattr(mod, "_imap_account", lambda _: ({}, account))
+    params = {"email_account": "Support", "folder": "junk", "user": "Alice"}
+    page = mod.read_imap_folder(**params)
+    assert page["messages"][0]["subject"] == "Offer"
+    assert page["messages"][0]["uid"] == 42
+    assert ("SELECT", '"INBOX.Spam"', True) in imap.calls
+    detail = mod.read_imap_folder(**params, uid=42, uidvalidity="98", mailbox="INBOX.Spam")
+    assert detail["body"] == "Test message"
+    with pytest.raises(ValidationError):
+        mod.read_imap_folder(**params, uid=42, uidvalidity="99", mailbox="INBOX.Spam")
+    assert not log["set_value"]
+    assert all("BODY.PEEK" in c[-1] for c in imap.calls if "FETCH" in c)
+    assert imap.calls.count(("LOGOUT",)) == 3
+
+
+def test_imap_browse_denies_automation_and_ungranted_accounts(sync_mod: Any, monkeypatch: Any) -> None:
+    mod, _ = sync_mod
+    from mailclient.mail._core.errors import AccountAccessDeniedError, PolicyDeniedError
+
+    def denied(*_args: Any, **_kwargs: Any) -> None:
+        raise AccountAccessDeniedError("Not granted")
+
+    monkeypatch.setattr(mod, "assert_account_access", denied)
+    monkeypatch.setattr(mod, "is_agent_user", lambda user: user == "Agent")
+    params = {"email_account": "Other", "folder": "sent"}
+    with pytest.raises(PolicyDeniedError):
+        mod.read_imap_folder(**params, user="Agent")
+    with pytest.raises(PolicyDeniedError):
+        mod.read_imap_folder(**params, user="Alice", via="mcp")
+    with pytest.raises(AccountAccessDeniedError):
+        mod.read_imap_folder(**params, user="Alice")
+
+
+def test_sent_copy_accounts_are_scoped_to_mailclient_queue(sync_mod: Any, monkeypatch: Any) -> None:
+    mod, _ = sync_mod
+    sys.modules.pop("mailclient.mail.framework", None)
+    from mailclient.mail.framework import MailclientEmailQueue
+
+    imap = SpecialMailbox()
+    account = FakeAccount(imap, ())
+    account.enable_incoming = 1
+    account.name = "Support"
+    account.append_emails_to_sent_folder = 0
+
+    class Queue:
+        def get_email_account(self, raise_error: bool = False) -> Any:
+            return account
+
+    class ExtendedQueue(MailclientEmailQueue, Queue):
+        communication = "Sent-1"
+        message_id = "mailclient-ab@frappe.local"
+
+    def exists(doctype: str, filters: dict[str, str]) -> bool:
+        return doctype == "Mail Draft" and filters == {"email_account": "Support", "sent_communication": "Sent-1"}
+
+    monkeypatch.setattr(mod.frappe.db, "exists", exists, raising=False)
+    queue = ExtendedQueue()
+    scoped = queue.get_email_account()
+    assert scoped.append_emails_to_sent_folder == 1
+    assert imap.calls == []
+    scoped.append_email_to_sent_folder("Message-ID: <mailclient-ab@frappe.local>\r\n\r\ncontent")
+    assert [call[0] for call in imap.calls].count("APPEND") == 1
+    assert not account.flags.validate_imap_pop_connection
+    assert account.append_emails_to_sent_folder == 0
+    queue.communication = "Unrelated"
+    assert queue.get_email_account() is account
+
+
+def test_sent_copy_checks_recent_headers_when_search_misses_server_copy(sync_mod: Any) -> None:
+    mod, log = sync_mod
+
+    class DelayedSearch(SpecialMailbox):
+        def fetch(self, seq: str, fields: str) -> tuple[str, list[Any]]:
+            assert "BODY.PEEK" in fields and "MESSAGE-ID" in fields
+            return "OK", [(b"1 (UID 35 BODY[HEADER.FIELDS", b"Message-ID: <mailclient-a@frappe.local>\r\n\r\n"), b")"]
+
+    imap = DelayedSearch()
+    account = FakeAccount(imap, ())
+    account.name = "Support"
+    mod.append_sent_copy(account, b"Message-ID: <mailclient-a@frappe.local>\r\n\r\nbody")
+    assert not log["errors"]
+    assert not any(c[0] == "APPEND" for c in imap.calls)

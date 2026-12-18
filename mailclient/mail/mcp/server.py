@@ -54,6 +54,8 @@ def _dispatch_tool(tool_name: str, args: dict[str, Any]) -> Any:
             config=dict(raw_cfg) if isinstance(raw_cfg, dict) else {},
             via="mcp",
         )
+    if op == "read_imap_folder":
+        return mail.read_imap_folder(email_account=str(args["email_account"]), folder=str(args["folder"]), via="mcp")
     if op == "discover_imap_folders":
         return mail.discover_imap_folders(
             email_account=str(args["email_account"]),

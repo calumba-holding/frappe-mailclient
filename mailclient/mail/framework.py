@@ -108,3 +108,35 @@ def on_todo_changed(doc: Any, method: str | None = None) -> None:
         )
     except Exception:
         frappe.log_error(title="Mailclient ToDo hook sync failed")
+
+
+class MailclientEmailQueue:
+    """Use Frappe's single post-delivery append callback with the final MIME, including attachments."""
+
+    message_id: str | None
+    communication: str | None
+
+    def get_email_account(self, raise_error: bool = False) -> Any:
+        from copy import copy
+        from functools import partial
+
+        from mailclient.mail._core.imap_sync import append_sent_copy
+
+        parent: Any = super()
+        account = parent.get_email_account(raise_error=raise_error)
+        if not (
+            account
+            and account.enable_incoming
+            and account.use_imap
+            and self.communication
+            and (self.message_id or "").strip("<>").startswith("mailclient-")
+            and frappe.db.exists("Mail Draft", {"sent_communication": self.communication, "email_account": account.name})
+        ):
+            return account
+
+        # The account is cached and shared with unrelated Frappe mail. Override only this send's copy.
+        scoped = copy(account)
+        scoped.flags = copy(account.flags)
+        scoped.append_emails_to_sent_folder = 1
+        scoped.append_email_to_sent_folder = partial(append_sent_copy, scoped)
+        return scoped

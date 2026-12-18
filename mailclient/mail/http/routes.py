@@ -103,6 +103,18 @@ def save_imap_sync_config(email_account: str, config: Any = None) -> dict[str, A
 
 
 @frappe.whitelist()
+def read_imap_folder(
+    email_account: str, folder: str, before: int = 0, uid: int = 0, uidvalidity: str = "", mailbox: str = ""
+) -> dict[str, Any]:
+    return _run_facade(
+        lambda: mail.read_imap_folder(
+            email_account=email_account, folder=folder, before=before, uid=uid,
+            uidvalidity=uidvalidity, mailbox=mailbox, via=_via_header(),
+        )
+    )
+
+
+@frappe.whitelist()
 def discover_imap_folders(email_account: str) -> dict[str, Any]:
     return _run_facade(
         lambda: mail.discover_imap_folders(

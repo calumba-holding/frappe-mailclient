@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import json
 from dataclasses import dataclass, field
+from email.parser import BytesHeaderParser, BytesParser
+from email.policy import default
 from functools import cached_property
 from typing import Any, NamedTuple
 
@@ -20,6 +22,7 @@ from mailclient.mail._core.imap_protocol import (
     decode_imap_bytes,
     default_imap_sync_config,
     detect_special_folders,
+    fetch_literals,
     imap_examine,
     imap_fetch_message_ids,
     imap_move_uid,
@@ -27,11 +30,13 @@ from mailclient.mail._core.imap_protocol import (
     match_inbound_split_folder,
     normalize_message_id,
     parse_imap_list_line,
+    quote_imap_mailbox,
     resolve_inbound_folder_mapping,
     resolve_special_folder,
     sanitize_custom_rules,
     sanitize_imap_sync_config,
 )
+from mailclient.mail._core.sanitize import html_to_plain_text
 from mailclient.mail._core.triage_policy import ActorVia, FlagActionKind, FolderState, SplitCategory
 
 IMAP_SYNC_CONFIG_KEY = "mailclient_imap_sync_config"
@@ -50,6 +55,7 @@ __all__ = [
     "get_imap_sync_config",
     "list_imap_sync_configs",
     "match_inbound_split_folder",
+    "read_imap_folder",
     "resolve_inbound_folder_mapping",
     "run_imap_backfill_batch",
     "run_imap_flag_sync",
@@ -263,6 +269,135 @@ def discover_imap_folders(
         "supports_special_use": "SPECIAL-USE" in caps,
         "suggested": detected["suggested"],
     }
+
+
+def _server_mailbox(account: Any, entries: list[ImapFolderEntry], role: SpecialFolderRole) -> str:
+    configured = str(getattr(account, "sent_folder_name", "") or "").strip() if role == "sent_folder" else ""
+    return resolve_special_folder(entries, role, configured)
+
+
+def append_sent_copy(account: Any, message: bytes | str) -> None:
+    """Called after SMTP success. IMAP failures must never trigger SMTP retries."""
+    imap = None
+    try:
+        raw = message.encode() if isinstance(message, str) else message
+        mid = normalize_message_id(BytesHeaderParser().parsebytes(raw[:16384]).get("Message-ID"))
+        local, _, domain = mid.partition("@")
+        prefix, _, token = local.partition("-")
+        if domain != "frappe.local" or prefix != "mailclient" or not token.isalnum() or not token.isascii():
+            raise ImapWritebackError("Missing or invalid outgoing Message-ID.")
+        account.flags.validate_imap_pop_connection = True
+        imap = account.get_incoming_server(in_receive=True).imap
+        if b"X-GM-EXT-1" in getattr(imap, "capabilities", ()):
+            return  # Gmail files SMTP deliveries itself.
+        folder = _server_mailbox(account, _list_folder_entries(imap), "sent_folder")
+        state = imap_examine(imap, folder) if folder else None
+        if not state:
+            raise ImapWritebackError("No accessible IMAP Sent folder.")
+        status, hits = imap.uid("SEARCH", None, "HEADER", "Message-ID", f'"<{mid}>"')
+        if status != "OK":
+            raise ImapWritebackError("Could not check for a server-side Sent copy.")
+        if any(hits or []):
+            return
+        # Stalwart can return an empty SEARCH even for a copy the SMTP server just filed.
+        if state.exists:
+            status, recent = imap.fetch(
+                f"{max(1, state.exists - 49)}:*", "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])"
+            )
+            if status != "OK":
+                raise ImapWritebackError("Could not verify recent Sent headers.")
+            if any(
+                normalize_message_id(BytesHeaderParser().parsebytes(header).get("Message-ID")) == mid
+                for _, header in fetch_literals(recent)
+            ):
+                return
+        status, _ = imap.append(quote_imap_mailbox(folder), "\\Seen", None, raw)
+        if status != "OK":
+            raise ImapWritebackError(f"APPEND to {folder} failed ({status}).")
+    except Exception:
+        frappe.log_error(title=f"IMAP Sent copy failed for {account.name}")
+    finally:
+        if imap:
+            with contextlib.suppress(Exception):
+                imap.logout()
+
+
+def _read_headers(imap: Any, count: int, before: int) -> dict[str, Any]:
+    last = min(count, before - 1) if before else count
+    if last < 1:
+        return {"messages": [], "before": 0}
+    first = max(1, last - 49)
+    status, data = imap.fetch(
+        f"{first}:{last}", "(UID BODY.PEEK[HEADER.FIELDS (FROM TO DATE SUBJECT)]<0.16384>)"
+    )
+    if status != "OK":
+        raise ValidationError("Could not load message headers.")
+    messages = []
+    for uid, raw in fetch_literals(data):
+        headers = BytesHeaderParser(policy=default).parsebytes(raw)
+        messages.append({
+            "uid": uid,
+            **{key: str(headers.get(key, "")) for key in ("subject", "from", "to", "date")},
+        })
+    return {"messages": sorted(messages, key=lambda row: row["uid"], reverse=True), "before": first if first > 1 else 0}
+
+
+def _read_body(imap: Any, uid: int) -> dict[str, Any]:
+    limit = 1024 * 1024
+    status, data = imap.uid("FETCH", str(uid), f"(UID BODY.PEEK[]<0.{limit + 1}>)")
+    raw = next((body for key, body in fetch_literals(data) if key == uid), None) if status == "OK" else None
+    if not raw:
+        raise ValidationError("Message unavailable. Refresh the folder.")
+    part = BytesParser(policy=default).parsebytes(raw[:limit]).get_body(preferencelist=("plain", "html"))
+    text = ""
+    if part is not None:
+        try:
+            text = str(part.get_content())
+        except LookupError:
+            payload = part.get_payload(decode=True)
+            text = payload.decode(errors="replace") if isinstance(payload, bytes) else ""
+        if part.get_content_type() == "text/html":
+            text = html_to_plain_text(text)
+    return {"body": text, "truncated": len(raw) > limit}
+
+
+def read_imap_folder(
+    *, email_account: str, folder: str, before: int = 0, uid: int = 0, uidvalidity: str = "",
+    mailbox: str = "", user: str | None = None, via: ActorVia = "human_ui",
+) -> dict[str, Any]:
+    """Read live Sent/Junk without mixing their UIDs into Frappe's INBOX high-water mark."""
+    resolved = user or frappe.session.user
+    if via != "human_ui" or is_agent_user(str(resolved)):
+        raise PolicyDeniedError("Only human UI sessions can browse IMAP folders.")
+    if folder not in ("sent", "junk") or uid < 0 or before < 0:
+        raise ValidationError("Invalid folder or message position.")
+    grant = assert_account_access(email_account, user=resolved)
+    account = _imap_account(email_account)
+    if not account or not grant["enable_incoming"]:
+        raise ValidationError("Incoming IMAP is not enabled for this account.")
+    _, doc = account
+    doc.flags.validate_imap_pop_connection = True
+    imap = None
+    try:
+        imap = doc.get_incoming_server(in_receive=True).imap
+        name = _server_mailbox(doc, _list_folder_entries(imap), "sent_folder" if folder == "sent" else "junk_folder")
+        state = imap_examine(imap, name) if name else None
+        if not state or not state.uidvalidity:
+            raise ValidationError(f"No accessible IMAP {folder} folder found.")
+        if (uid or before) and (name != mailbox or state.uidvalidity != uidvalidity):
+            raise ValidationError("The mailbox has changed. Refresh the folder.")
+        if uid:
+            return _read_body(imap, uid)
+        return {"mailbox": name, "uidvalidity": state.uidvalidity, **_read_headers(imap, state.exists, before)}
+    except ValidationError:
+        raise
+    except Exception as exc:
+        frappe.log_error(title=f"IMAP folder read failed for {email_account}")
+        raise ValidationError("Could not read the IMAP folder. Try refreshing.") from exc
+    finally:
+        if imap:
+            with contextlib.suppress(Exception):
+                imap.logout()
 
 
 def _target_folder_for_state(
