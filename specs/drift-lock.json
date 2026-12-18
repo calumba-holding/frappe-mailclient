@@ -29,7 +29,7 @@
       "tla_cfg_sha256": "d08c6d7d12a0b723c1417c8bf8051d941bd11de838056042e886daf2a976ea02",
       "tla_broken_cfg_sha256": "6ab0e3ce3c3ebf748936714dc47047efa8e137a2ed46d53211401a7cf1734839",
       "owner_files_sha256": {
-        "mailclient/mail/_core/compose.py": "ec3a3b5c230dab3e5deeba21098cd7b8be82de488df75f5af726f1484d151895",
+        "mailclient/mail/_core/compose.py": "13d243b5bad059f293373a054ed4c8d5e4a7fecc36edfaac4462b1d68b13417e",
         "mailclient/mail/_core/triage_policy.py": "81dcf7209edacc7f2607b58fe0727fa3ad7ab8a0d31b54bf54b68310cf1b0dc5",
         "mailclient/mail/_core/conversations.py": "08a18758cc4581cd947e3770ce7695793cf65af5249f2d6aea3d81de0450cd73",
         "mailclient/mail/http/routes.py": "286618605a7583e4b427fa85b360175f9ea00edae694989ad2baac9f7317e87b",

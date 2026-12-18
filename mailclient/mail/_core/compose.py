@@ -48,6 +48,11 @@ from mailclient.mail._core.triage_policy import (
 from mailclient.mail._core.write_trace import record_db_write
 
 
+def _new_message_id() -> str:
+    # Frappe strips angle-bracketed IDs from Data and Small Text fields. Only MIME needs brackets.
+    return f"mailclient-{uuid.uuid4().hex}@frappe.local"
+
+
 def _now_utc() -> datetime:
     return datetime.now(UTC)
 
@@ -393,7 +398,6 @@ def create_or_update_draft(
                 via=via,
                 op_kind="draft_reply",
             )
-        msg_id = f"<mailclient-{uuid.uuid4().hex}@frappe.local>"
         doc = frappe.get_doc(
             {
                 "doctype": "Mail Draft",
@@ -414,7 +418,7 @@ def create_or_update_draft(
                 "attachment_files_json": json.dumps(clean_attachments or []),
                 "cited_entities_json": json.dumps(cited_entities or []),
                 "rationale": rationale,
-                "message_id_header": msg_id,
+                "message_id_header": _new_message_id(),
             }
         )
         doc.insert(ignore_permissions=True)
@@ -742,6 +746,8 @@ def _release_sealed_draft(
     if signature:
         full_body = f"{full_body}<br><div class=\"mailclient-signature\">{sanitize_email_html(signature)}</div>"
 
+    message_id = str(doc.message_id_header or "").strip().strip("<>") or _new_message_id()
+    doc.message_id_header = message_id
     comm = frappe.get_doc(
         {
             "doctype": "Communication",
@@ -757,7 +763,7 @@ def _release_sealed_draft(
             "subject": str(doc.subject or ""),
             "content": full_body,
             "in_reply_to": root_comm,
-            "message_id": str(doc.message_id_header or ""),
+            "message_id": message_id,
             "user": sealer,
             "seen": 1,
             "has_attachment": 1 if attachment_files else 0,
@@ -786,7 +792,7 @@ def _release_sealed_draft(
             mime_msg["Cc"] = ", ".join(cc)
         mime_msg["Date"] = format_datetime(_now_utc())
         mime_msg["Subject"] = str(doc.subject or "")
-        mime_msg["Message-ID"] = str(doc.message_id_header or "")
+        mime_msg["Message-ID"] = f"<{message_id}>"
         if root_comm:
             parent_msg_id = str(frappe.db.get_value("Communication", root_comm, "message_id") or "").strip()
             if parent_msg_id:
@@ -808,7 +814,7 @@ def _release_sealed_draft(
                 "doctype": "Email Queue",
                 "sender": acct_info["email_id"],
                 "email_account": email_account,
-                "message_id": str(doc.message_id_header or ""),
+                "message_id": message_id,
                 "communication": str(comm.name),
                 "reference_doctype": "Communication",
                 "reference_name": str(comm.name),

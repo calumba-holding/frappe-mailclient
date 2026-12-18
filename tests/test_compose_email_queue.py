@@ -24,7 +24,9 @@ class _FakeDoc:
         return self
 
 
+@pytest.mark.parametrize("stored_id", ["", "mailclient-ab@frappe.local", "<reply-0001@cyberheld.at>"])
 def test_release_sealed_draft_enqueues_email_queue_without_unsubscribe_link(
+    stored_id: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     inserted_docs: list[dict[str, Any]] = []
@@ -57,7 +59,7 @@ def test_release_sealed_draft_enqueues_email_queue_without_unsubscribe_link(
         "sealed_by": "alice@acme.example",
         "sealed_at": "2026-12-09 16:09:00",
         "send_after": "2026-12-09 16:09:05",
-        "message_id_header": "<reply-0001@cyberheld.at>",
+        "message_id_header": stored_id,
         "sent_communication": None,
         "created_by_user": "alice@acme.example",
         "modified_by_user": "alice@acme.example",
@@ -162,3 +164,10 @@ def test_release_sealed_draft_enqueues_email_queue_without_unsubscribe_link(
     parsed = email.message_from_string(raw_mime)
     assert parsed["In-Reply-To"] == "<root-msg-0001@me.com>"
     assert parsed["References"] == "<root-msg-0001@me.com>"
+    message_id = eq_payload["message_id"]
+    assert message_id and "<" not in message_id and ">" not in message_id
+    assert message_id == draft_doc.message_id_header
+    assert message_id == next(doc["message_id"] for doc in inserted_docs if doc["doctype"] == "Communication")
+    assert parsed["Message-ID"] == f"<{message_id}>"
+    if stored_id:
+        assert message_id == stored_id.strip("<>")

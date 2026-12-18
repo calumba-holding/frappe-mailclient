@@ -63,7 +63,9 @@ test("GP-03: collaborative draft, human Send Seal, Undo Send cancel, and clean o
   const commRes = await ctx.request.get(
     `${BASE_URL}/api/resource/Communication/${encodeURIComponent(releasePayload.message.data.communication)}`,
   );
-  const sentHtml = ((await commRes.json()) as { data: { content: string } }).data.content;
+  const { content: sentHtml, message_id: messageId } =
+    ((await commRes.json()) as { data: { content: string; message_id: string } }).data;
+  expect(messageId).toMatch(/^mailclient-[a-f0-9]+@frappe[.]local$/);
   expect(sentHtml).toContain(replyText);
   expect(sentHtml).toContain(" wrote:</p>");
   const escapedQuote = quotedLine.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
