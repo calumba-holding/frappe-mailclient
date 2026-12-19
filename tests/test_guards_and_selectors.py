@@ -61,7 +61,8 @@ def test_changed_file_selector_stays_fast_on_single_path_and_full_on_core() -> N
     core = select_tests(["mailclient/mail/_core/triage_policy.py"])
     assert core["mode"] == "full_core_change"
     assert isinstance(core["tests"], list)
-    assert len(core["tests"]) == 7
+    assert len(core["paths"]) == 7
+    assert "e2e/imap-folders.spec.ts" in core["tests"]
 
 
 @pytest.mark.parametrize(

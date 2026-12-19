@@ -39,7 +39,7 @@ def select_tests(changed_files: list[str]) -> Selection:
     # Include standalone specs (currently IMAP) when the browser shell or its fixtures change.
     specs = {p.relative_to(ROOT).as_posix() for p in (ROOT / "e2e").rglob("*.spec.ts")}
     standalone = specs - {gp["e2e_test"] for gp in registry["paths"]}
-    include_all = shared_ui or bool(changed & (shared | {"mailclient/mail/_core/imap_sync.py"}))
+    include_all = full or "mailclient/mail/_core/imap_sync.py" in changed
     tests.extend(sorted(standalone if include_all else standalone & changed))
     return {"mode": "full_core_change" if full else "selective", "tests": tests, "paths": paths}
 

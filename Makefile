@@ -1,8 +1,5 @@
 .PHONY: verify check prove specs e2e db-trace mutation clean-proof release-check release-patch release-minor release-major
 
-verify: check
-	uv run python scripts/select_affected_tests.py --run
-
 check:
 	uv run python scripts/guard.py
 	uv run python scripts/generate_contract.py --check
@@ -16,6 +13,9 @@ check:
 	pnpm knip
 	uv run pytest
 	pnpm test:frontend
+
+verify: check
+	uv run python scripts/select_affected_tests.py --run
 
 specs:
 	uv run python scripts/verify_specs.py
