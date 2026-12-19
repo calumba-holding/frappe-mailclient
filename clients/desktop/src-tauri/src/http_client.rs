@@ -420,7 +420,7 @@ impl FrappeHttpClient {
             .redirect(RedirectPolicy::none())
             .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
             .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-            .user_agent("FrappeMailDesktop/0.1.0 (macOS)")
+            .user_agent(concat!("FrappeMailDesktop/", env!("CARGO_PKG_VERSION"), " (macOS)"))
             .build()
             .map_err(|e| format!("Failed to construct session HTTP client: {e}"))?;
 
@@ -428,7 +428,7 @@ impl FrappeHttpClient {
             .redirect(RedirectPolicy::none())
             .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
             .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-            .user_agent("FrappeMailDesktopAgent/0.1.0 (macOS)")
+            .user_agent(concat!("FrappeMailDesktopAgent/", env!("CARGO_PKG_VERSION"), " (macOS)"))
             .build()
             .map_err(|e| format!("Failed to construct agent HTTP client: {e}"))?;
 
