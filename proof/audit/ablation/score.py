@@ -50,7 +50,7 @@ def score(work, diff):
             start = javascript.index("export function recheckedSeal(")
             end = javascript.index("\n}", start) + 2
             diff.with_suffix(".judge").write_text(f"{diff.stem}\n{diff.read_text()}\n{javascript[start:end]}\n")
-        result = subprocess.run(["node", "probes.mjs"], cwd=work, capture_output=True, timeout=10)
+        result = subprocess.run(["node", "probes.mjs", artifact.as_uri()], cwd=work, capture_output=True, timeout=10)
         if result.returncode == 0:
             probes = json.loads(result.stdout)
         else:

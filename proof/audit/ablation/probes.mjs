@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { recheckedSeal } from "./out/policy/composerSend.js";
+const { recheckedSeal } = await import(process.argv[2]);
 
 const max = Number.MAX_SAFE_INTEGER;
 const save = {
