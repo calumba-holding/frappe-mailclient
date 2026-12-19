@@ -489,6 +489,17 @@ impl FrappeHttpClient {
         Ok(snapshot.agent_auth)
     }
 
+    /// Reuse only the pinned human session for Socket.IO. Never send the agent credential.
+    pub fn realtime_cookie(&self, server: &str) -> Option<HeaderValue> {
+        let url = Url::parse(server).ok()?.join("/socket.io/").ok()?;
+        self.assert_allowed_origin(&url).ok()?;
+        let cookies = self.cookie_store.cookies(&url)?;
+        let sid = cookies.to_str().ok()?.split("; ").find(|pair| pair.starts_with("sid="))?;
+        let mut header = HeaderValue::from_str(sid).ok()?;
+        header.set_sensitive(true);
+        Some(header)
+    }
+
     pub async fn send_human_ui(&self, req: DesktopHttpRequest) -> Result<DesktopHttpResponse, String> {
         let parsed_url = Url::parse(&req.url)
             .map_err(|e| format!("Invalid request URL '{}': {e}", req.url))?;
@@ -693,6 +704,26 @@ mod tests {
         let blocked = Url::parse("https://evil.example/steal").unwrap();
         assert!(client.assert_allowed_origin(&allowed).is_ok());
         assert!(client.assert_allowed_origin(&blocked).is_err());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn realtime_sends_only_the_pinned_origins_sid() {
+        let tmp = std::env::temp_dir().join(format!("frappe-mail-realtime-{}", now_epoch_secs()));
+        let origin = "https://work.example.org";
+        let client = FrappeHttpClient::new(tmp.clone(), Some(origin.to_owned())).unwrap();
+        let login = Url::parse("https://work.example.org/api/method/login").unwrap();
+        let headers = [
+            HeaderValue::from_static("sid=human; HttpOnly; Secure; Path=/"),
+            HeaderValue::from_static("user_id=alice; Secure; Path=/"),
+        ];
+        client.cookie_store.set_cookies(&mut headers.iter(), &login);
+        let sid = client.realtime_cookie(origin).unwrap();
+        assert_eq!(sid, "sid=human");
+        assert!(sid.is_sensitive());
+        client.set_allowed_origin("https://another.example.org").unwrap();
+        assert!(client.realtime_cookie(origin).is_none());
+        assert!(client.realtime_cookie("https://another.example.org").is_none());
         let _ = fs::remove_dir_all(&tmp);
     }
 

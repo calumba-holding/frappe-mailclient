@@ -5,6 +5,7 @@ mod http_client;
 #[cfg(desktop)]
 mod menu;
 mod offline_db;
+mod realtime;
 mod sync_engine;
 
 #[cfg(desktop)]
@@ -31,6 +32,7 @@ pub struct AppState {
     offline_db: Arc<OfflineDb>,
     sync_engine: Arc<SyncEngine>,
     pending_mailto: Mutex<Option<String>>,
+    realtime: realtime::Realtime,
     #[cfg(desktop)]
     agent_bridge: Arc<AgentBridgeState>,
 }
@@ -42,6 +44,7 @@ fn get_server_config(state: State<'_, AppState>) -> ServerConfig {
 
 #[tauri::command]
 async fn set_server_url(url: String, state: State<'_, AppState>) -> Result<ServerConfig, String> {
+    state.realtime.clear();
     let config_dir = state.config_dir.clone();
     let http = state.http.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -61,6 +64,7 @@ async fn set_active_profile(
     state: State<'_, AppState>,
 ) -> Result<u64, String> {
     let config_dir = state.config_dir.clone();
+    state.realtime.retain_profile(&server_url, &user);
     let sync = state.sync_engine.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let normalized = config::normalize_server_url(&server_url)?;
@@ -79,6 +83,7 @@ async fn set_active_profile(
 
 #[tauri::command]
 fn clear_active_profile(state: State<'_, AppState>) {
+    state.realtime.clear();
     state.sync_engine.clear_active_profile();
 }
 
@@ -87,6 +92,7 @@ async fn clear_session_cookies(
     origin: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    state.realtime.clear();
     let http = state.http.clone();
     tauri::async_runtime::spawn_blocking(move || {
         http.clear_cookies(origin.as_deref());
@@ -94,6 +100,19 @@ async fn clear_session_cookies(
     .await
     .map_err(|e| format!("Cookie clear task failed: {e}"))?;
     Ok(())
+}
+
+#[tauri::command]
+fn realtime_update(
+    server_url: String,
+    user: String,
+    sitename: String,
+    thread_id: Option<String>,
+    typing: bool,
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.realtime.update(server_url, user, sitename, thread_id, session_id, typing)
 }
 
 #[tauri::command]
@@ -448,7 +467,26 @@ pub fn run() {
                 bridge
             };
 
+            let (realtime, updates) = realtime::Realtime::new();
+            let profiles = sync_engine.clone();
+            let sessions = http.clone();
+            let events = app.handle().clone();
+            tauri::async_runtime::spawn(realtime::run(
+                updates,
+                move |site| {
+                    let profile = profiles.current_profile()?;
+                    if profile.server_url != site.server || profile.user != site.user {
+                        return None;
+                    }
+                    sessions.realtime_cookie(&profile.server_url)
+                },
+                move |event| {
+                    let _ = events.emit_to("main", "mailclient://realtime", event);
+                },
+            ));
+
             app.manage(AppState {
+                realtime,
                 config_dir,
                 http,
                 offline_db,
@@ -508,6 +546,7 @@ pub fn run() {
         clear_active_profile,
         clear_session_cookies,
         frappe_http_request,
+        realtime_update,
         get_sync_status,
         trigger_sync_outbox,
         trigger_full_sync,
@@ -539,6 +578,7 @@ pub fn run() {
         clear_active_profile,
         clear_session_cookies,
         frappe_http_request,
+        realtime_update,
         get_sync_status,
         trigger_sync_outbox,
         trigger_full_sync,
