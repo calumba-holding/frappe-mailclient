@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+
+- On macOS, browse older mail and search message bodies offline as the desktop client downloads your accessible history. Interrupted downloads resume from the last saved page.
+- The sync API pages up to 500 threads at a time and fetches up to 20 conversation details per batch.
+
+### Changed
+
+- Delta polling rechecks the previous 64 sequence numbers for late commits. The desktop client also refreshes the full list every six hours.
+
+### Fixed
+
+- When recovering an unsent draft, the composer checks its identity, revision and send deadline.
+
 ## [0.3.0] - 2026-12-19
 
 ### Added

@@ -1068,7 +1068,7 @@ def test_inbound_hook_failing_blocked_notice_still_routes_and_announces_the_mess
     monkeypatch.setattr(conversations, "extract_thread_id", lambda **_kw: THREAD)
     monkeypatch.setattr(conversations, "next_op_id", lambda: "OP-2")
     monkeypatch.setattr(conversations, "get_imap_sync_config", lambda *_a, **_kw: {})
-    monkeypatch.setattr(conversations, "get_thread_communications", lambda *_a: [{}, {}])
+    monkeypatch.setattr(conversations, "count_thread_communications", lambda *_a: 2)
     monkeypatch.setattr(conversations, "record_db_write", lambda **_kw: None)
     announced: list[str] = []
     monkeypatch.setattr(conversations, "record_event", lambda **kw: announced.append(kw["event_type"]))
@@ -1083,6 +1083,7 @@ def test_inbound_hook_failing_blocked_notice_still_routes_and_announces_the_mess
     _fail_blocked_notices(world, monkeypatch, aborts=aborts)
     inbound = types.SimpleNamespace(
         name="COMM-IN",
+        flags={},
         communication_medium="Email",
         email_account=ACCOUNT,
         in_reply_to=None,

@@ -14,7 +14,7 @@ const inbox = host({
     const previous = platform.offlineStore;
     const sqlite = createTauriPlatformBridge().offlineStore;
     if (!sqlite) throw new Error("Missing offline store");
-    sqlite.searchFts = async (_server, _user, query) => [matches[query as Query]];
+    sqlite.searchRows = async (_server, _user, query) => ({ thread_ids: [matches[query as Query]], rows: [] });
     Object.assign(platform, { offlineStore: sqlite });
     store.currentUser = "alice@example.org";
     store.serverUrl = "https://mail.example.org";

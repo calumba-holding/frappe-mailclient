@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
@@ -286,6 +287,9 @@ fn cookie_persistence_fingerprint(cookies: &[StoredCookie]) -> String {
 pub struct PersistentCookieStore {
     inner: Mutex<CookieJarInner>,
     config_dir: PathBuf,
+    /// Bumps whenever a cookie name or value changes, so a session verified under one generation
+    /// is never trusted after a login, logout or cookie clear swaps the jar's identity.
+    generation: AtomicU64,
 }
 
 impl PersistentCookieStore {
@@ -302,7 +306,12 @@ impl PersistentCookieStore {
                 last_persisted_fingerprint: fp,
             }),
             config_dir,
+            generation: AtomicU64::new(1),
         }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
     }
 
     pub fn clear_origin(&self, origin: Option<&str>) {
@@ -318,6 +327,7 @@ impl PersistentCookieStore {
                 }
                 None => guard.cookies.clear(),
             }
+            self.generation.fetch_add(1, Ordering::SeqCst);
             guard.last_persisted_fingerprint = cookie_persistence_fingerprint(&guard.cookies);
             if guard.cookies.is_empty() {
                 None
@@ -370,6 +380,7 @@ impl CookieStore for PersistentCookieStore {
                 .retain(|c| c.expires_at.map(|e| e > now).unwrap_or(true));
             let next_fp = cookie_persistence_fingerprint(&guard.cookies);
             if next_fp != guard.last_persisted_fingerprint {
+                self.generation.fetch_add(1, Ordering::SeqCst);
                 guard.last_persisted_fingerprint = next_fp;
                 serde_json::to_string(&guard.cookies).ok()
             } else {
@@ -465,6 +476,10 @@ impl FrappeHttpClient {
 
     pub fn clear_cookies(&self, origin: Option<&str>) {
         self.cookie_store.clear_origin(origin);
+    }
+
+    pub fn cookie_generation(&self) -> u64 {
+        self.cookie_store.generation()
     }
 
     /// Atomically verifies `parsed_url` against the pinned origin and returns that exact origin's

@@ -71,6 +71,7 @@ if TYPE_CHECKING:
         decide_proposal,
         list_proposals,
     )
+    from mailclient.mail._core.sync_history import get_conversations_batch, list_sync_threads
     from mailclient.mail._core.todos import (
         claim_handoff,
         create_thread_todo,
@@ -130,6 +131,8 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "create_proposal": ("mailclient.mail._core.proposals", "create_proposal"),
     "list_proposals": ("mailclient.mail._core.proposals", "list_proposals"),
     "decide_proposal": ("mailclient.mail._core.proposals", "decide_proposal"),
+    "list_sync_threads": ("mailclient.mail._core.sync_history", "list_sync_threads"),
+    "get_conversations_batch": ("mailclient.mail._core.sync_history", "get_conversations_batch"),
     "create_thread_todo": ("mailclient.mail._core.todos", "create_thread_todo"),
     "list_todos": ("mailclient.mail._core.todos", "list_todos"),
     "sync_handoff_from_todo": ("mailclient.mail._core.todos", "sync_handoff_from_todo"),
@@ -191,6 +194,7 @@ __all__ = [
     "get_allowed_account_names",
     "get_boot_context",
     "get_conversation_detail",
+    "get_conversations_batch",
     "get_deltas_since",
     "get_user_settings",
     "hand_back_handoff",
@@ -200,6 +204,7 @@ __all__ = [
     "list_doctype_verbs",
     "list_imap_sync_configs",
     "list_proposals",
+    "list_sync_threads",
     "list_todos",
     "list_user_accounts",
     "patch_draft_block",

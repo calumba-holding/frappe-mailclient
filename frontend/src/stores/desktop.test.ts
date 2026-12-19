@@ -57,7 +57,7 @@ it.each(["retry", "discard"] as const)("ignores late %s after signing back in as
 });
 
 const snapshot = (subject: string): OfflineSnapshotData => ({
-  server_url: server, user, boot: null, accounts: [], conversations: [{ thread_id: "work", subject }],
+  server_url: server, user, boot: null, accounts: [{ name: "ops", enabled_in_mailclient: true }], conversations: [{ thread_id: "work", email_account: "ops", subject }],
   details: {}, proposals: [], todos: [], imap_configs: {}, latest_seq: 12,
   pending_outbox_count: 0, conflict_outbox_count: 0, updated_at: 1,
 });
@@ -94,4 +94,47 @@ it.each(["reload", "flush", "discard"] as const)("keeps a native status newer th
   expect([store.pendingSyncCount, store.conflictSyncCount, store.isOffline]).toEqual([7, 3, true]);
   if (action === "reload") expect(store.conversations[0]?.subject).toBe("new");
   store.dismissToast();
+});
+
+it("purges revoked rows, the reader and cached details even when the last account disappears", async () => {
+  const { store, sqlite } = inbox();
+  const cached = snapshot("private");
+  vi.spyOn(sqlite, "loadSnapshot")
+    .mockResolvedValueOnce(cached)
+    .mockResolvedValueOnce({ ...cached, accounts: [], details: { work: { thread: cached.conversations[0], drafts: [] } } });
+  await store.reloadFromSqlite();
+  expect(store.conversations).toHaveLength(1);
+  store.selectedThreadId = "work";
+  store.mobileReaderOpen = true;
+  await store.reloadFromSqlite();
+  expect(store.conversations).toEqual([]);
+  expect(store.detailCache).toEqual({});
+  expect(store.selectedThreadId).toBeNull();
+  expect(store.mobileReaderOpen).toBe(false);
+});
+
+it("continues at the SQLite snapshot edge without duplicating or downgrading threads", async () => {
+  const { store, sqlite } = inbox();
+  const row = { email_account: "ops", folder_state: "inbox", last_message_at: "2026-12-01", thread_rev: 2 };
+  const conversations = Array.from({ length: 500 }, (_, i) => ({ ...row, thread_id: String(999 - i) }));
+  vi.spyOn(sqlite, "loadSnapshot").mockResolvedValue({ ...snapshot("recent"), conversations });
+  const page = vi.spyOn(sqlite, "queryConversations").mockResolvedValue({
+    rows: [
+      { ...row, thread_id: "500", thread_rev: 1 },
+      { ...row, thread_id: "499" },
+      { ...row, thread_id: "498", email_account: "revoked" },
+    ],
+    next_before: null,
+  });
+  await store.reloadFromSqlite();
+  expect(store.canLoadOlder).toBe(true);
+  await Promise.all([store.loadOlderConversations(), store.loadOlderConversations()]);
+  expect(page).toHaveBeenCalledTimes(1);
+  expect(page).toHaveBeenCalledWith(server, user, expect.objectContaining({
+    before: { thread_id: "500", last_message_at: row.last_message_at },
+  }));
+  expect(store.conversations).toHaveLength(501);
+  expect(store.conversations.find((r) => r.thread_id === "500")?.thread_rev).toBe(2);
+  expect(store.conversations.some((r) => r.thread_id === "499")).toBe(true);
+  expect(store.canLoadOlder).toBe(false);
 });

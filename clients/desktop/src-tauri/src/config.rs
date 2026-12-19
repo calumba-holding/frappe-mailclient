@@ -137,6 +137,32 @@ pub fn save_server_url(config_dir: &Path, raw_url: &str) -> Result<ServerConfig,
     Ok(cfg)
 }
 
+/// The profile the user last signed in as. Offline startup opens only this scope, never the
+/// newest snapshot of whichever user happened to sync last.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastProfile {
+    pub server_url: String,
+    pub user: String,
+}
+
+fn last_profile_path(config_dir: &Path) -> PathBuf {
+    config_dir.join("last-profile.json")
+}
+
+pub fn save_last_profile(config_dir: &Path, profile: &LastProfile) -> Result<(), String> {
+    let json = serde_json::to_string(profile).map_err(|e| format!("Failed to serialize last profile: {e}"))?;
+    write_private_file(&last_profile_path(config_dir), json.as_bytes())
+}
+
+pub fn load_last_profile(config_dir: &Path) -> Option<LastProfile> {
+    let raw = fs::read_to_string(last_profile_path(config_dir)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn forget_last_profile(config_dir: &Path) {
+    let _ = fs::remove_file(last_profile_path(config_dir));
+}
+
 pub fn load_agent_api_auth_for_origin(origin: &str) -> Option<String> {
     let normalized_origin = normalize_server_url(origin).ok()?;
     if let Ok(env_val) = std::env::var("FRAPPE_MAIL_AGENT_AUTH") {

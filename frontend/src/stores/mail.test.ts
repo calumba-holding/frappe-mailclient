@@ -66,7 +66,7 @@ function row(threadId: string): ConversationRow {
 
 function offlineSnapshot(details: Record<string, ConversationDetail>) {
   return {
-    accounts: [],
+    accounts: [{ name: "ops", enabled_in_mailclient: true }],
     conversations: Object.keys(details).map(row),
     details,
     proposals: [],
@@ -659,6 +659,7 @@ describe("composer send", () => {
     api.callMailApi.mockImplementation((op: string, params: Record<string, unknown>) => {
       const handler = handlers[op];
       if (handler) return handler(params);
+      if (op === "list_accounts") return Promise.resolve([{ name: "ops", enabled_in_mailclient: true }]);
       return Promise.resolve(op === "list_conversations" ? { conversations: [], total: 0, latest_seq: 0 } : []);
     });
   }

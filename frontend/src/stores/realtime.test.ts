@@ -15,11 +15,12 @@ it("publishes fresh realtime data and ignores a late list with the same cursor",
   const delayed = new Promise<void>((resolve) => { release = resolve; });
   let lists = 0;
   let writes = 0;
-  const row = { thread_id: "work", folder_state: "inbox", subject: "fresh", seen: false };
+  const row = { thread_id: "work", email_account: "ops", folder_state: "inbox", subject: "fresh", seen: false };
   vi.spyOn(getPlatform(), "httpFetch").mockImplementation(async (request) => {
     if (request.method !== "GET") writes++;
     const operation = request.url.split("?")[0]?.split(".").at(-1);
     let data: unknown = [];
+    if (operation === "list_accounts") data = [{ name: "ops", enabled_in_mailclient: true }];
     if (operation === "list_conversations") {
       const first = ++lists === 1;
       if (first) await delayed;

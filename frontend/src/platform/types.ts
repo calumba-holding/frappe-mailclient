@@ -62,6 +62,8 @@ export interface SyncStatusEvent {
 }
 
 export interface MailboxUpdatedEvent {
+  readonly server_url: string;
+  readonly user: string;
   readonly touched_threads: readonly string[];
   readonly latest_seq: number;
   readonly reason: string;
@@ -100,6 +102,30 @@ export interface OfflineSnapshotSaveInput {
   readonly latest_seq: number;
 }
 
+/** Keyset position in the newest-first conversation order. */
+export interface OfflinePageCursor {
+  readonly last_message_at: string;
+  readonly thread_id: string;
+}
+
+export interface OfflineConversationQuery {
+  readonly folder: string;
+  readonly emailAccount: string | null;
+  readonly query: string | null;
+  readonly before: OfflinePageCursor | null;
+  readonly limit: number;
+}
+
+export interface OfflineConversationPage {
+  readonly rows: readonly unknown[];
+  readonly next_before: OfflinePageCursor | null;
+}
+
+export interface OfflineSearchHits {
+  readonly thread_ids: readonly string[];
+  readonly rows: readonly unknown[];
+}
+
 export interface OfflineOutboxOpInput {
   readonly op_id: string;
   readonly op_name: string;
@@ -129,7 +155,8 @@ export interface OfflineStore {
   getDetail(serverUrl: string, user: string, threadId: string): Promise<unknown | null>;
   /** Rejects on a write failure, unlike the best-effort cache writes. */
   mergeSavedDraft(serverUrl: string, user: string, threadId: string, draft: unknown): Promise<unknown | null>;
-  searchFts(serverUrl: string, user: string, query: string, limit?: number): Promise<readonly string[]>;
+  searchRows(serverUrl: string, user: string, query: string, limit: number): Promise<OfflineSearchHits>;
+  queryConversations(serverUrl: string, user: string, query: OfflineConversationQuery): Promise<OfflineConversationPage>;
   enqueueOp(serverUrl: string, user: string, op: OfflineOutboxOpInput): Promise<number>;
   listOutbox(serverUrl: string, user: string): Promise<readonly OfflineOutboxOpRecord[]>;
   removeOutboxOp(opId: string): Promise<void>;

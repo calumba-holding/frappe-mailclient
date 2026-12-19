@@ -70,3 +70,21 @@ class NotFoundError(MailClientError):
 
 class TransactionLostError(Exception):
     """The database dropped the whole transaction; its caller must fail so the work is retried."""
+
+
+def parse_int_arg(value: object, *, name: str, default: int, minimum: int | None = None) -> int:
+    """Parse a transport integer (JSON number or query-string digits) or raise ValidationError."""
+    if value is None or value == "":
+        return default
+    if isinstance(value, int) and not isinstance(value, bool):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = int(value)
+        except ValueError:
+            raise ValidationError(f"{name} must be an integer.", details={"field": name}) from None
+    else:
+        raise ValidationError(f"{name} must be an integer.", details={"field": name})
+    if minimum is not None and parsed < minimum:
+        raise ValidationError(f"{name} must be at least {minimum}.", details={"field": name})
+    return parsed

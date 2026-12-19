@@ -21,14 +21,38 @@ def on_after_migrate() -> None:
     ensure_desktop_icon()
 
 
+_SYNC_INPUT_FIELDS = (
+    "name",
+    "communication_medium",
+    "email_account",
+    "in_reply_to",
+    "message_id",
+    "subject",
+    "sender",
+    "content",
+    "text_content",
+    "communication_date",
+    "sent_or_received",
+    "imap_folder",
+    "owner",
+)
+
+
+def _sync_inputs(doc: Any) -> tuple[Any, ...]:
+    return tuple(getattr(doc, field, None) for field in _SYNC_INPUT_FIELDS)
+
+
 def on_communication_after_insert(doc: Any, method: str | None = None) -> None:
     _ = method
+    doc.flags.pop("mailclient_synced_inputs", None)
     try:
         sync_communication_to_thread(doc, is_new=True)
     except TransactionLostError:
         raise
     except Exception:
         frappe.log_error(title="Mailclient communication after_insert sync failed")
+        return
+    doc.flags["mailclient_synced_inputs"] = _sync_inputs(doc)
 
 
 def on_communication_on_update(doc: Any, method: str | None = None) -> None:
@@ -37,6 +61,9 @@ def on_communication_on_update(doc: Any, method: str | None = None) -> None:
         return
     email_account = str(getattr(doc, "email_account", "") or "")
     if not email_account:
+        return
+    # Frappe's insert() fires on_update right after after_insert; that sync already covered these inputs.
+    if doc.flags.in_insert and doc.flags.get("mailclient_synced_inputs") == _sync_inputs(doc):
         return
     try:
         sync_communication_to_thread(doc, is_new=False)

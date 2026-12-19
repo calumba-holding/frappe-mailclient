@@ -189,13 +189,49 @@ CONTRACT_SCHEMA: dict[str, Any] = {
             "name": "get_deltas",
             "method": "GET",
             "tier": "read_only",
-            "description": "Fetch monotonic Mail Event Log deltas since a sequence ID for local-first sync.",
+            "description": "Fetch Mail Event Log deltas since a sequence ID for local-first sync. Each call re-reads the 64 sequence IDs below since_seq to catch late commits; an event that commits later than that is not replayed, so clients must also re-run the full list_sync_threads walk periodically.",
             "input_schema": {
                 "type": "object",
                 "required": ["since_seq"],
                 "properties": {
                     "since_seq": {"type": "integer", "minimum": 0},
                     "seen_op_ids": {"type": "array", "items": {"type": "string"}},
+                    "limit": {"type": "integer", "minimum": 100, "maximum": 500, "default": 200},
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "list_sync_threads",
+            "method": "GET",
+            "tier": "read_only",
+            "description": "Page every conversation across all allowed Email Accounts by thread_id ascending for complete-history sync. Pass next_after back as after_thread_id until it is null, then replay get_deltas from the first page's as_of_seq; later pages report a newer as_of_seq that skips threads created mid-walk below the cursor. Resume an interrupted walk from the last next_after and keep the first page's as_of_seq. A completed walk returns every thread's current state, including writes that committed too late for get_deltas.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "after_thread_id": {"type": "string", "default": ""},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 500},
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "get_conversations_batch",
+            "method": "POST",
+            "tier": "read_only",
+            "description": "Fetch up to 20 full conversations in one call. Threads that do not exist or are not accessible are listed in missing.",
+            "input_schema": {
+                "type": "object",
+                "required": ["thread_ids"],
+                "properties": {
+                    "thread_ids": {
+                        "type": "array",
+                        "items": {"type": "string", "minLength": 1},
+                        "minItems": 1,
+                        "maxItems": 20,
+                        "uniqueItems": True,
+                    },
+                    "include_linked_context": {"type": "boolean", "default": False},
                 },
                 "additionalProperties": False,
             },

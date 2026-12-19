@@ -377,8 +377,11 @@ onMounted(() => {
     platform.onSyncStatus((evt) => {
       store.applySyncStatus(evt);
     }),
-    platform.onMailboxUpdated(() => {
-      if (store.isAuthenticated) {
+    platform.onMailboxUpdated((evt) => {
+      const sameProfile =
+        evt.server_url.toLowerCase() === store.serverUrl.toLowerCase() &&
+        evt.user.toLowerCase() === store.currentUser.toLowerCase();
+      if (store.isAuthenticated && sameProfile) {
         void store.reloadFromSqlite();
       }
     }),

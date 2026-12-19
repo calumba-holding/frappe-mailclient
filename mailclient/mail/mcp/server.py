@@ -80,7 +80,21 @@ def _dispatch_tool(tool_name: str, args: dict[str, Any]) -> Any:
     if op == "get_deltas":
         raw_seen = args.get("seen_op_ids")
         seen_ids = [str(item) for item in raw_seen] if isinstance(raw_seen, list) else None
-        return mail.get_deltas_since(since_seq=int(args["since_seq"]), seen_op_ids=seen_ids)
+        return mail.get_deltas_since(
+            since_seq=args.get("since_seq"),
+            seen_op_ids=seen_ids,
+            limit=args.get("limit"),
+        )
+    if op == "list_sync_threads":
+        return mail.list_sync_threads(
+            after_thread_id=str(args.get("after_thread_id") or ""),
+            limit=args.get("limit"),
+        )
+    if op == "get_conversations_batch":
+        return mail.get_conversations_batch(
+            thread_ids=args.get("thread_ids"),
+            include_linked_context=bool(args.get("include_linked_context", False)),
+        )
     if op == "triage":
         return mail.apply_triage(
             thread_id=str(args["thread_id"]),

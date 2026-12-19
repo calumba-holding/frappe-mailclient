@@ -38,7 +38,12 @@ import type {
   ViewFolder,
 } from "@/client/types";
 import { getPlatform, isDesktopPlatform } from "@/platform";
-import type { OfflineSnapshotData, SyncStatusEvent } from "@/platform/types";
+import type {
+  OfflineConversationQuery,
+  OfflinePageCursor,
+  OfflineSnapshotData,
+  SyncStatusEvent,
+} from "@/platform/types";
 import {
   applyFlagOp,
   applyRevisionAwareUndo,
@@ -348,6 +353,45 @@ function isProposalOutcome(value: unknown): value is { status: "proposed" } {
   );
 }
 
+const SQLITE_SNAPSHOT_ROWS = 500;
+const OLDER_PAGE_ROWS = 200;
+const OPEN_EDGE = { before: null, done: false } as const;
+
+type ViewFilter = Omit<OfflineConversationQuery, "before" | "limit">;
+
+/** Native SQLite paging state for one view; `before` is the cursor the native query returned. */
+interface NativePaging {
+  readonly key: string;
+  readonly filter: ViewFilter;
+  readonly before: OfflinePageCursor | null;
+  readonly done: boolean;
+  readonly failed: boolean;
+}
+
+function cursorOf(row: ConversationRow): OfflinePageCursor {
+  return { last_message_at: row.last_message_at, thread_id: row.thread_id };
+}
+
+function isBefore(a: OfflinePageCursor, b: OfflinePageCursor): boolean {
+  return a.last_message_at < b.last_message_at || (a.last_message_at === b.last_message_at && a.thread_id < b.thread_id);
+}
+
+function newestFirst(a: ConversationRow, b: ConversationRow): number {
+  if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+  const ka = cursorOf(a);
+  const kb = cursorOf(b);
+  return isBefore(ka, kb) ? 1 : isBefore(kb, ka) ? -1 : 0;
+}
+
+function upsertConversations(current: readonly ConversationRow[], incoming: readonly ConversationRow[]): ConversationRow[] {
+  const byId = new Map(current.map((r) => [r.thread_id, r]));
+  for (const row of incoming) {
+    const known = byId.get(row.thread_id);
+    if (!known || row.thread_rev >= known.thread_rev) byId.set(row.thread_id, row);
+  }
+  return [...byId.values()].toSorted(newestFirst);
+}
+
 export const useMailStore = defineStore("mail", () => {
   const platform = getPlatform();
   const boot = getBootPayload();
@@ -365,7 +409,16 @@ export const useMailStore = defineStore("mail", () => {
   // Outbox changes emit status independently of the mailbox cursor.
   let syncStatusRevision = 0;
   const syncingOutbox = ref<boolean>(false);
-  const offlineFtsHitSet = ref<ReadonlySet<string> | null>(null);
+  const offlineHits = ref<{ readonly query: string; readonly ids: ReadonlySet<string> } | null>(null);
+  /** Where the last SQLite snapshot ended in native order; paging for any view starts here. */
+  const snapshotEdge = ref<{ readonly before: OfflinePageCursor | null; readonly done: boolean }>(OPEN_EDGE);
+  const olderPaging = ref<NativePaging | null>(null);
+  /** Identity token of the page in flight; a reset or reload replaces it so a late reply is dropped. */
+  const olderLoad = shallowRef<{ readonly key: string } | null>(null);
+  let profileEpoch = 0;
+  /** True once a snapshot or the server has confirmed the account list, even when it is empty. */
+  let accountsConfirmed = false;
+  let reloadSeq = 0;
   let lastBootForSnapshot: BootPayload | null = boot.user !== "Guest" ? boot : null;
   let pendingOfflineDraft: { session: ComposeSession; opId: string } | null = null;
   let threadLoadSeq = 0;
@@ -572,23 +625,64 @@ export const useMailStore = defineStore("mail", () => {
     refreshingBootPromise = null;
     isOffline.value = false;
     searchQuery.value = "";
+    offlineHits.value = null;
+    snapshotEdge.value = OPEN_EDGE;
+    olderPaging.value = null;
+    olderLoad.value = null;
+    profileEpoch += 1;
+    accountsConfirmed = false;
     pendingOfflineDraft = null;
     composerSaving.value = false;
     setComposerSend(EDITING);
   }
 
+  function grantedRows(rows: readonly unknown[]): ConversationRow[] {
+    const typed = rows as ConversationRow[];
+    if (!accountsConfirmed) return typed;
+    const granted = new Set(accounts.value.map((a) => a.name));
+    return typed.filter((r) => granted.has(r.email_account));
+  }
+
+  /** Drops rows and details of accounts the latest confirmed account list no longer grants, even when it is empty. */
+  function dropRevokedAccounts(): void {
+    accountsConfirmed = true;
+    const granted = new Set(accounts.value.map((a) => a.name));
+    const revoked = (account: string): boolean => !granted.has(account);
+    const selected = selectedThreadId.value;
+    const selectedRow = conversations.value.find((r) => r.thread_id === selected);
+    const selectedDetail = selected ? detailCache.value[selected] : undefined;
+    conversations.value = conversations.value.filter((r) => !revoked(r.email_account));
+    detailCache.value = Object.fromEntries(
+      Object.entries(detailCache.value).filter(([, d]) => !revoked(d.thread.email_account)),
+    );
+    if (selectedAccount.value && revoked(selectedAccount.value)) selectedAccount.value = null;
+    selectedThreadIds.value = selectedThreadIds.value.filter((id) => conversations.value.some((r) => r.thread_id === id));
+    const selectedAccountName = selectedRow?.email_account ?? selectedDetail?.thread.email_account;
+    if (selectedAccountName && revoked(selectedAccountName)) {
+      selectedThreadId.value = null;
+      modalReaderOpen.value = false;
+      mobileReaderOpen.value = false;
+      mobileContextOpen.value = false;
+    }
+  }
+
   function applyOfflineSnapshot(
     snap: OfflineSnapshotData,
     current: (threadId: string) => boolean,
+    older: readonly ConversationRow[] = [],
     reload?: { request: number; revision: number; imapAtStart: number; statusAtStart: number },
   ): boolean {
     const request = reload?.request ?? ++listRequest;
-    if (!publishList(request, snap)) return false;
+    if (!publishList(request, snap, older)) return false;
+    const rows = snap.conversations as ConversationRow[];
+    const last = rows.at(-1);
+    snapshotEdge.value = { before: last ? cursorOf(last) : null, done: rows.length < SQLITE_SNAPSHOT_ROWS };
     if (!reload || reload.revision === accountRevision) accounts.value = snap.accounts as EmailAccountSummary[];
     const details = Object.entries(snap.details as Record<string, ConversationDetail>)
       .filter(([tid]) => current(tid))
       .map(([tid, detail]) => [tid, fromSqlite(tid, detail)]);
     detailCache.value = { ...detailCache.value, ...Object.fromEntries(details) };
+    dropRevokedAccounts();
     publishProposals(request, snap.proposals as ProposalItem[]);
     publishTodos(request, snap.todos as TodoItem[]);
     if (!reload || reload.imapAtStart === imapRevision) imapSyncConfigs.value = snap.imap_configs as Record<string, ImapSyncConfig>;
@@ -648,6 +742,32 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
+  /** Re-reads `paging`'s view from `from` down to the depth it had reached, so deleted rows below the snapshot drop out. */
+  async function requeryPaging(
+    sqlite: NonNullable<typeof platform.offlineStore>,
+    server: string,
+    user: string,
+    paging: NativePaging,
+    from: OfflinePageCursor | null,
+  ): Promise<{ readonly rows: ConversationRow[]; readonly paging: NativePaging }> {
+    const rows: ConversationRow[] = [];
+    let before = from;
+    try {
+      do {
+        const page = await sqlite.queryConversations(server, user, {
+          ...paging.filter,
+          before,
+          limit: SQLITE_SNAPSHOT_ROWS,
+        });
+        rows.push(...(page.rows as ConversationRow[]));
+        before = page.next_before;
+      } while (before && (paging.done || !paging.before || isBefore(paging.before, before)));
+      return { rows, paging: { ...paging, before, done: before === null, failed: false } };
+    } catch {
+      return { rows: [], paging: { ...paging, before: from, done: false, failed: true } };
+    }
+  }
+
   async function reloadFromSqlite(): Promise<void> {
     const sqlite = platform.offlineStore;
     const reqServer = serverUrl.value;
@@ -662,8 +782,35 @@ export const useMailStore = defineStore("mail", () => {
     const reload = {
       request: ++listRequest, revision: accountRevision, imapAtStart: imapRevision, statusAtStart: syncStatusRevision,
     };
-    const snap = await sqlite.loadSnapshot(reqServer, reqUser);
-    if (!snap || !sameMailbox() || !applyOfflineSnapshot(snap, current, reload)) return;
+    const seq = ++reloadSeq;
+    const key = olderPagingKey.value;
+    const stale = () => !sameMailbox() || seq !== reloadSeq || key !== olderPagingKey.value;
+    const paging = olderPaging.value?.key === olderPagingKey.value ? olderPaging.value : null;
+    const query = viewFilter.value.query;
+    let snap: OfflineSnapshotData | null;
+    try {
+      snap = await sqlite.loadSnapshot(reqServer, reqUser);
+    } catch {
+      return;
+    }
+    if (!snap || stale()) return;
+    const last = snap.conversations.at(-1) as ConversationRow | undefined;
+    const done = snap.conversations.length < SQLITE_SNAPSHOT_ROWS;
+    const [older, hits] = await Promise.all([
+      paging?.filter.query
+        ? requeryPaging(sqlite, reqServer, reqUser, paging, null)
+        : paging && !done
+          ? requeryPaging(sqlite, reqServer, reqUser, paging, last ? cursorOf(last) : null)
+          : null,
+      query && query.length >= 2 ? sqlite.searchRows(reqServer, reqUser, query, 100) : null,
+    ]);
+    if (stale()) return;
+    if (!applyOfflineSnapshot(snap, current, [...(older?.rows ?? []), ...((hits?.rows ?? []) as ConversationRow[])], reload)) return;
+    olderLoad.value = null;
+    olderPaging.value = older?.paging ?? null;
+    offlineHits.value = query
+      ? { query, ids: new Set([...(hits?.thread_ids ?? []), ...(older?.rows ?? []).map((r) => r.thread_id)]) }
+      : null;
     const currentSnapshot = () => sameMailbox() && publishedList === reload.request;
     const selected = selectedThreadId.value;
     if (selected) {
@@ -671,6 +818,13 @@ export const useMailStore = defineStore("mail", () => {
       const freshDetail = await sqlite.getDetail(reqServer, reqUser, selected);
       if (freshDetail && currentSnapshot() && currentDetail(selected)) {
         detailCache.value = { ...detailCache.value, [selected]: fromSqlite(selected, freshDetail as unknown as ConversationDetail) };
+      } else if (!freshDetail && currentSnapshot() && currentDetail(selected) &&
+          selectedThreadId.value === selected && !conversations.value.some((row) => row.thread_id === selected)) {
+        const rest = { ...detailCache.value };
+        delete rest[selected];
+        detailCache.value = rest;
+        selectedThreadId.value = null;
+        reconcileSelectionAfterAccountChange();
       }
     }
     // A detail skipped only because its own SQLite write was in flight is read once more after that
@@ -803,27 +957,27 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
-  async function searchOfflineFts(rawQuery: string, limit = 50): Promise<readonly string[]> {
-    const sqlite = platform.offlineStore;
-    if (!sqlite || !serverUrl.value || !currentUser.value || currentUser.value === "Guest") {
-      return [];
-    }
-    const trimmed = rawQuery.trim();
-    if (!trimmed) return [];
-    return sqlite.searchFts(serverUrl.value, currentUser.value, trimmed, limit);
+  function addOfflineHits(query: string, ids: readonly string[]): void {
+    const prev = offlineHits.value?.query === query ? offlineHits.value.ids : [];
+    offlineHits.value = { query, ids: new Set([...prev, ...ids]) };
   }
 
   watch(
     [() => searchQuery.value.trim(), serverUrl, currentUser],
     async ([query], _previous, onCleanup) => {
-      // Bulk actions can read the filtered rows before the next render.
-      offlineFtsHitSet.value = null;
-      if (!platform.offlineStore || query.length < 2) return;
+      offlineHits.value = null;
+      const sqlite = platform.offlineStore;
+      const server = serverUrl.value;
+      const user = currentUser.value;
+      if (!sqlite || !server || user === "Guest" || query.length < 2) return;
+      const seq = reloadSeq;
+      const current = mailboxGuard();
       let active = true;
       onCleanup(() => { active = false; });
-      // Local subject, snippet and participant matches still work without the index.
-      const ids = await searchOfflineFts(query, 100).catch(() => []);
-      if (active) offlineFtsHitSet.value = new Set(ids);
+      const hits = await sqlite.searchRows(server, user, query, 100).catch(() => null);
+      if (!hits || !active || !current() || seq !== reloadSeq) return;
+      addOfflineHits(query, hits.thread_ids);
+      if (hits.rows.length) conversations.value = upsertConversations(conversations.value, grantedRows(hits.rows));
     },
     { flush: "sync" },
   );
@@ -831,9 +985,10 @@ export const useMailStore = defineStore("mail", () => {
   async function initializeDesktopSession(): Promise<void> {
     if (!isDesktop.value) return;
     authState.value = "checking";
+    const epoch = profileEpoch;
     const saved = await platform.getSavedServerUrl();
     const recent = await platform.getRecentServerUrls();
-    if (authState.value !== "checking") return;
+    if (epoch !== profileEpoch || authState.value !== "checking") return;
     serverUrl.value = saved;
     recentServerUrls.value = recent;
     if (!saved) {
@@ -844,18 +999,22 @@ export const useMailStore = defineStore("mail", () => {
     const sqlite = platform.offlineStore;
     const current = sqliteDetailGuard();
     const cachedSnap = sqlite ? await sqlite.loadSnapshot(saved) : null;
-    if (authState.value !== "checking") return;
+    if (epoch !== profileEpoch || authState.value !== "checking") return;
     const cachedBoot =
       cachedSnap?.boot && typeof cachedSnap.boot === "object"
         ? (cachedSnap.boot as unknown as BootPayload)
         : null;
-    const cachedUser = cachedBoot?.user && cachedBoot.user !== "Guest" ? cachedBoot.user : null;
+    // A boot saved under another profile's scope must never unlock this one.
+    const cachedUser =
+      cachedBoot?.user && cachedBoot.user !== "Guest" && cachedBoot.user.toLowerCase() === cachedSnap?.user.toLowerCase()
+        ? cachedBoot.user
+        : null;
 
     let remoteBoot: BootPayload;
     try {
       remoteBoot = await fetchBootContext();
     } catch (err) {
-      if (authState.value !== "checking") return;
+      if (epoch !== profileEpoch || authState.value !== "checking") return;
       if (cachedSnap && cachedBoot && cachedUser && isNetworkError(err)) {
         applyOfflineSnapshot(cachedSnap, current);
         applyBootPayload(cachedBoot, true);
@@ -870,7 +1029,7 @@ export const useMailStore = defineStore("mail", () => {
       return;
     }
 
-    if (authState.value !== "checking") return;
+    if (epoch !== profileEpoch || authState.value !== "checking") return;
     isOffline.value = false;
     if (cachedSnap && cachedUser && cachedUser === remoteBoot.user) {
       applyOfflineSnapshot(cachedSnap, current);
@@ -1191,7 +1350,9 @@ export const useMailStore = defineStore("mail", () => {
 
   const visibleConversations = computed<ConversationRow[]>(() => {
     if (imapFolder.value || activeFolder.value === "proposals" || activeFolder.value === "todos") return [];
-    const query = searchQuery.value.trim().toLowerCase();
+    const rawQuery = searchQuery.value.trim();
+    const query = rawQuery.toLowerCase();
+    const hitIds = offlineHits.value?.query === rawQuery ? offlineHits.value.ids : null;
     return conversations.value.filter((row) => {
       if (disabledAccountSet.value.has(row.email_account)) return false;
       if (selectedAccount.value && row.email_account !== selectedAccount.value) return false;
@@ -1218,12 +1379,62 @@ export const useMailStore = defineStore("mail", () => {
       }
       if (query) {
         const hay = `${row.subject} ${row.snippet} ${row.participants.join(" ")}`.toLowerCase();
-        const ftsHit = offlineFtsHitSet.value?.has(row.thread_id) ?? false;
+        const ftsHit = hitIds?.has(row.thread_id) ?? false;
         if (!hay.includes(query) && !ftsHit) return false;
       }
       return true;
     });
   });
+
+  const viewFilter = computed<ViewFilter>(() => ({
+    folder: activeFolder.value,
+    emailAccount: selectedAccount.value,
+    query: searchQuery.value.trim() || null,
+  }));
+  const olderPagingKey = computed<string>(() => JSON.stringify(viewFilter.value));
+  const activePaging = computed<NativePaging | null>(() =>
+    olderPaging.value?.key === olderPagingKey.value ? olderPaging.value : null,
+  );
+  const loadingOlder = computed<boolean>(() => olderLoad.value?.key === olderPagingKey.value);
+  const olderLoadFailed = computed<boolean>(() => activePaging.value?.failed ?? false);
+
+  const canLoadOlder = computed<boolean>(() => {
+    if (!platform.offlineStore || imapFolder.value || activeFolder.value === "proposals" || activeFolder.value === "todos") return false;
+    const paging = activePaging.value;
+    return paging ? !paging.done && !paging.failed : Boolean(viewFilter.value.query) || !snapshotEdge.value.done;
+  });
+
+  async function loadOlderConversations(): Promise<void> {
+    const sqlite = platform.offlineStore;
+    const reqServer = serverUrl.value;
+    const reqUser = currentUser.value;
+    if (!sqlite || loadingOlder.value || !canLoadOlder.value || !reqServer || reqUser === "Guest") return;
+    const key = olderPagingKey.value;
+    const filter = viewFilter.value;
+    // A search scans from the top: FTS hits are capped, so body hits inside the snapshot window need the scoped query too.
+    const before = activePaging.value ? activePaging.value.before : filter.query ? null : snapshotEdge.value.before;
+    const token = { key };
+    olderLoad.value = token;
+    try {
+      const page = await sqlite.queryConversations(reqServer, reqUser, { ...filter, before, limit: OLDER_PAGE_ROWS });
+      if (olderLoad.value !== token || key !== olderPagingKey.value) return;
+      const rows = grantedRows(page.rows);
+      if (filter.query) addOfflineHits(filter.query, rows.map((r) => r.thread_id));
+      conversations.value = upsertConversations(conversations.value, rows);
+      olderPaging.value = { key, filter, before: page.next_before, done: page.next_before === null, failed: false };
+    } catch {
+      if (olderLoad.value !== token || key !== olderPagingKey.value) return;
+      olderPaging.value = { key, filter, before, done: false, failed: true };
+    } finally {
+      if (olderLoad.value === token) olderLoad.value = null;
+    }
+  }
+
+  function retryOlderConversations(): void {
+    const paging = activePaging.value;
+    if (paging?.failed) olderPaging.value = { ...paging, failed: false };
+    void loadOlderConversations();
+  }
 
   const activeConversation = computed<ConversationDetail | null>(() => {
     if (!selectedThreadId.value) return null;
@@ -1335,7 +1546,8 @@ export const useMailStore = defineStore("mail", () => {
             ? (clonePlain(lastBootForSnapshot) as unknown as Record<string, unknown>)
             : null,
           accounts: clonePlain(savedAccounts.value),
-          conversations: clonePlain(conversations.value),
+          // Rows past the window were read from SQLite; writing them back only costs IPC.
+          conversations: clonePlain(conversations.value.slice(0, SQLITE_SNAPSHOT_ROWS)),
           proposals: clonePlain(proposals.value),
           todos: clonePlain(todos.value),
           imap_configs: clonePlain(imapSyncConfigs.value) as unknown as Record<string, unknown>,
@@ -1360,12 +1572,15 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
-  function publishList(request: number, page: { conversations: ConversationRow[]; latest_seq: number } | OfflineSnapshotData): boolean {
+  function publishList(request: number, page: { conversations: ConversationRow[]; latest_seq: number } | OfflineSnapshotData, older?: readonly ConversationRow[]): boolean {
     // Realtime can advance the cursor during a fetch. Two overlapping responses can
     // also share a cursor, so keep the newer request once its rows have arrived.
     if (page.latest_seq < latestSeq.value || request < publishedList) return false;
     publishedList = request;
-    conversations.value = page.conversations as ConversationRow[];
+    const rows = page.conversations as ConversationRow[];
+    conversations.value = older
+      ? upsertConversations([], [...rows, ...older])
+      : platform.offlineStore ? upsertConversations(conversations.value, rows) : rows;
     latestSeq.value = page.latest_seq;
     return true;
   }
@@ -1397,6 +1612,7 @@ export const useMailStore = defineStore("mail", () => {
       if (imapConfigs && imapAtStart === imapRevision) imapSyncConfigs.value = imapConfigs;
       publishProposals(request, propList);
       publishTodos(request, todoList);
+      dropRevokedAccounts();
 
       if (selectedAccount.value && disabledAccountSet.value.has(selectedAccount.value)) {
         selectedAccount.value = null;
@@ -2975,7 +3191,11 @@ export const useMailStore = defineStore("mail", () => {
     flushOutbox,
     retrySyncConflicts,
     discardSyncConflicts,
-    searchOfflineFts,
+    canLoadOlder,
+    loadingOlder,
+    olderLoadFailed,
+    loadOlderConversations,
+    retryOlderConversations,
     initializeDesktopSession,
     connectAndLogin,
     switchServer,
