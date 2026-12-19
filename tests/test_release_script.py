@@ -1,18 +1,48 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from scripts.release import (
     categorize_commits,
+    check_commits_since,
     check_versions,
     compute_next_version,
     extract_changelog_section,
     update_changelog,
     write_version,
 )
+
+
+def test_commit_check_scopes_non_merge_subjects_to_change(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", *args],
+            cwd=tmp_path,
+            text=True,
+        ).strip()
+
+    git("init", "-b", "main")
+    git("commit", "--allow-empty", "-m", "legacy subject")
+    base = git("rev-parse", "HEAD")
+    git("switch", "-c", "topic")
+    git("commit", "--allow-empty", "-m", "feat(mail)!: change API")
+    git("switch", "main")
+    git("merge", "--no-ff", "-m", "Merge topic", "topic")
+    git("commit", "--allow-empty", "-m", "fix: update client")
+    check_commits_since(base, tmp_path)
+    assert "notice" not in capsys.readouterr().out
+
+    git("commit", "--allow-empty", "-m", "fix:no space")
+    bad = git("rev-parse", "--short", "HEAD")
+    git("commit", "--allow-empty", "-m", "test: cover client")
+    with pytest.raises(RuntimeError, match=bad):
+        check_commits_since(base, tmp_path)
+    check_commits_since("0" * 40, tmp_path)
+    assert "::notice::" in capsys.readouterr().out
 
 
 def _seed_release_tree(root: Path, version: str = "0.1.0") -> None:

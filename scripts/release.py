@@ -13,6 +13,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+COMMIT_RE = re.compile(r"(?P<type>[a-z]+)(?:\((?P<scope>[^()]+)\))?(?P<breaking>!)?: (?P<desc>\S.*)")
+
 SEMVER_RE = re.compile(
     r"^(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)"
     r"(?:-(?P<prerelease>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$"
@@ -173,7 +175,6 @@ def categorize_commits(commit_lines: list[str]) -> str:
         "Security": [],
         "Other": [],
     }
-    conv_re = re.compile(r"^(?P<type>[a-z]+)(?:\((?P<scope>[^)]+)\))?(?P<breaking>!)?:\s*(?P<desc>.+)$")
 
     for raw in commit_lines:
         line = raw.strip()
@@ -185,7 +186,7 @@ def categorize_commits(commit_lines: list[str]) -> str:
         short_sha, subject = parts[0], parts[1].strip()
         if subject.startswith("chore(release):"):
             continue
-        match = conv_re.match(subject)
+        match = COMMIT_RE.fullmatch(subject)
         if not match:
             sections["Other"].append(f"- {subject} (`{short_sha}`)")
             continue
@@ -224,15 +225,34 @@ def collect_commits_since_last_tag(root: Path = REPO_ROOT) -> tuple[str | None, 
         check=False,
     )
     prev_tag = tag_proc.stdout.strip() if tag_proc.returncode == 0 else None
-    rev_range = f"{prev_tag}..HEAD" if prev_tag else "HEAD"
+    return prev_tag, commit_lines_since(prev_tag, root)
+
+
+def commit_lines_since(base: str | None, root: Path) -> list[str]:
+    rev_range = f"{base}..HEAD" if base else "HEAD"
     log_proc = subprocess.run(
-        ["git", "log", "--no-merges", "--format=%h %s", rev_range],
+        ["git", "log", "--no-merges", "--format=%h %s", "--end-of-options", rev_range, "--"],
         cwd=root,
         capture_output=True,
         text=True,
         check=True,
     )
-    return prev_tag, [line for line in log_proc.stdout.splitlines() if line.strip()]
+    return log_proc.stdout.splitlines()
+
+
+def check_commits_since(base: str, root: Path = REPO_ROOT) -> None:
+    if not base or subprocess.run(
+        ["git", "cat-file", "-e", f"{base}^{{commit}}"], cwd=root, capture_output=True, check=False
+    ).returncode:
+        print("::notice::No reachable base commit. Skipping commit format check.")
+        return
+    invalid = []
+    for line in commit_lines_since(base, root):
+        sha, _, subject = line.partition(" ")
+        if not COMMIT_RE.fullmatch(subject):
+            invalid.append(sha)
+    if invalid:
+        raise RuntimeError(f"Use 'type(scope): description' or 'type: description' for {', '.join(invalid)}.")
 
 
 def update_changelog(
@@ -324,6 +344,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional Git tag (e.g. v0.2.0) that --check must match.",
     )
 
+    commits_parser = subparsers.add_parser("check-commits", help="Validate non-merge commit subjects since BASE.")
+    commits_parser.add_argument("base", metavar="BASE")
+
     bump_parser = subparsers.add_parser(
         "bump",
         help="Bump version across all manifests, update CHANGELOG.md, and optionally commit + tag.",
@@ -347,6 +370,10 @@ def main(argv: list[str] | None = None) -> int:
     notes_parser.add_argument("version", help="Version or tag (e.g. 0.2.0 or v0.2.0)")
 
     args = parser.parse_args(argv)
+
+    if args.command == "check-commits":
+        check_commits_since(args.base)
+        return 0
 
     if args.check:
         version = check_versions(REPO_ROOT, expected_tag=args.tag)
