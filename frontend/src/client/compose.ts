@@ -9,10 +9,24 @@ export function forwardSubject(subject: string): string {
 }
 
 export function splitRecipients(value: string): string[] {
-  return value
-    .split(/[,;]/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  // Keep the full mailbox for the server's address parser, including quoted names and comments.
+  const addresses: string[] = [];
+  let start = 0;
+  let quoted = false;
+  let comments = 0;
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i];
+    if (char === "\\" && (quoted || comments)) i++;
+    else if (char === '"' && !comments) quoted = !quoted;
+    else if (!quoted && char === "(") comments++;
+    else if (comments && char === ")") comments--;
+    else if (!quoted && !comments && (char === "," || char === ";")) {
+      addresses.push(value.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  addresses.push(value.slice(start).trim());
+  return addresses.filter(Boolean);
 }
 
 function escapeHtml(text: string): string {

@@ -138,4 +138,14 @@ describe("composer text", () => {
       "c@z.example",
     ]);
   });
+
+  it("keeps quoted names, escaped quotes and mailbox comments together", () => {
+    const addresses = [
+      '"Meyer, Mia" <mia@example.org>',
+      String.raw`"Service \"West\"; EU" <team@example.org>`,
+      "info@example.org (Sales (East, West); Team)",
+    ];
+    expect(splitRecipients(addresses.join("; "))).toEqual(addresses);
+    expect(splitRecipients(addresses.join(", "))).toEqual(addresses);
+  });
 });
