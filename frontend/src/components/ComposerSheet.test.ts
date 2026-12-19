@@ -2,7 +2,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { createApp, nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MailApiError } from "@/client/api";
-import type { ConversationDetail, DraftItem } from "@/client/types";
+import type { ConversationDetail, DraftItem, MessageItem } from "@/client/types";
 
 const api = vi.hoisted(() => ({ callMailApi: vi.fn() }));
 vi.mock("@/client/api", async (importOriginal) => ({
@@ -74,6 +74,28 @@ describe("ComposerSheet send controls", () => {
   afterEach(() => {
     vi.useRealTimers();
     document.body.innerHTML = "";
+  });
+
+  it.each([
+    ['"Meyer, Mia" <mia@example.org>', '"Meyer, Mia" <mia@example.org>'],
+    ["mia@example.org, tom@example.org", ""],
+  ])("replies to a sent-only thread with To '%s' without targeting ourselves", async (recipients, expected) => {
+    const { store, root } = mountSheet();
+    const detail = thread();
+    const message: MessageItem = {
+      name: "COMM-1", subject: "Hi", sender_full_name: "Me", cc: "", message_id: "m1", has_attachment: false,
+      sender: "me@x.example", recipients, sent_or_received: "Sent",
+      communication_date: "2026-01-02", body_html: "<p>Latest update</p>",
+    };
+    store.selectedThreadId = "THREAD-A";
+    store.detailCache = {
+      "THREAD-A": { ...detail, messages: [message] },
+    };
+    api.callMailApi.mockResolvedValue({});
+    await store.openReplyComposer("THREAD-A");
+    await nextTick();
+    expect(byTestId<HTMLInputElement>(root, "composer-to").value).toBe(expected);
+    expect(byTestId<HTMLTextAreaElement>(root, "composer-body").value).toContain("> Latest update");
   });
 
   it("freezes the sealed message and ignores the keyboard shortcut while it is queued", async () => {

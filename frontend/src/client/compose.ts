@@ -8,6 +8,15 @@ export function forwardSubject(subject: string): string {
   return FORWARD_PREFIXES.some((p) => lower.startsWith(p)) ? trimmed : `Fwd: ${trimmed}`;
 }
 
+export function replyTarget(messages: readonly MessageItem[]) {
+  const inbound = messages.findLast((message) => message.sent_or_received === "Received");
+  if (inbound) return { to: inbound.sender, quoted: inbound };
+  // A sent-only conversation has no sender to reply to. Leave group replies to the user.
+  const quoted = messages.at(-1);
+  const recipients = splitRecipients(quoted?.recipients ?? "");
+  return { to: recipients.length === 1 ? recipients[0] ?? "" : "", quoted };
+}
+
 export function splitRecipients(value: string): string[] {
   // Keep the full mailbox for the server's address parser, including quoted names and comments.
   const addresses: string[] = [];

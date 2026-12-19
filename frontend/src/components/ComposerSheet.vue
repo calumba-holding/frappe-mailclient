@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { Lock, Maximize2, Minimize2, Paperclip, Send, Undo2, X } from "lucide-vue-next";
-import { buildReplyBody, composerTitle, htmlToText, splitRecipients, textToHtml } from "@/client/compose";
+import { buildReplyBody, composerTitle, htmlToText, replyTarget, splitRecipients, textToHtml } from "@/client/compose";
 import type { AttachmentRef } from "@/client/types";
 import { useMailStore } from "@/stores/mail";
 
@@ -61,15 +61,11 @@ watch(
       bodyField.value = htmlToText(draft.body_html);
     } else if (conv) {
       account.value = conv.thread.email_account;
-      const lastInbound = conv.messages
-        .toReversed()
-        .find((m) => m.sent_or_received === "Received");
-      const fallbackSender = conv.messages[0]?.sender || "";
-      toField.value = lastInbound?.sender || fallbackSender;
+      const { to, quoted } = replyTarget(conv.messages);
+      toField.value = to;
       subjectField.value = conv.thread.subject.startsWith("Re:")
         ? conv.thread.subject
         : `Re: ${conv.thread.subject}`;
-      const quoted = lastInbound ?? conv.messages.at(-1);
       bodyField.value = quoted ? buildReplyBody(quoted) : "";
       // New text goes above the quote.
       void nextTick(() => {
