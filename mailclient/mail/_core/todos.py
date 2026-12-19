@@ -479,3 +479,24 @@ def hand_back_handoff(
         "status": "handed_back",
         "lease_generation": lease_generation,
     }
+
+
+def sync_handoff_from_todo(todo_name: str, doc: Any) -> None:
+    handoff = frappe.get_doc("Mail Handoff", todo_name)
+    status = str(getattr(doc, "status", "Open") or "Open")
+    if status == "Closed" and handoff.status != "completed":
+        handoff.status = "completed"
+        handoff.save(ignore_permissions=True)
+    record_event(
+        email_account=str(handoff.email_account),
+        thread_id=str(handoff.thread_id),
+        event_type="todo_updated",
+        actor_user=str(frappe.session.user or "Administrator"),
+        via="system",
+        payload={
+            "todo_name": todo_name,
+            "status": status,
+            "allocated_to": str(getattr(doc, "allocated_to", "") or ""),
+            "handoff_status": str(handoff.status),
+        },
+    )

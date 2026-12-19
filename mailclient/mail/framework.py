@@ -6,37 +6,19 @@ from typing import Any
 
 import frappe
 
-from mailclient.mail import ensure_event_sequence, record_event, sync_communication_to_thread
-from mailclient.mail._core.errors import TransactionLostError
-
-
-def _ensure_desktop_icon() -> None:
-    if not frappe.db.exists("DocType", "Desktop Icon"):
-        return
-    if frappe.db.exists("Desktop Icon", {"app": "mailclient", "icon_type": "App"}):
-        return
-    if frappe.db.exists("Desktop Icon", "Frappe Mail"):
-        return
-    doc = frappe.get_doc(
-        {
-            "doctype": "Desktop Icon",
-            "label": "Frappe Mail",
-            "app": "mailclient",
-            "icon_type": "App",
-            "link_type": "External",
-            "link": "/mailclient",
-            "logo_url": "/assets/mailclient/frontend/favicon.svg",
-            "standard": 1,
-            "hidden": 0,
-            "restrict_removal": 0,
-        }
-    )
-    doc.insert(ignore_permissions=True)
+from mailclient.mail import (
+    TransactionLostError,
+    ensure_event_sequence,
+    record_event,
+    sync_communication_to_thread,
+)
 
 
 def on_after_migrate() -> None:
+    from mailclient.mail import ensure_desktop_icon
+
     ensure_event_sequence()
-    _ensure_desktop_icon()
+    ensure_desktop_icon()
 
 
 def on_communication_after_insert(doc: Any, method: str | None = None) -> None:
@@ -87,25 +69,10 @@ def on_todo_changed(doc: Any, method: str | None = None) -> None:
     todo_name = str(getattr(doc, "name", "") or "")
     if not todo_name or not frappe.db.exists("Mail Handoff", todo_name):
         return
+    from mailclient.mail import sync_handoff_from_todo
+
     try:
-        handoff = frappe.get_doc("Mail Handoff", todo_name)
-        status = str(getattr(doc, "status", "Open") or "Open")
-        if status == "Closed" and handoff.status != "completed":
-            handoff.status = "completed"
-            handoff.save(ignore_permissions=True)
-        record_event(
-            email_account=str(handoff.email_account),
-            thread_id=str(handoff.thread_id),
-            event_type="todo_updated",
-            actor_user=str(frappe.session.user or "Administrator"),
-            via="system",
-            payload={
-                "todo_name": todo_name,
-                "status": status,
-                "allocated_to": str(getattr(doc, "allocated_to", "") or ""),
-                "handoff_status": str(handoff.status),
-            },
-        )
+        sync_handoff_from_todo(todo_name, doc)
     except Exception:
         frappe.log_error(title="Mailclient ToDo hook sync failed")
 
@@ -120,7 +87,7 @@ class MailclientEmailQueue:
         from copy import copy
         from functools import partial
 
-        from mailclient.mail._core.imap_sync import append_sent_copy
+        from mailclient.mail import append_sent_copy
 
         parent: Any = super()
         account = parent.get_email_account(raise_error=raise_error)

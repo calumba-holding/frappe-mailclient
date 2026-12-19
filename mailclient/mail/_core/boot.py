@@ -126,3 +126,27 @@ def get_boot_context(
         "csrf_token": csrf_token,
         "sitename": str(getattr(frappe.local, "site", "") or ""),
     }
+
+
+def ensure_desktop_icon() -> None:
+    if not frappe.db.exists("DocType", "Desktop Icon"):
+        return
+    if frappe.db.exists("Desktop Icon", {"app": "mailclient", "icon_type": "App"}):
+        return
+    if frappe.db.exists("Desktop Icon", "Frappe Mail"):
+        return
+    doc = frappe.get_doc(
+        {
+            "doctype": "Desktop Icon",
+            "label": "Frappe Mail",
+            "app": "mailclient",
+            "icon_type": "App",
+            "link_type": "External",
+            "link": "/mailclient",
+            "logo_url": "/assets/mailclient/frontend/favicon.svg",
+            "standard": 1,
+            "hidden": 0,
+            "restrict_removal": 0,
+        }
+    )
+    doc.insert(ignore_permissions=True)

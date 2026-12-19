@@ -35,7 +35,7 @@
         "mailclient/mail/http/routes.py": "1afdc65258d4ddec02ea7f96b19417a82d573b2813a2163f4d138d3353997e3f",
         "mailclient/mail/mcp/server.py": "0fbc7443b4155708b512484ba7c568209fa6f0b34a8f7d5fbf985b5b42fe2dda",
         "mailclient/mail/_core/proposals.py": "045c9162b42b44625124f910ae6dd0fb6ec95391f718c82732b19dc6889434e3",
-        "mailclient/mail/framework.py": "32f538911bf80fe8e7179dffdd0c93c43593727e0df98b31ffa30bd53a1a70c1",
+        "mailclient/mail/framework.py": "aa2a25400fd29479cae32035923d538e17d5170df7383d0856a8bbd6cda1de76",
         "frontend/src/policy/composerSend.ts": "0d9bbe63e2d910b582e1bef0c4e3b5c69af8680ca5b854f12115cd45973dcded",
         "frontend/src/stores/mail.ts": "52b6f144acd1e9aa2087f8ae34a9ba8b6166fb391852152d9afda79fe95f839c",
         "specs/tla/GP03_SealClient.tla": "6f9a0557e4ad789cc3a2b69424f60b33630ddc870faba89a603a0f7f4d7f0109",
@@ -71,7 +71,7 @@
       "tla_cfg_sha256": "fc0d6117b480160e78b39af6dac6e4d6feebdc22b906bf035f5e97353284cc37",
       "tla_broken_cfg_sha256": "9b4f8ecc746ece6ba7aa3ffa80b94f7746238dade0c2f3ca03e40e492979ef82",
       "owner_files_sha256": {
-        "mailclient/mail/_core/todos.py": "2a05cb8bab20ed976c32c05c5ece76599c5ed7c3f87e62e9f54628c8a3812c03"
+        "mailclient/mail/_core/todos.py": "93376d349b10d8f60d0dd61625b001adcd713e6a620abcd93b5ad3722fa3a833"
       }
     },
     "GP-07": {

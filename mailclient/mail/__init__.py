@@ -16,6 +16,7 @@ from mailclient.mail._core.errors import (
     PolicyDeniedError,
     SealMismatchError,
     StaleRevisionError,
+    TransactionLostError,
     UndoConflictError,
     ValidationError,
 )
@@ -29,7 +30,7 @@ if TYPE_CHECKING:
         list_user_accounts,
         set_account_enabled_for_mailclient,
     )
-    from mailclient.mail._core.boot import get_boot_context
+    from mailclient.mail._core.boot import ensure_desktop_icon, get_boot_context
     from mailclient.mail._core.comments import add_internal_comment
     from mailclient.mail._core.compose import (
         cancel_queued_send,
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     )
     from mailclient.mail._core.events import ensure_event_sequence, get_deltas_since, record_event
     from mailclient.mail._core.imap_sync import (
+        append_sent_copy,
         discover_imap_folders,
         list_imap_sync_configs,
         read_imap_folder,
@@ -74,6 +76,7 @@ if TYPE_CHECKING:
         create_thread_todo,
         hand_back_handoff,
         list_todos,
+        sync_handoff_from_todo,
         update_todo_status,
     )
     from mailclient.mail._core.triage import (
@@ -95,6 +98,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     ),
     "assert_account_access": ("mailclient.mail._core.accounts", "assert_account_access"),
     "is_agent_user": ("mailclient.mail._core.accounts", "is_agent_user"),
+    "ensure_desktop_icon": ("mailclient.mail._core.boot", "ensure_desktop_icon"),
     "get_boot_context": ("mailclient.mail._core.boot", "get_boot_context"),
     "add_internal_comment": ("mailclient.mail._core.comments", "add_internal_comment"),
     "create_or_update_draft": ("mailclient.mail._core.compose", "create_or_update_draft"),
@@ -114,6 +118,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "save_imap_sync_config": ("mailclient.mail._core.imap_sync", "save_imap_sync_config"),
     "restore_sent": ("mailclient.mail._core.imap_sync", "restore_sent"),
     "read_imap_folder": ("mailclient.mail._core.imap_sync", "read_imap_folder"),
+    "append_sent_copy": ("mailclient.mail._core.imap_sync", "append_sent_copy"),
     "discover_imap_folders": ("mailclient.mail._core.imap_sync", "discover_imap_folders"),
     "link_doctype_to_thread": ("mailclient.mail._core.links", "link_doctype_to_thread"),
     "unlink_doctype_from_thread": ("mailclient.mail._core.links", "unlink_doctype_from_thread"),
@@ -127,6 +132,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "decide_proposal": ("mailclient.mail._core.proposals", "decide_proposal"),
     "create_thread_todo": ("mailclient.mail._core.todos", "create_thread_todo"),
     "list_todos": ("mailclient.mail._core.todos", "list_todos"),
+    "sync_handoff_from_todo": ("mailclient.mail._core.todos", "sync_handoff_from_todo"),
     "update_todo_status": ("mailclient.mail._core.todos", "update_todo_status"),
     "claim_handoff": ("mailclient.mail._core.todos", "claim_handoff"),
     "hand_back_handoff": ("mailclient.mail._core.todos", "hand_back_handoff"),
@@ -161,10 +167,12 @@ __all__ = [
     "PolicyDeniedError",
     "SealMismatchError",
     "StaleRevisionError",
+    "TransactionLostError",
     "UndoConflictError",
     "ValidationError",
     "acquire_claim",
     "add_internal_comment",
+    "append_sent_copy",
     "apply_triage",
     "apply_user_flag",
     "assert_account_access",
@@ -176,6 +184,7 @@ __all__ = [
     "create_thread_todo",
     "decide_proposal",
     "discover_imap_folders",
+    "ensure_desktop_icon",
     "ensure_event_sequence",
     "execute_doctype_verb",
     "get_active_account_names",
@@ -207,6 +216,7 @@ __all__ = [
     "search_linkable_records",
     "set_account_enabled_for_mailclient",
     "sync_communication_to_thread",
+    "sync_handoff_from_todo",
     "undo_triage",
     "unlink_doctype_from_thread",
     "update_todo_status",
