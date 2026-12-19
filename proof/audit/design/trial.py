@@ -1,4 +1,5 @@
 """Run trial.py init, then the printed tool with TOKEN guide|source|theme|write|edit|render."""
+
 import hashlib
 import json
 import os
@@ -26,7 +27,7 @@ def get(commit, name):
 def snapshots(tmp):
     env = {"GIT_INDEX_FILE": str(tmp / "index")}
     lines = get(BASE, "DESIGN.md").splitlines(True)
-    excerpt = "\n".join("".join(lines[a-1:b]) for a, b in SPEC["excerpt_lines_inclusive"])
+    excerpt = "\n".join("".join(lines[a - 1 : b]) for a, b in SPEC["excerpt_lines_inclusive"])
     blob = git("hash-object", "-w", "--stdin", data=excerpt.encode()).decode().strip()
     git("read-tree", BASE, **env)
     commits = {}
@@ -62,8 +63,15 @@ def build(run, commit, source):
     if not (run / "node_modules").exists():
         (run / "node_modules").symlink_to(REPO / "node_modules")
     app.mkdir(exist_ok=True)
-    for name in ("package.json", "tailwind.config.js", "postcss.config.js", "src/index.css",
-                 "src/platform/types.ts", "src/client/api.ts", "src/client/generated.ts"):
+    for name in (
+        "package.json",
+        "tailwind.config.js",
+        "postcss.config.js",
+        "src/index.css",
+        "src/platform/types.ts",
+        "src/client/api.ts",
+        "src/client/generated.ts",
+    ):
         dest = app / name
         dest.parent.mkdir(exist_ok=True)
         dest.write_text(get(commit, "frontend/" + name))
@@ -82,8 +90,11 @@ def serve(run, action):
     log = run / "log"
     past = [json.loads(line)["op"] for line in log.read_text().splitlines()] if log.exists() else []
     current = out.read_text() if out.exists() else original
-    paths = {"guide": ["DESIGN.md"], "source": [TARGET],
-             "theme": ["frontend/src/index.css", "frontend/tailwind.config.js"]}
+    paths = {
+        "guide": ["DESIGN.md"],
+        "source": [TARGET],
+        "theme": ["frontend/src/index.css", "frontend/tailwind.config.js"],
+    }
     record = {"op": action}
     if action in paths:
         for name in paths[action]:
@@ -104,7 +115,7 @@ def serve(run, action):
                 if not before or current.count(before) != 1:
                     raise ValueError("Expected one literal match")
                 current = current.replace(before, after, 1)
-        if not current.startswith(script + "<template>") or "<script" in current[len(script):]:
+        if not current.startswith(script + "<template>") or "<script" in current[len(script) :]:
             raise ValueError("Only template and styles may change")
         out.write_text(current)
         record["output"] = hashlib.sha256(current.encode()).hexdigest()
