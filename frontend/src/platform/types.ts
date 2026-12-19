@@ -32,6 +32,8 @@ export type DesktopMenuAction =
   | "go_snoozed"
   | "go_archived"
   | "go_trashed"
+  | "go_sent"
+  | "go_junk"
   | "switch_server"
   | "logout";
 

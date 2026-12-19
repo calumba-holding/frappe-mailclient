@@ -13,7 +13,12 @@ function displayDate(raw: string): string {
   return Number.isNaN(date.valueOf()) ? "" : date.toLocaleString();
 }
 
-onMounted(() => load());
+function refresh(): void {
+  if (!loading.value && !checking.value) void load();
+}
+
+defineExpose({ refresh });
+onMounted(refresh);
 </script>
 
 <template>
@@ -31,7 +36,7 @@ onMounted(() => load());
       >{{ checking === "restore" ? "Restoring…" : checking ? "Checking…" : "Check for missing mail" }}</button>
       <button
         type="button" class="grid h-11 w-11 shrink-0 place-items-center rounded-lg hover:bg-mc-hairline md:h-8 md:w-8"
-        :aria-label="`Refresh ${account.name}`" :disabled="loading || !!checking" @click="load()"
+        :aria-label="`Refresh ${account.name}`" :disabled="loading || !!checking" @click="refresh"
       >
         <RefreshCw class="h-4 w-4" :class="{ 'animate-spin': loading }" />
       </button>

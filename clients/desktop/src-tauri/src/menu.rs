@@ -96,6 +96,8 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> 
     let go_snoozed = MenuItem::with_id(app, "go_snoozed", "Snoozed", true, Some("CmdOrCtrl+4"))?;
     let go_archived = MenuItem::with_id(app, "go_archived", "Archive", true, Some("CmdOrCtrl+5"))?;
     let go_trashed = MenuItem::with_id(app, "go_trashed", "Trash", true, Some("CmdOrCtrl+6"))?;
+    let go_sent = MenuItem::with_id(app, "go_sent", "Sent", true, Some("CmdOrCtrl+7"))?;
+    let go_junk = MenuItem::with_id(app, "go_junk", "Spam", true, Some("CmdOrCtrl+8"))?;
 
     let mailbox_submenu = Submenu::with_items(
         app,
@@ -108,6 +110,8 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> 
             &go_snoozed,
             &go_archived,
             &go_trashed,
+            &go_sent,
+            &go_junk,
         ],
     )?;
 
@@ -160,6 +164,8 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
         | "go_snoozed"
         | "go_archived"
         | "go_trashed"
+        | "go_sent"
+        | "go_junk"
         | "switch_server"
         | "logout" => emit_menu_action(app, id),
         _ => {}

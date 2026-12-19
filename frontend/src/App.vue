@@ -27,6 +27,7 @@ const platform = getPlatform();
 const realtime = new MailRealtimeClient(store);
 const listRef = ref<InstanceType<typeof ConversationList> | null>(null);
 const readerRef = ref<InstanceType<typeof ConversationReader> | null>(null);
+const imapFolderRef = ref<InstanceType<typeof ImapFolder> | null>(null);
 const splitContainerRef = ref<HTMLElement | null>(null);
 const isResizingSplit = ref<boolean>(false);
 const pendingMailto = ref<ComposePrefill | null>(null);
@@ -93,9 +94,14 @@ function handleDesktopMenuAction(action: DesktopMenuAction): void {
   } else if (action === "toggle_sidebar") {
     store.updateSettings({ sidebarCollapsed: !store.settings.sidebarCollapsed });
   } else if (action === "refresh") {
-    void store.bootstrap();
+    if (store.imapFolder) imapFolderRef.value?.refresh();
+    else void store.bootstrap();
   } else if (action === "go_inbox") {
     store.activeFolder = "inbox";
+  } else if (action === "go_sent") {
+    store.activeFolder = "sent";
+  } else if (action === "go_junk") {
+    store.activeFolder = "junk";
   } else if (action === "go_proposals") {
     store.activeFolder = "proposals";
   } else if (action === "go_todos") {
@@ -125,6 +131,12 @@ function handleKeydown(event: KeyboardEvent): void {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n" && store.isDesktop) {
     event.preventDefault();
     store.openNewComposer();
+    return;
+  }
+
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "r" && store.isDesktop) {
+    event.preventDefault();
+    handleDesktopMenuAction("refresh");
     return;
   }
 
@@ -454,7 +466,7 @@ onUnmounted(() => {
       </header>
 
       <div class="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="layout-mobile">
-        <ImapFolder v-if="store.imapFolder" :key="store.imapFolder" :folder="store.imapFolder" />
+        <ImapFolder v-if="store.imapFolder" ref="imapFolderRef" :key="store.imapFolder" :folder="store.imapFolder" />
         <ConversationReader
           v-else-if="store.mobileReaderOpen && store.activeConversation"
           ref="readerRef"
@@ -506,7 +518,7 @@ onUnmounted(() => {
     <template v-else>
       <NavRail />
 
-      <ImapFolder v-if="store.imapFolder" :key="store.imapFolder" :folder="store.imapFolder" />
+      <ImapFolder v-if="store.imapFolder" ref="imapFolderRef" :key="store.imapFolder" :folder="store.imapFolder" />
       <div
         v-else-if="store.settings.readerLayout === 'bottom'"
         ref="splitContainerRef"
