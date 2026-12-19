@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,9 +29,17 @@ def current_commit() -> str:
     return proc.stdout.strip() or "uncommitted"
 
 
+def proof_files() -> list[Path]:
+    names = subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "proof/"],
+        cwd=ROOT,
+    )
+    return sorted(ROOT / os.fsdecode(name) for name in names.split(b"\0") if name)
+
+
 def main() -> int:
     artifacts: list[dict[str, object]] = []
-    for path in sorted(PROOF_DIR.rglob("*")):
+    for path in proof_files():
         if not path.is_file() or path == MANIFEST_PATH:
             continue
         rel = path.relative_to(ROOT).as_posix()
