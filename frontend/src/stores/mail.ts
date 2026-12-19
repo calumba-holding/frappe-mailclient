@@ -78,6 +78,13 @@ interface UndoableItem {
   readonly token: TriageUndoToken;
 }
 
+interface TriageOptions {
+  snooze_until?: string;
+  reply_reminder_at?: string;
+  split_category?: SplitCategory;
+  via?: ActorVia;
+}
+
 interface ToastNotice {
   readonly id: string;
   readonly message: string;
@@ -444,6 +451,7 @@ export const useMailStore = defineStore("mail", () => {
   let bootstrapRequest = 0;
   const toast = ref<ToastNotice | null>(null);
   const lastUndoable = ref<readonly UndoableItem[] | null>(null);
+  let triageCommand = 0;
   const perfSamples = ref<PerfSample[]>([]);
   const pendingTriage = new Map<string, { before: ConversationRow; result: Promise<boolean> }>();
   const pendingFlags = new Map<string, { before: boolean }[]>();
@@ -1838,12 +1846,7 @@ export const useMailStore = defineStore("mail", () => {
 
   async function runBulkTriage(
     action: TriageActionKind,
-    options: {
-      snooze_until?: string;
-      reply_reminder_at?: string;
-      split_category?: SplitCategory;
-      via?: ActorVia;
-    } = {},
+    options: TriageOptions = {},
   ): Promise<void> {
     const targets = bulkTargets();
     if (targets.length === 0) return;
@@ -1852,11 +1855,16 @@ export const useMailStore = defineStore("mail", () => {
       await runTriage(targets[0], action, options);
       return;
     }
-    const results = await Promise.all(
-      targets.map((id) => runTriage(id, action, { ...options, suppressToast: true })),
-    );
-    const undoItems = results.filter((item): item is UndoableItem => item !== null);
-    if (!undoItems.length) return;
+    const command = ++triageCommand;
+    const current = mailboxGuard();
+    const batch = targets.map((id) => startTriage(id, action, options, true)).filter((item) => item !== null);
+    if (!batch.length) return;
+    // Keyboard Undo can arrive before any write completes. Each inverse already waits for its own target.
+    if (toast.value?.undoable) dismissToast();
+    lastUndoable.value = batch.map(({ item }) => item);
+    const outcomes = await Promise.all(batch.map(({ accepted }) => accepted));
+    const undoItems = batch.filter((_, index) => outcomes[index]).map(({ item }) => item);
+    if (!current() || command !== triageCommand || !undoItems.length) return;
     if (undoItems.length < targets.length) {
       showToast({
         message: `Updated ${undoItems.length} of ${targets.length} conversations.`,
@@ -1906,7 +1914,9 @@ export const useMailStore = defineStore("mail", () => {
     pendingTriage.delete(opId);
     if (accepted) return true;
     const { before } = pending;
-    if (lastUndoable.value?.some((item) => item.token.op_id === opId)) lastUndoable.value = null;
+    if (lastUndoable.value) {
+      lastUndoable.value = lastUndoable.value.filter((item) => item.token.op_id !== opId);
+    }
     for (const later of pendingTriage.values()) {
       if (later.before.last_triage_op_id === opId) later.before = before;
     }
@@ -1930,6 +1940,11 @@ export const useMailStore = defineStore("mail", () => {
     const reqServer = serverUrl.value;
     const reqUser = currentUser.value;
     const current = () => pendingTriage.has(params.op_id) && reqServer === serverUrl.value && reqUser === currentUser.value;
+    // Older writes must still settle, but their feedback cannot replace a newer Undo button.
+    const command = triageCommand;
+    function notify(message: string, tone: ToastNotice["tone"]): void {
+      if (current() && command === triageCommand) showToast({ message, tone });
+    }
 
     async function send(): Promise<boolean> {
       // Undo is visible immediately but can only reach the server after its target succeeded.
@@ -1942,17 +1957,17 @@ export const useMailStore = defineStore("mail", () => {
         const queued = isDesktop.value && isNetworkError(err) && await enqueueOfflineMutation(op, params, via, params.op_id);
         if (!current()) return false;
         if (queued) {
-          if (!suppressToast) showToast({ message: "Saved offline — will sync when connected.", tone: "neutral" });
+          if (!suppressToast) notify("Saved offline — will sync when connected.", "neutral");
           return true;
         }
         const msg = err instanceof MailApiError ? err.message : op === "triage" ? "Triage failed." : "Cannot undo.";
-        showToast({ message: msg, tone: op === "triage" ? "error" : "amber" });
+        notify(msg, op === "triage" ? "error" : "amber");
         return false;
       }
       if (!current()) return false;
       if (response.status === "proposed") {
         await refreshProposals(current);
-        if (current()) showToast({ message: "Added to Agent Proposal Lane for human review.", tone: "amber" });
+        notify("Added to Agent Proposal Lane for human review.", "amber");
         return false;
       }
       void persistCache();
@@ -1960,7 +1975,7 @@ export const useMailStore = defineStore("mail", () => {
     }
 
     const result = send().catch((err: unknown) => {
-      if (current()) showToast({ message: err instanceof Error ? err.message : "Triage failed.", tone: "error" });
+      notify(err instanceof Error ? err.message : "Triage failed.", "error");
       return false;
     }).then((accepted) => {
       if (current()) return settleTriage(params.op_id, accepted);
@@ -1974,14 +1989,18 @@ export const useMailStore = defineStore("mail", () => {
   async function runTriage(
     threadId: string,
     action: TriageActionKind,
-    options: {
-      snooze_until?: string;
-      reply_reminder_at?: string;
-      split_category?: SplitCategory;
-      via?: ActorVia;
-      suppressToast?: boolean;
-    } = {},
+    options: TriageOptions & { suppressToast?: boolean } = {},
   ): Promise<UndoableItem | null> {
+    const pending = startTriage(threadId, action, options, options.suppressToast);
+    return pending && await pending.accepted ? pending.item : null;
+  }
+
+  function startTriage(
+    threadId: string,
+    action: TriageActionKind,
+    options: TriageOptions,
+    suppressToast = false,
+  ): { item: UndoableItem; accepted: Promise<boolean> } | null {
     const t0 = performance.now();
     const visibleIdxBefore = visibleConversations.value.findIndex((c) => c.thread_id === threadId);
     const idx = conversations.value.findIndex((c) => c.thread_id === threadId);
@@ -2007,7 +2026,8 @@ export const useMailStore = defineStore("mail", () => {
     recordLocalLatency(`triage:${action}`, t0);
 
     const undoItem: UndoableItem = { threadId, token: localResult.undo };
-    if (!options.suppressToast) {
+    if (!suppressToast) {
+      triageCommand++;
       showToast({
         message:
           action === "archive"
@@ -2039,7 +2059,7 @@ export const useMailStore = defineStore("mail", () => {
       }
     }
 
-    const accepted = await persistTriage(current, {
+    const accepted = persistTriage(current, {
       thread_id: threadId,
       action,
       op_id: opId,
@@ -2047,8 +2067,8 @@ export const useMailStore = defineStore("mail", () => {
       reply_reminder_at: options.reply_reminder_at,
       split_category: options.split_category,
       expected_thread_rev: current.thread_rev,
-    }, options.via ?? "human_ui", options.suppressToast);
-    return accepted ? undoItem : null;
+    }, options.via ?? "human_ui", suppressToast);
+    return { item: undoItem, accepted };
   }
 
   async function undoSingleItem(item: UndoableItem, via: ActorVia): Promise<boolean> {
@@ -2073,21 +2093,28 @@ export const useMailStore = defineStore("mail", () => {
   async function undoLastTriage(via: ActorVia = "human_ui"): Promise<void> {
     const undoItems = lastUndoable.value;
     if (!undoItems || undoItems.length === 0) return;
+    const command = ++triageCommand;
+    const current = mailboxGuard();
+    const selected = selectedThreadId.value;
     const items = [...undoItems];
     lastUndoable.value = null;
+    if (toast.value?.undoable) dismissToast();
     const outcomes = await Promise.all(items.map((item) => undoSingleItem(item, via)));
+    if (!current() || command !== triageCommand) return;
     const succeeded = outcomes.filter(Boolean).length;
     if (succeeded > 0) {
+      const partial = succeeded < items.length;
       showToast({
-        message:
-          succeeded === 1
+        message: partial
+          ? `Undid triage on ${succeeded} of ${items.length} conversations.`
+          : succeeded === 1
             ? "Undid last triage action."
             : `Undid triage on ${succeeded} conversations.`,
-        tone: "success",
+        tone: partial ? "amber" : "success",
       });
-      const first = items.find((_, index) => outcomes[index]);
-      if (first) {
-        void selectThread(first.threadId);
+      const first = items.find((item, index) => outcomes[index] && visibleThreadIds.value.has(item.threadId));
+      if (first && selectedThreadId.value === selected) {
+        void selectThread(first.threadId, undefined, false, via);
       }
     }
   }
