@@ -135,6 +135,19 @@ function toStateModel(row: ConversationRow): ThreadStateModel {
   };
 }
 
+function withTriage(row: ConversationRow, state: ThreadStateModel): ConversationRow {
+  return {
+    ...row,
+    folder_state: state.folder_state,
+    split_category: state.split_category,
+    snooze_until: state.snooze_until,
+    reply_reminder_at: state.reply_reminder_at,
+    reply_reminder_active: state.reply_reminder_active,
+    thread_rev: state.thread_rev,
+    last_triage_op_id: state.last_triage_op_id,
+  };
+}
+
 function cacheKeysForUser(user: string): { conversations: string; details: string } {
   const safeUser = user || "Guest";
   return {
@@ -420,7 +433,7 @@ export const useMailStore = defineStore("mail", () => {
   const toast = ref<ToastNotice | null>(null);
   const lastUndoable = ref<readonly UndoableItem[] | null>(null);
   const perfSamples = ref<PerfSample[]>([]);
-  const pendingOpPromises = new Map<string, Promise<void>>();
+  const pendingTriage = new Map<string, { before: ConversationRow; result: Promise<boolean> }>();
   const pendingFlags = new Map<string, { before: boolean }[]>();
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let toastRemainingMs = 0;
@@ -489,6 +502,8 @@ export const useMailStore = defineStore("mail", () => {
 
   function resetMailboxState(): void {
     pendingFlags.clear();
+    pendingTriage.clear();
+    lastUndoable.value = null;
     accounts.value = [];
     imapSyncConfigs.value = {};
     selectedAccount.value = null;
@@ -1717,6 +1732,15 @@ export const useMailStore = defineStore("mail", () => {
       targets.map((id) => runTriage(id, action, { ...options, suppressToast: true })),
     );
     const undoItems = results.filter((item): item is UndoableItem => item !== null);
+    if (!undoItems.length) return;
+    if (undoItems.length < targets.length) {
+      showToast({
+        message: `Updated ${undoItems.length} of ${targets.length} conversations.`,
+        tone: "amber",
+        undoable: undoItems,
+      });
+      return;
+    }
     const label =
       action === "archive"
         ? `Archived ${targets.length} conversations.`
@@ -1730,7 +1754,7 @@ export const useMailStore = defineStore("mail", () => {
     showToast({
       message: label,
       tone: "neutral",
-      ...(undoItems.length > 0 ? { undoable: undoItems } : {}),
+      undoable: undoItems,
     });
   }
 
@@ -1741,6 +1765,79 @@ export const useMailStore = defineStore("mail", () => {
     if (targets.length > 1) {
       showToast({ message: `Updated ${targets.length} conversations.`, tone: "neutral" });
     }
+  }
+
+  // Pending writes form a chain through last_triage_op_id. When a predecessor fails,
+  // skip it in the next rollback so two refusals cannot resurrect the first action.
+  function settleTriage(opId: string, accepted: boolean): boolean {
+    const pending = pendingTriage.get(opId);
+    if (!pending) return false;
+    pendingTriage.delete(opId);
+    if (accepted) return true;
+    const { before } = pending;
+    if (lastUndoable.value?.some((item) => item.token.op_id === opId)) lastUndoable.value = null;
+    for (const later of pendingTriage.values()) {
+      if (later.before.last_triage_op_id === opId) later.before = before;
+    }
+    const idx = conversations.value.findIndex((c) => c.thread_id === before.thread_id);
+    const row = conversations.value[idx];
+    if (row?.last_triage_op_id === opId && row.inbound_rev === before.inbound_rev) {
+      conversations.value.splice(idx, 1, withTriage(row, before));
+      void persistCache();
+    }
+    return false;
+  }
+
+  function persistTriage(
+    before: ConversationRow,
+    params: { op_id: string; thread_id: string; target_op_id?: string; [key: string]: unknown },
+    via: ActorVia,
+    suppressToast = false,
+  ): Promise<boolean> {
+    const op = params.target_op_id ? "undo_triage" : "triage";
+    const original = params.target_op_id ? pendingTriage.get(params.target_op_id) : undefined;
+    const reqServer = serverUrl.value;
+    const reqUser = currentUser.value;
+    const current = () => pendingTriage.has(params.op_id) && reqServer === serverUrl.value && reqUser === currentUser.value;
+
+    async function send(): Promise<boolean> {
+      // Undo is visible immediately but can only reach the server after its target succeeded.
+      if (original && (!(await original.result) || !current())) return false;
+      let response;
+      try {
+        response = await callMailApi<{ status: string }>(op, params, "POST", via);
+      } catch (err) {
+        if (!current()) return false;
+        const queued = isDesktop.value && isNetworkError(err) && await enqueueOfflineMutation(op, params, via, params.op_id);
+        if (!current()) return false;
+        if (queued) {
+          if (!suppressToast) showToast({ message: "Saved offline — will sync when connected.", tone: "neutral" });
+          return true;
+        }
+        const msg = err instanceof MailApiError ? err.message : op === "triage" ? "Triage failed." : "Cannot undo.";
+        showToast({ message: msg, tone: op === "triage" ? "error" : "amber" });
+        return false;
+      }
+      if (!current()) return false;
+      if (response.status === "proposed") {
+        await refreshProposals(current);
+        if (current()) showToast({ message: "Added to Agent Proposal Lane for human review.", tone: "amber" });
+        return false;
+      }
+      void persistCache();
+      return true;
+    }
+
+    const result = send().catch((err: unknown) => {
+      if (current()) showToast({ message: err instanceof Error ? err.message : "Triage failed.", tone: "error" });
+      return false;
+    }).then((accepted) => {
+      if (current()) return settleTriage(params.op_id, accepted);
+      pendingTriage.delete(params.op_id);
+      return false;
+    });
+    pendingTriage.set(params.op_id, { before, result });
+    return result;
   }
 
   async function runTriage(
@@ -1775,17 +1872,7 @@ export const useMailStore = defineStore("mail", () => {
       return null;
     }
 
-    const updatedRow: ConversationRow = {
-      ...current,
-      folder_state: localResult.state.folder_state,
-      split_category: localResult.state.split_category,
-      snooze_until: localResult.state.snooze_until,
-      reply_reminder_at: localResult.state.reply_reminder_at,
-      reply_reminder_active: localResult.state.reply_reminder_active,
-      thread_rev: localResult.state.thread_rev,
-      last_triage_op_id: localResult.state.last_triage_op_id,
-    };
-    conversations.value.splice(idx, 1, updatedRow);
+    conversations.value.splice(idx, 1, withTriage(current, localResult.state));
     recordLocalLatency(`triage:${action}`, t0);
 
     const undoItem: UndoableItem = { threadId, token: localResult.undo };
@@ -1821,68 +1908,16 @@ export const useMailStore = defineStore("mail", () => {
       }
     }
 
-    const persistPromise = (async () => {
-      try {
-        const serverRes = await callMailApi<{
-          status: string;
-          thread_rev?: number;
-          inbound_rev?: number;
-          folder_state?: ConversationRow["folder_state"];
-        }>(
-          "triage",
-          {
-            thread_id: threadId,
-            action,
-            op_id: opId,
-            snooze_until: options.snooze_until,
-            reply_reminder_at: options.reply_reminder_at,
-            split_category: options.split_category,
-            expected_thread_rev: current.thread_rev,
-          },
-          "POST",
-          options.via ?? "human_ui",
-        );
-        if (serverRes.status === "proposed") {
-          const revertIdx = conversations.value.findIndex((c) => c.thread_id === threadId);
-          if (revertIdx >= 0) conversations.value.splice(revertIdx, 1, current);
-          await refreshProposals();
-          showToast({ message: "Added to Agent Proposal Lane for human review.", tone: "amber" });
-        }
-        void persistCache();
-      } catch (err) {
-        if (isDesktop.value && isNetworkError(err)) {
-          const queued = await enqueueOfflineMutation(
-            "triage",
-            {
-              thread_id: threadId,
-              action,
-              op_id: opId,
-              snooze_until: options.snooze_until,
-              reply_reminder_at: options.reply_reminder_at,
-              split_category: options.split_category,
-              expected_thread_rev: current.thread_rev,
-            },
-            options.via ?? "human_ui",
-            opId,
-          );
-          if (queued) {
-            if (!options.suppressToast) {
-              showToast({ message: "Saved offline — will sync when connected.", tone: "neutral" });
-            }
-            return;
-          }
-        }
-        const revertIdx = conversations.value.findIndex((c) => c.thread_id === threadId);
-        if (revertIdx >= 0) conversations.value.splice(revertIdx, 1, current);
-        const msg = err instanceof MailApiError ? err.message : "Triage failed.";
-        showToast({ message: msg, tone: "error" });
-      } finally {
-        pendingOpPromises.delete(opId);
-      }
-    })();
-    pendingOpPromises.set(opId, persistPromise);
-    await persistPromise;
-    return undoItem;
+    const accepted = await persistTriage(current, {
+      thread_id: threadId,
+      action,
+      op_id: opId,
+      snooze_until: options.snooze_until,
+      reply_reminder_at: options.reply_reminder_at,
+      split_category: options.split_category,
+      expected_thread_rev: current.thread_rev,
+    }, options.via ?? "human_ui", options.suppressToast);
+    return accepted ? undoItem : null;
   }
 
   async function undoSingleItem(item: UndoableItem, via: ActorVia): Promise<boolean> {
@@ -1899,53 +1934,13 @@ export const useMailStore = defineStore("mail", () => {
       return false;
     }
 
-    conversations.value.splice(idx, 1, {
-      ...row,
-      folder_state: localUndo.state.folder_state,
-      snooze_until: localUndo.state.snooze_until,
-      reply_reminder_at: localUndo.state.reply_reminder_at,
-      reply_reminder_active: localUndo.state.reply_reminder_active,
-      split_category: localUndo.state.split_category,
-      thread_rev: localUndo.state.thread_rev,
-      last_triage_op_id: localUndo.state.last_triage_op_id,
-    });
+    conversations.value.splice(idx, 1, withTriage(row, localUndo.state));
     recordLocalLatency("undo_triage", t0);
-
-    const inflight = pendingOpPromises.get(token.op_id);
-    if (inflight) {
-      await inflight;
-    }
-
-    try {
-      await callMailApi(
-        "undo_triage",
-        { thread_id: threadId, target_op_id: token.op_id, op_id: undoOpId },
-        "POST",
-        via,
-      );
-      return true;
-    } catch (err) {
-      if (isDesktop.value && isNetworkError(err)) {
-        const queued = await enqueueOfflineMutation(
-          "undo_triage",
-          { thread_id: threadId, target_op_id: token.op_id, op_id: undoOpId },
-          via,
-          undoOpId,
-        );
-        if (queued) return true;
-      }
-      const rollbackIdx = conversations.value.findIndex((c) => c.thread_id === threadId);
-      if (rollbackIdx >= 0) {
-        conversations.value.splice(rollbackIdx, 1, row);
-      }
-      const msg = err instanceof MailApiError ? err.message : "Cannot undo.";
-      showToast({ message: msg, tone: "amber" });
-      return false;
-    }
+    return persistTriage(row, { thread_id: threadId, target_op_id: token.op_id, op_id: undoOpId }, via);
   }
 
   async function undoLastTriage(via: ActorVia = "human_ui"): Promise<void> {
-    const undoItems = toast.value?.undoable ?? lastUndoable.value;
+    const undoItems = lastUndoable.value;
     if (!undoItems || undoItems.length === 0) return;
     const items = [...undoItems];
     lastUndoable.value = null;
@@ -1959,7 +1954,7 @@ export const useMailStore = defineStore("mail", () => {
             : `Undid triage on ${succeeded} conversations.`,
         tone: "success",
       });
-      const first = items[0];
+      const first = items.find((_, index) => outcomes[index]);
       if (first) {
         void selectThread(first.threadId);
       }
@@ -2020,8 +2015,9 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
-  async function refreshProposals(): Promise<void> {
-    proposals.value = await callMailApi<ProposalItem[]>("list_proposals", { status: "proposed" }, "GET");
+  async function refreshProposals(current: () => boolean = () => true): Promise<void> {
+    const rows = await callMailApi<ProposalItem[]>("list_proposals", { status: "proposed" }, "GET");
+    if (current()) proposals.value = rows;
   }
 
   async function decideProposal(
