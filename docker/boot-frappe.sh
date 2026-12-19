@@ -53,4 +53,9 @@ mkdir -p sites/assets/mailclient
 rm -rf sites/assets/mailclient/frontend
 ln -sfn /home/frappe/frappe-bench/apps/mailclient/mailclient/public/frontend sites/assets/mailclient/frontend
 
+# Socket.IO runs in a separate container and has a dedicated browser port in this stack.
+bench set-config -g webserver_host backend
+bench set-config -g -p webserver_port 8000
+export MAILCLIENT_SOCKETIO_URL="${MAILCLIENT_SOCKETIO_URL:-http://${SITE_NAME}:19000/${SITE_NAME}}"
+
 exec bench serve --port 8000 --noreload

@@ -1,4 +1,6 @@
+import { watchEffect } from "vue";
 import { io, type Socket } from "socket.io-client";
+import { getBootPayload } from "@/client/api";
 import { getPlatform } from "@/platform";
 import type { useMailStore } from "@/stores/mail";
 
@@ -17,12 +19,12 @@ interface DeltaPayload {
   readonly seq_id: number;
   readonly op_id?: string;
   readonly event_type: string;
+  readonly email_account?: string;
   readonly thread_id: string;
 }
 
 export class MailRealtimeClient {
   private socket: Socket | null = null;
-  private joinedThread: string | null = null;
   private onlineHandler: (() => void) | null = null;
   private readonly seenOpIds = new Set<string>();
   private readonly store: ReturnType<typeof useMailStore>;
@@ -31,44 +33,21 @@ export class MailRealtimeClient {
     this.store = store;
   }
 
-  connect(): void {
+  connect(openSocket: typeof io = io): void {
     const platform = getPlatform();
     if (!this.socket && platform.kind === "web") {
-      const win = window as unknown as { mailclientBoot?: { socketio_url?: string } };
-      const url = win.mailclientBoot?.socketio_url;
+      const { socketio_url, sitename } = getBootPayload();
+      const url = socketio_url || (sitename ? `${window.location.origin}/${sitename}` : "");
       if (url) {
-        const socket = io(url, {
+        const socket = openSocket(url, {
           path: "/socket.io",
           transports: ["websocket", "polling"],
           withCredentials: true,
           reconnectionAttempts: 5,
         });
 
-        socket.on("mailclient:presence", (payload: PresencePayload) => {
-          this.store.presenceByThread = {
-            ...this.store.presenceByThread,
-            [payload.thread_id]: payload.viewers,
-          };
-        });
-
-        socket.on("mailclient:typing", (payload: TypingPayload) => {
-          const current = new Set(this.store.typingByThread[payload.thread_id] ?? []);
-          if (payload.typing) {
-            current.add(payload.user);
-          } else {
-            current.delete(payload.user);
-          }
-          this.store.typingByThread = {
-            ...this.store.typingByThread,
-            [payload.thread_id]: Array.from(current),
-          };
-        });
-
-        socket.on("mailclient:delta", (payload: DeltaPayload) => {
-          void this.handleDeltaEvent(payload);
-        });
-
         this.socket = socket;
+        this.watchSocket(socket);
       }
     }
 
@@ -92,25 +71,83 @@ export class MailRealtimeClient {
       }
     }
     this.store.latestSeq = Math.max(this.store.latestSeq, payload.seq_id);
+    await this.refresh(payload.thread_id);
+  }
+
+  private async refresh(threadId: string | null): Promise<void> {
     // A background delta may refresh the reader, but only the user opens a message.
     await Promise.all([
       this.store.bootstrap({ selectFirst: false }),
-      payload.thread_id && payload.thread_id === this.store.selectedThreadId
-        ? this.store.selectThread(payload.thread_id, undefined, false)
+      threadId && threadId === this.store.selectedThreadId
+        ? this.store.selectThread(threadId, undefined, false)
         : undefined,
     ]);
   }
 
-  joinAccount(emailAccount: string): void {
-    this.socket?.emit("mailclient:join_account", emailAccount);
-  }
+  private watchSocket(socket: Socket): void {
+    let accounts = new Set<string>();
+    let thread: string | null = null;
+    let stop: (() => void) | undefined;
+    let reconnect = false;
 
-  joinThread(threadId: string): void {
-    if (this.joinedThread && this.joinedThread !== threadId) {
-      this.socket?.emit("mailclient:leave_thread", this.joinedThread);
-    }
-    this.joinedThread = threadId;
-    this.socket?.emit("mailclient:join_thread", threadId);
+    socket.on("connect", async () => {
+      // A new connection has no room memberships. Use the latest selections,
+      // including any changes made while the network was down.
+      const joins: Promise<unknown>[] = [];
+      let catchUp = reconnect;
+      const current = watchEffect(() => {
+        const enabled = new Set(this.store.enabledAccounts.map((account) => account.name));
+        for (const name of accounts) {
+          if (!enabled.has(name)) socket.emit("mailclient:leave_account", name);
+        }
+        for (const name of enabled) {
+          if (accounts.has(name)) continue;
+          if (catchUp) joins.push(socket.timeout(10_000).emitWithAck("mailclient:join_account", name));
+          else socket.emit("mailclient:join_account", name);
+        }
+        accounts = enabled;
+        const id = this.store.selectedThreadId;
+        const account = id && (this.store.conversations.find((row) => row.thread_id === id)?.email_account
+          ?? this.store.detailCache[id]?.thread.email_account);
+        const next = account && !enabled.has(account) ? null : id;
+        if (next === thread) return;
+        if (thread) socket.emit("mailclient:leave_thread", thread);
+        thread = next;
+        this.store.presenceByThread = {};
+        this.store.typingByThread = {};
+        if (thread) socket.emit("mailclient:join_thread", thread);
+      });
+      stop = current;
+      if (!catchUp) return;
+      catchUp = false;
+      // Wait until subscriptions are active before fetching updates missed during
+      // the gap. A disconnect while waiting invalidates this connection's read.
+      await Promise.allSettled(joins);
+      if (socket.connected && stop === current) await this.refresh(thread);
+    });
+    socket.on("disconnect", () => {
+      reconnect = true;
+      stop?.();
+      accounts.clear();
+      thread = null;
+      this.store.presenceByThread = {};
+      this.store.typingByThread = {};
+    });
+    socket.on("mailclient:presence", (payload: PresencePayload) => {
+      if (payload.thread_id !== thread) return;
+      this.store.presenceByThread = { [thread]: payload.viewers };
+    });
+    socket.on("mailclient:typing", (payload: TypingPayload) => {
+      if (payload.thread_id !== thread) return;
+      const current = new Set(this.store.typingByThread[thread] ?? []);
+      if (payload.typing) current.add(payload.user);
+      else current.delete(payload.user);
+      this.store.typingByThread = { [thread]: Array.from(current) };
+    });
+    socket.on("mailclient:delta", (payload: DeltaPayload) => {
+      if (!socket.connected || (payload.email_account && !accounts.has(payload.email_account))) return;
+      void this.handleDeltaEvent(payload);
+    });
   }
 
   disconnect(): void {
@@ -118,11 +155,8 @@ export class MailRealtimeClient {
       window.removeEventListener("online", this.onlineHandler);
       this.onlineHandler = null;
     }
-    if (this.joinedThread) {
-      this.socket?.emit("mailclient:leave_thread", this.joinedThread);
-      this.joinedThread = null;
-    }
     this.socket?.disconnect();
+    this.socket?.removeAllListeners();
     this.socket = null;
   }
 }

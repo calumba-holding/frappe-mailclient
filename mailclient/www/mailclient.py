@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 import frappe
@@ -18,6 +19,8 @@ def get_context(context: Any) -> Any:
         raise frappe.Redirect
 
     boot = mail.get_boot_context(include_csrf=True)
+    if socketio_url := os.environ.get("MAILCLIENT_SOCKETIO_URL"):
+        boot["socketio_url"] = socketio_url
     context.boot = json.dumps(boot)
     context.csrf_token = str(boot.get("csrf_token") or "")
     return context

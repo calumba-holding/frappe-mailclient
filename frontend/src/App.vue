@@ -329,24 +329,6 @@ watch(
 );
 
 watch(
-  () => store.enabledAccounts,
-  (list) => {
-    for (const acct of list) {
-      realtime.joinAccount(acct.name);
-    }
-  },
-);
-
-watch(
-  () => store.selectedThreadId,
-  (tid) => {
-    if (tid) {
-      realtime.joinThread(tid);
-    }
-  },
-);
-
-watch(
   () => store.totalInboxUnread,
   (count) => {
     if (!store.isAuthenticated) return;

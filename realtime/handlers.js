@@ -46,22 +46,30 @@ function parseAllowedResponse(res) {
 
 function mailclientHandlers(socket) {
   const activeThreads = new Map();
+  const activeAccounts = new Map();
   let joinSeq = 0;
 
-  socket.on("mailclient:join_account", (emailAccount) => {
+  socket.on("mailclient:join_account", (emailAccount, acknowledge) => {
     if (!emailAccount || typeof emailAccount !== "string") return;
+    const seq = ++joinSeq;
+    activeAccounts.set(emailAccount, seq);
     socket.frappe_request(
       "/api/method/mailclient.mail.http.routes.check_realtime_permission",
       { email_account: emailAccount }
     )
       .then((res) => parseAllowedResponse(res))
-      .then((allowed) => {
-        if (allowed) {
-          socket.join(accountRoom(emailAccount));
-        }
-        return allowed;
+      .then(async (allowed) => {
+        if (!allowed || activeAccounts.get(emailAccount) !== seq) return false;
+        await socket.join(accountRoom(emailAccount));
+        return true;
       })
-      .catch(() => false);
+      .catch(() => false)
+      .then((joined) => typeof acknowledge === "function" && acknowledge(joined));
+  });
+
+  socket.on("mailclient:leave_account", (emailAccount) => {
+    if (!activeAccounts.delete(emailAccount)) return;
+    socket.leave(accountRoom(emailAccount));
   });
 
   socket.on("mailclient:join_thread", (threadId) => {
@@ -113,6 +121,7 @@ function mailclientHandlers(socket) {
     for (const threadId of activeThreads.keys()) {
       broadcastPresence(socket, threadId);
     }
+    activeAccounts.clear();
     activeThreads.clear();
   });
 }

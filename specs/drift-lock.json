@@ -53,7 +53,7 @@
       "tla_broken_cfg_sha256": "671d71bffa898cc7cd4a00b62519a095bb382c243f284040dc81c5d7e5c90087",
       "owner_files_sha256": {
         "mailclient/mail/_core/comments.py": "5bdaa781de5bd1ee4cdebee353c575e96a95ad6aa32311bc98c96f5249e916e6",
-        "realtime/handlers.js": "e7577cc4ad95c518f4064fc2cc6061edce60162bb3e62fa8684007c2c8549ccf"
+        "realtime/handlers.js": "a3745f5de6ed1855f456c21722d6090f2f8e02ff41a5574054975b6409cb4b85"
       }
     },
     "GP-05": {

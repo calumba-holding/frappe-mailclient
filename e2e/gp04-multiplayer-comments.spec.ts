@@ -32,10 +32,8 @@ test("GP-04: multiplayer drafting claim collision and internal team comments acr
   // Alice starts replying -> acquires drafting lease
   await alicePage.keyboard.press("r");
   await expect(alicePage.getByTestId("composer-sheet")).toBeVisible();
-  await alicePage.waitForTimeout(250);
 
-  // Bob refreshes the conversation -> sees Alice's internal note AND drafting claim presence
-  await bobPage.getByTestId(`thread-row-${threadId}`).click();
+  // Bob sees both changes over the account socket without reopening the conversation.
   await expect(bobPage.getByTestId("internal-comments")).toContainText(noteText);
   await expect(bobPage.getByTestId("presence-bar")).toContainText("alice@acme.example is drafting");
 
