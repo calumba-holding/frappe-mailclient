@@ -199,6 +199,24 @@ test("GP-02: keyboard triage, natural-language snooze, undo, and <50ms warm late
   await ctx.close();
 });
 
+test("GP-02: bulk star reports one refusal out of two conversations", async ({ context }) => {
+  const page = await openMailclient(context, "alice@acme.example", "AlicePass123!");
+  const accepted = "msg-exec-confidential@board.example";
+  const refused = "msg-updates-ci@noreply.github.example";
+  await page.route("**/*.toggle_flag", async (route) => {
+    const { action, thread_id } = route.request().postDataJSON();
+    if (action !== "star") return route.continue();
+    const message = thread_id === accepted
+      ? { ok: true, data: { status: "applied", thread_id, starred: true } }
+      : { ok: false, error: { code: "NOT_FOUND", message: "Conversation unavailable" } };
+    await route.fulfill({ json: { message } });
+  });
+  await page.getByTestId(`thread-checkbox-${accepted}`).click();
+  await page.getByTestId(`thread-checkbox-${refused}`).click();
+  await page.getByTestId("bulk-star-button").click();
+  await expect(page.getByTestId("toast-notice")).toContainText("Updated 1 of 2 conversations.");
+});
+
 test("GP-02 mobile: responsive inbox, drawer, full-screen reader, context sheet, settings, and composer", async ({
   browser,
 }) => {

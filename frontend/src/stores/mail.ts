@@ -1796,10 +1796,17 @@ export const useMailStore = defineStore("mail", () => {
   async function runBulkFlag(action: FlagActionKind, via: ActorVia = "human_ui"): Promise<void> {
     const targets = bulkTargets();
     if (targets.length === 0) return;
-    await Promise.all(targets.map((id) => toggleFlag(id, action, via)));
-    if (targets.length > 1) {
-      showToast({ message: `Updated ${targets.length} conversations.`, tone: "neutral" });
-    }
+    const results = await Promise.all(targets.map((id) => toggleFlag(id, action, via)));
+    if (targets.length < 2 || results.includes(undefined)) return;
+    const updated = results.filter((result) => result !== "failed").length;
+    if (!updated) return; // Keep the server error.
+    const queued = results.filter((result) => result === "queued").length;
+    const partial = updated < targets.length;
+    const count = partial ? `${updated} of ${targets.length}` : String(updated);
+    showToast({
+      message: `Updated ${count} conversations.${queued ? ` ${queued} pending sync.` : ""}`,
+      tone: partial ? "amber" : "neutral",
+    });
   }
 
   // Pending writes form a chain through last_triage_op_id. When a predecessor fails,
@@ -2000,7 +2007,7 @@ export const useMailStore = defineStore("mail", () => {
     threadId: string,
     action: FlagActionKind,
     via: ActorVia = "human_ui",
-  ): Promise<void> {
+  ): Promise<"applied" | "queued" | "failed" | undefined> {
     const t0 = performance.now();
     const idx = conversations.value.findIndex((c) => c.thread_id === threadId);
     const row = conversations.value[idx];
@@ -2018,36 +2025,36 @@ export const useMailStore = defineStore("mail", () => {
     recordLocalLatency(`flag:${action}`, t0);
 
     const params = { thread_id: threadId, action };
-    let accepted = true;
+    let queued = false;
+    let failure: string | null = null;
     try {
       await callMailApi("toggle_flag", params, "POST", via);
     } catch (err) {
-      if (pendingFlags.get(key) !== writes) return;
-      accepted = isDesktop.value && isNetworkError(err) && await enqueueOfflineMutation("toggle_flag", params, via);
-      if (!accepted) {
-        const msg = err instanceof MailApiError ? err.message : "Failed to update flag.";
-        showToast({ message: msg, tone: "error" });
-      }
+      if (pendingFlags.get(key) !== writes || !writes.includes(write)) return;
+      queued = isDesktop.value && isNetworkError(err) && await enqueueOfflineMutation("toggle_flag", params, via);
+      if (!queued) failure = err instanceof MailApiError ? err.message : "Failed to update flag.";
     }
     // A confirmed write supersedes earlier writes to this flag. A rejected one
     // passes its rollback value to the next pending write, if there is one.
     const index = writes.indexOf(write);
     if (pendingFlags.get(key) !== writes || index < 0) return;
-    if (accepted) writes.splice(0, index + 1);
+    if (failure === null) writes.splice(0, index + 1);
     else writes.splice(index, 1);
     if (!writes.length) pendingFlags.delete(key);
-    if (accepted) return;
+    if (failure === null) return queued ? "queued" : "applied";
+    showToast({ message: failure, tone: "error" });
 
     const later = writes[index];
     if (later) {
       later.before = write.before;
-      return;
+      return "failed";
     }
     const pos = conversations.value.findIndex((c) => c.thread_id === threadId);
     const current = conversations.value[pos];
     if (current?.[field] === value) {
       conversations.value.splice(pos, 1, { ...current, [field]: write.before });
     }
+    return "failed";
   }
 
   async function refreshProposals(current: () => boolean = () => true): Promise<void> {
