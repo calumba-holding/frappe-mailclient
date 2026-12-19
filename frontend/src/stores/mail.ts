@@ -369,6 +369,7 @@ export const useMailStore = defineStore("mail", () => {
   let lastBootForSnapshot: BootPayload | null = boot.user !== "Guest" ? boot : null;
   let pendingOfflineDraft: { session: ComposeSession; opId: string } | null = null;
   let threadLoadSeq = 0;
+  let lastResetLoadSeq = 0;
   const appliedThreadLoad = new Map<string, number>();
   const pendingThreadLoad = new Map<string, Promise<ThreadLoad>>();
   const sqliteDetailWrites = new Map<string, Set<Promise<unknown>>>();
@@ -534,6 +535,9 @@ export const useMailStore = defineStore("mail", () => {
     activeVerbs.value = [];
     latestSeq.value = 0;
     publishedList = ++listRequest;
+    lastResetLoadSeq = threadLoadSeq;
+    pendingThreadLoad.clear();
+    composeSessionSeq += 1;
     showComposer.value = false;
     activeDraft.value = null;
     composeSession.value = null;
@@ -1542,13 +1546,13 @@ export const useMailStore = defineStore("mail", () => {
     selectedThreadId.value = threadId;
     const reqServer = serverUrl.value;
     const reqUser = currentUser.value;
+    // A user can sign back in to the same server before an old reply load returns.
+    const obsolete = () => seq <= lastResetLoadSeq || serverUrl.value !== reqServer || currentUser.value !== reqUser;
     let cached = detailCache.value[threadId];
     if (!cached && platform.offlineStore && reqServer && reqUser !== "Guest") {
       const current = sqliteDetailGuard(seq);
       const sqliteDetail = await platform.offlineStore.getDetail(reqServer, reqUser, threadId);
-      if (serverUrl.value !== reqServer || currentUser.value !== reqUser) {
-        return "failed";
-      }
+      if (obsolete()) return "failed";
       // SQLite is a fallback: never replace detail a newer load wrote or invalidated meanwhile.
       if (sqliteDetail && !detailCache.value[threadId] && current(threadId)) {
         detailCache.value = { ...detailCache.value, [threadId]: sqliteDetail as unknown as ConversationDetail };
@@ -1570,9 +1574,7 @@ export const useMailStore = defineStore("mail", () => {
         { thread_id: threadId, include_linked_context: true },
         "GET",
       );
-      if (serverUrl.value !== reqServer || currentUser.value !== reqUser) {
-        return "failed";
-      }
+      if (obsolete()) return "failed";
       isOffline.value = false;
       if (!claimThreadWrite(threadId, seq)) return "fresh";
       detailCache.value = { ...detailCache.value, [threadId]: detail };
@@ -1594,7 +1596,7 @@ export const useMailStore = defineStore("mail", () => {
       }
       return "fresh";
     } catch (err) {
-      if (serverUrl.value !== reqServer || currentUser.value !== reqUser) return "failed";
+      if (obsolete()) return "failed";
       // A later load already replaced the detail, so this failure is stale.
       if ((appliedThreadLoad.get(threadId) ?? 0) > seq && detailCache.value[threadId]) return "fresh";
       if (isDesktop.value && isNetworkError(err)) {
@@ -2360,18 +2362,25 @@ export const useMailStore = defineStore("mail", () => {
     if (composerBusy()) return false;
     const targetId = threadId ?? selectedThreadId.value;
     const requestSeq = ++composeSessionSeq;
-    // The composer prefills from the loaded conversation. Agents may have saved a newer draft since,
-    // so they need a fresh load; a human may reply from the cached copy (also offline), but only
-    // once a refresh already in flight has landed, since it may carry a newer draft.
+    // Agents need a fresh draft. A human can use a cached one, including offline.
     if (targetId) {
+      const reqServer = serverUrl.value;
+      const reqUser = currentUser.value;
       const liveOnly = via !== "human_ui" || composeNeedsLiveLoad.has(targetId);
       const mustLoad = liveOnly || selectedThreadId.value !== targetId;
-      let load: ThreadLoad = "fresh";
-      if (!mustLoad) {
-        for (let p = pendingThreadLoad.get(targetId); p; p = pendingThreadLoad.get(targetId)) load = await p;
+      let pending = pendingThreadLoad.get(targetId);
+      if (mustLoad || (!pending && !detailCache.value[targetId])) {
+        pending = selectThread(targetId, undefined, false, via);
       }
-      if (mustLoad || !detailCache.value[targetId]) load = await selectThread(targetId, undefined, false, via);
-      if (load === "failed") return false;
+      // Another refresh may start during our own load. Wait before prefilling the editor,
+      // since applying a newer draft after it opens could replace the user's edits.
+      let load: ThreadLoad = "fresh";
+      while (pending) {
+        load = await pending;
+        if (requestSeq !== composeSessionSeq || serverUrl.value !== reqServer || currentUser.value !== reqUser) return false;
+        pending = pendingThreadLoad.get(targetId);
+      }
+      if (load === "failed" || !detailCache.value[targetId]) return false;
       if (load === "cached" && liveOnly) {
         if (via === "human_ui") showToast({ message: "Reconnect to open this message. Its saved copy may be out of date.", tone: "amber" });
         return false;
