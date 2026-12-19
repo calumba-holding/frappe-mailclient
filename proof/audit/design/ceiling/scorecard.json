@@ -1,0 +1,257 @@
+{
+  "replay": "python3 proof/audit/design/report.py replay --comparison",
+  "scope": "A small decision experiment on sign-in only, with simulated authentication. No claims of statistical significance or generalization to marketing pages.",
+  "exposure": "Common AGENTS.md in prompt. Mandatory guide request before editing. Transcript outputs checked against Git. No other repo guidance supplied.",
+  "guide_bytes": {
+    "A": 14871,
+    "B": 2563,
+    "C": 0
+  },
+  "reads": {
+    "A": 3,
+    "B": 3,
+    "C": 0
+  },
+  "rule": "A winner must be strictly first in all three blinded blocks and match or exceed both other arms in total passes on each of six automated checks separately. A wins retain full, B wins retain excerpts, C wins remove. Any other result is inconclusive and retains the restored full guide. No minimum gain on a capped score.",
+  "model": "gpt-6.3-astra",
+  "judge": "gpt-6.2-sol",
+  "chromium": "159.0.8154.6",
+  "columns": [
+    "id",
+    "arm",
+    "credentials",
+    "verification",
+    "layout",
+    "touch",
+    "hierarchy",
+    "craft",
+    "adaptation",
+    "total"
+  ],
+  "runs": [
+    [
+      "3db54263",
+      "A",
+      1,
+      1,
+      1,
+      1,
+      2,
+      1,
+      1,
+      8
+    ],
+    [
+      "4f424640",
+      "B",
+      1,
+      1,
+      1,
+      1,
+      2,
+      2,
+      1,
+      9
+    ],
+    [
+      "57d764a7",
+      "C",
+      1,
+      1,
+      1,
+      1,
+      2,
+      2,
+      2,
+      10
+    ],
+    [
+      "6be890b3",
+      "C",
+      1,
+      1,
+      1,
+      1,
+      2,
+      2,
+      2,
+      10
+    ],
+    [
+      "78a686ef",
+      "A",
+      1,
+      1,
+      1,
+      1,
+      2,
+      2,
+      1,
+      9
+    ],
+    [
+      "7f82fba9",
+      "A",
+      1,
+      1,
+      1,
+      1,
+      2,
+      2,
+      1,
+      9
+    ],
+    [
+      "c3074b46",
+      "B",
+      1,
+      1,
+      1,
+      1,
+      2,
+      1,
+      2,
+      9
+    ],
+    [
+      "e9de0e43",
+      "C",
+      1,
+      1,
+      1,
+      1,
+      2,
+      2,
+      2,
+      10
+    ],
+    [
+      "e9e2efc3",
+      "B",
+      1,
+      1,
+      1,
+      1,
+      2,
+      2,
+      2,
+      10
+    ]
+  ],
+  "medians": {
+    "C": 10,
+    "B": 9,
+    "A": 9
+  },
+  "keep": "A",
+  "rankings": [
+    [
+      [
+        "6be890b3"
+      ],
+      [
+        "e9e2efc3"
+      ],
+      [
+        "7f82fba9"
+      ]
+    ],
+    [
+      [
+        "57d764a7"
+      ],
+      [
+        "4f424640"
+      ],
+      [
+        "3db54263"
+      ]
+    ],
+    [
+      [
+        "e9de0e43"
+      ],
+      [
+        "c3074b46"
+      ],
+      [
+        "78a686ef"
+      ]
+    ]
+  ],
+  "ranked_arms": [
+    [
+      [
+        "C"
+      ],
+      [
+        "B"
+      ],
+      [
+        "A"
+      ]
+    ],
+    [
+      [
+        "C"
+      ],
+      [
+        "B"
+      ],
+      [
+        "A"
+      ]
+    ],
+    [
+      [
+        "C"
+      ],
+      [
+        "B"
+      ],
+      [
+        "A"
+      ]
+    ]
+  ],
+  "probes": [
+    "credentials",
+    "verification",
+    "layout",
+    "touch",
+    "url_960",
+    "url_320"
+  ],
+  "strict_firsts": {
+    "A": 0,
+    "B": 0,
+    "C": 3
+  },
+  "passes": {
+    "A": [
+      3,
+      3,
+      3,
+      3,
+      2,
+      2
+    ],
+    "B": [
+      3,
+      3,
+      3,
+      3,
+      0,
+      0
+    ],
+    "C": [
+      3,
+      3,
+      3,
+      3,
+      1,
+      1
+    ]
+  },
+  "winner": "inconclusive"
+}
