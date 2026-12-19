@@ -44,21 +44,28 @@ def snapshots(tmp):
     return commits
 
 
-def init():
+def init(*, comparison=False):
     tmp = Path(tempfile.mkdtemp(prefix="screen-"))
     tool = tmp / "task"
     tool.symlink_to(Path(__file__).resolve())
     commits = snapshots(tmp)
     print(tool)
+    blocks = []
     for _ in range(3):
+        block = []
         for arm in secrets.SystemRandom().sample("ABC", 3):
             run = tmp / secrets.token_hex(4)
             run.mkdir()
-            (run / "session").write_text(json.dumps([arm, commits[arm], secrets.token_hex(4)]))
+            code = secrets.token_hex(4)
+            (run / "session").write_text(json.dumps([arm, commits[arm], code]))
+            block.append(code)
             print(run.name)
+        blocks.append(sorted(block))
+    if comparison:
+        (tmp / "blocks.json").write_text(json.dumps(blocks, indent=2) + "\n")
 
 
-def build(run, commit, source, *, stress=False):
+def build(run, commit, source, *, stress=False, comparison=False):
     app = run / "app"
     if not (run / "node_modules").exists():
         (run / "node_modules").symlink_to(REPO / "node_modules")
@@ -79,7 +86,10 @@ def build(run, commit, source, *, stress=False):
         (app / "node_modules").symlink_to(REPO / "frontend/node_modules")
     (app / "src/Login.vue").write_text(source)
     (app / "render.mjs").write_bytes((HERE / "render.mjs").read_bytes())
-    subprocess.run(["node", "render.mjs"] + (["--stress"] if stress else []), cwd=app, check=True)
+    flags = ["--stress"] if stress else []
+    if comparison:
+        flags.append("--comparison")
+    subprocess.run(["node", "render.mjs", *flags], cwd=app, check=True)
 
 
 def serve(run, action):
@@ -122,7 +132,7 @@ def serve(run, action):
     elif action == "render":
         if past.count(action) >= 2:
             raise ValueError("Preview limit reached")
-        build(run, commit, current)
+        build(run, commit, current, comparison=(run.parent / "blocks.json").exists())
         for file in sorted(run.glob("*.png")):
             print(file)
     else:
@@ -137,5 +147,5 @@ if __name__ == "__main__":
         if not (len(token) == 8 and all(c in "0123456789abcdef" for c in token)):
             raise ValueError(token)
         serve(Path(sys.argv[0]).absolute().parent / token, op)
-    elif sys.argv[1:] == ["init"]:
-        init()
+    elif sys.argv[1:] in (["init"], ["init-comparison"]):
+        init(comparison=sys.argv[1] == "init-comparison")

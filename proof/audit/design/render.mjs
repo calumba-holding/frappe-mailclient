@@ -109,18 +109,18 @@ try {
       if (delta.max > 1) throw Error("Screenshot changed " + ref);
     };
     async function measure(state) {
-      const stats = await page.evaluate(() => {
-        const controls = [...document.querySelectorAll("button,input")].filter(el=>el.getClientRects().length);
+      const stats = await page.evaluate(comparison => {
+        const controls = [...document.querySelectorAll(comparison ? "button,input,textarea" : "button,input")].filter(el=>el.getClientRects().length);
         const overflow = document.documentElement.scrollWidth > innerWidth + 1;
         const boxes = controls.map(el => {
           el.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
           const r = el.getBoundingClientRect();
           const hit = document.elementFromPoint(r.x+r.width/2, r.y+r.height/2);
           return {width:r.width,height:r.height,reachable:r.left>=-1 && r.right<=innerWidth+1 &&
-            r.top>=-1 && r.bottom<=innerHeight+1 && el.contains(hit)};
+            r.top>=-1 && r.bottom<=innerHeight+1 && ((comparison && el.disabled) || el.contains(hit))};
         });
         return {overflow,boxes};
-      });
+      }, process.argv.includes("--comparison"));
       const {boxes,overflow} = stats;
       const min = Math.min(...boxes.flatMap(b=>[b.height,b.width]));
       result.sizes.push({width,state,min,overflow,controls:boxes.length});
