@@ -9,8 +9,12 @@ import tempfile
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from decision import decide
-from trial import BASE, HERE, REPO, SPEC, TARGET, build, get, git, snapshots
+if __package__:
+    from .decision import decide
+    from .trial import BASE, HERE, REPO, SPEC, TARGET, build, get, git, snapshots
+else:
+    from decision import decide
+    from trial import BASE, HERE, REPO, SPEC, TARGET, build, get, git, snapshots
 
 SCREENS = ("desktop", "phone", "verify")
 COMPARISON = HERE / "ceiling"

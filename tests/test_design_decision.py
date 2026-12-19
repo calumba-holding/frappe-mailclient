@@ -2,8 +2,8 @@ import json
 import unittest
 from itertools import product
 
-from decision import decide
-from report import COMPARISON, summary
+from proof.audit.design.decision import decide
+from proof.audit.design.report import COMPARISON, summary
 
 
 class DecisionTest(unittest.TestCase):
