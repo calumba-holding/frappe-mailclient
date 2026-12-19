@@ -2,7 +2,7 @@
   "$schema": "https://unpkg.com/knip@5/schema.json",
   "ignoreBinaries": ["uv"],
   "workspaces": {
-    ".": { "entry": ["proof/audit/ablation/probes.mjs"] },
+    ".": { "entry": ["proof/audit/ablation/probes.mjs", "proof/audit/design/render.mjs"] },
     "frontend": {
       "entry": ["src/**/*.test.ts", "src/**/*.tear.ts"],
       "project": ["src/**/*.{ts,vue}"],
