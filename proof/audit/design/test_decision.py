@@ -1,7 +1,9 @@
+import json
 import unittest
 from itertools import product
 
 from decision import decide
+from report import COMPARISON, summary
 
 
 class DecisionTest(unittest.TestCase):
@@ -28,6 +30,34 @@ class DecisionTest(unittest.TestCase):
         self.perfect["C0"][5] = False
         rankings = [[[c], [a, b]] for a, b, c in self.blocks]
         self.assertEqual(decide(self.blocks, rankings, self.arms, self.perfect)["keep"], "A")
+
+    def test_ten_out_of_ten_does_not_force_a_decision(self):
+        blocks = json.loads((COMPARISON / "blocks.json").read_text())
+        rows = [
+            {
+                "id": code,
+                "arm": arm,
+                "metrics": {"point": dict.fromkeys(range(4), True), "chromium": "test"},
+                "clipped": [],
+                "log": [],
+            }
+            for block in blocks
+            for arm, code in zip("ABC", block, strict=True)
+        ]
+        traces = {row["id"]: {"guide_response_bytes": 0} for row in rows}
+        scores = {code: {"points": [2, 2, 2]} for code in traces}
+        for winner in ("A", "B", "C", "inconclusive"):
+            rankings = []
+            for block in blocks:
+                if winner == "inconclusive":
+                    rankings.append([block])
+                else:
+                    first = block["ABC".index(winner)]
+                    rankings.append([[first], [code for code in block if code != first]])
+            judge = {"model": "test", "rankings": rankings, "scores": scores}
+            result = summary(rows, judge, traces, comparison=True)
+            self.assertEqual(result["medians"], dict.fromkeys("ABC", 10))
+            self.assertEqual(result["winner"], winner)
 
     def test_repeated_id_is_invalid(self):
         with self.assertRaises(ValueError):

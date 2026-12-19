@@ -9,10 +9,11 @@ import tempfile
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from decision import decide
 from trial import BASE, HERE, REPO, SPEC, TARGET, build, get, git, snapshots
 
 SCREENS = ("desktop", "phone", "verify")
-EVIDENCE = HERE / "evidence.zip"
+COMPARISON = HERE / "ceiling"
 
 
 def sha(data):
@@ -74,24 +75,29 @@ def read_run(run):
     return row
 
 
-def blind(tmp):
+def blind(tmp, *, comparison):
     # Rebuild from source outside each participant's preview directory, as in replay().
     dest = tmp / "blind"
     dest.mkdir()
+    if comparison:
+        assert (tmp / "blocks.json").read_bytes() == (COMPARISON / "blocks.json").read_bytes()
     with tempfile.TemporaryDirectory() as work:
         commits = snapshots(Path(work))
         for path in tmp.glob("*/session"):
             row = read_run(path.parent)
             run = Path(work) / row["id"]
             run.mkdir()
-            build(run, commits[row["arm"]], row["source"])
+            build(run, commits[row["arm"]], row["source"], comparison=comparison)
             assert json.loads((run / "metrics.json").read_text()) == row["metrics"]
             for state in SCREENS:
                 shutil.copyfile(run / f"{state}.png", dest / f"{run.name}-{state}.png")
+            if comparison:
+                clipped = clipped_widths(row["source"])
+                (path.parent / "clipped.json").write_text(json.dumps(clipped))
     assert len(list(dest.iterdir())) == 27
 
 
-def summary(rows, judge, traces):
+def summary(rows, judge, traces, *, comparison):
     runs = []
     for row in rows:
         scores = judge["scores"][row["id"]]["points"]
@@ -105,10 +111,10 @@ def summary(rows, judge, traces):
         totals = [run[-1] for run in runs if run[1] == arm]
         assert len(totals) == 3
         medians[arm] = statistics.median(totals)
-        if medians[arm] >= medians[keep] + 2:
+        if not comparison and medians[arm] >= medians[keep] + 2:
             keep = arm
-    return {
-        "replay": "python3 proof/audit/design/report.py replay",
+    result = {
+        "replay": "python3 proof/audit/design/report.py replay" + (" --comparison" if comparison else ""),
         "scope": "Sign-in screen only. The 390px and 320px widths stress the layout below the native 960px minimum. Authentication is simulated.",
         "exposure": "Common AGENTS.md in prompt. Mandatory guide request before editing. Transcript outputs checked against Git. No other repo guidance supplied.",
         "guide_bytes": {row["arm"]: traces[row["id"]]["guide_response_bytes"] for row in rows},
@@ -136,15 +142,40 @@ def summary(rows, judge, traces):
         "medians": medians,
         "keep": keep,
     }
+    if comparison:
+        protocol = json.loads((COMPARISON / "protocol.json").read_text())
+        blocks = json.loads((COMPARISON / "blocks.json").read_text())
+        arms = {row["id"]: row["arm"] for row in rows}
+        checks = {
+            row["id"]: list(row["metrics"]["point"].values()) + [w not in row["clipped"] for w in (960, 320)]
+            for row in rows
+        }
+        result.update(
+            rule=protocol["decision"],
+            scope=protocol["scope"],
+            rankings=judge["rankings"],
+            ranked_arms=[[[arms[code] for code in tier] for tier in group] for group in judge["rankings"]],
+            probes=[*result["columns"][2:6], "url_960", "url_320"],
+            **decide(blocks, judge["rankings"], arms, checks),
+        )
+    return result
 
 
-def record(tmp):
+def record(tmp, output):
     judge = json.loads((tmp / "judge.json").read_text())
-    rows = sorted([read_run(path.parent) for path in tmp.glob("*/session")], key=lambda r: r["id"])
+    comparison = output == COMPARISON
+    rows = []
+    for path in tmp.glob("*/session"):
+        row = read_run(path.parent)
+        if comparison:
+            row["clipped"] = json.loads((path.parent / "clipped.json").read_text())
+        rows.append(row)
+    rows.sort(key=lambda r: r["id"])
     assert set(judge["scores"]) == {row["id"] for row in rows}
     traces = json.loads((tmp / "transcripts.json").read_text())
     verify_transcripts(rows, traces, snapshots(tmp))
-    with ZipFile(EVIDENCE, "w", compression=ZIP_DEFLATED) as archive:
+    result = summary(rows, judge, traces, comparison=comparison)
+    with ZipFile(output / "evidence.zip", "w", compression=ZIP_DEFLATED) as archive:
         archive.writestr(
             "assignment.txt",
             SPEC["assignment"]
@@ -156,7 +187,7 @@ Use ONLY your isolated virtual workspace via exec_command: python3 {tool} {token
         archive.writestr("runs.json", json.dumps(rows, indent=2))
         for file in sorted((tmp / "blind").glob("*.png")):
             archive.write(file, file.name)
-    (HERE / "scorecard.json").write_text(json.dumps(summary(rows, judge, traces), indent=2) + "\n")
+    (output / "scorecard.json").write_text(json.dumps(result, indent=2) + "\n")
 
 
 def clipped_widths(source):
@@ -168,7 +199,7 @@ def clipped_widths(source):
 
 def stress():
     # This failure was first reported during the experiment. Keep it independent of the scoring.
-    with ZipFile(EVIDENCE) as archive:
+    with ZipFile(HERE / "evidence.zip") as archive:
         rows = json.loads(archive.read("runs.json"))
     failures = {"original": clipped_widths(get(BASE, TARGET))}
     for row in rows:
@@ -176,8 +207,9 @@ def stress():
     print(json.dumps({"clipped_verification_url_at_widths": failures}, indent=2))
 
 
-def replay():
-    with tempfile.TemporaryDirectory() as work, ZipFile(EVIDENCE) as archive:
+def replay(output):
+    comparison = output == COMPARISON
+    with tempfile.TemporaryDirectory() as work, ZipFile(output / "evidence.zip") as archive:
         tmp = Path(work)
         commits = snapshots(tmp)
         rows = json.loads(archive.read("runs.json"))
@@ -190,25 +222,32 @@ def replay():
             run.mkdir()
             for state in SCREENS:
                 (run / f"expected-{state}.png").write_bytes(archive.read(f"{run.name}-{state}.png"))
-            build(run, commit, row["source"])
+            build(run, commit, row["source"], comparison=comparison)
             assert json.loads((run / "metrics.json").read_text()) == row["metrics"]
+            if comparison:
+                assert clipped_widths(row["source"]) == row["clipped"]
             for state in SCREENS:
                 assert (run / f"{state}.png").is_file(), (run.name, state)
-        result = summary(rows, json.loads(archive.read("judge.json")), traces)
-        assert json.loads((HERE / "scorecard.json").read_text()) == result
+        result = summary(rows, json.loads(archive.read("judge.json")), traces, comparison=comparison)
+        assert json.loads((output / "scorecard.json").read_text()) == result
         print(result)
 
 
 if __name__ == "__main__":
     if not __debug__:
         sys.exit("Enable assertions for the audit")
-    if sys.argv[1:] == ["replay"]:
-        replay()
+    directory = COMPARISON if sys.argv[-1] == "--comparison" else HERE
+    if sys.argv[1] == "replay":
+        replay(directory)
     elif sys.argv[1:] == ["stress"]:
         stress()
     elif sys.argv[1:] == ["check-url"]:
         widths = clipped_widths((REPO / TARGET).read_text())
         if widths:
             sys.exit(f"Verification clips the server URL at widths {widths}")
+    elif sys.argv[1] == "blind":
+        blind(Path(sys.argv[2]), comparison=directory == COMPARISON)
+    elif sys.argv[1] == "record":
+        record(Path(sys.argv[2]), directory)
     else:
-        {"blind": blind, "record": record}[sys.argv[1]](Path(sys.argv[2]))
+        sys.exit("Unknown audit command")
