@@ -77,8 +77,12 @@ const BLOCK_TAGS = new Set([
 const LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 
 function safeHref(href: string | null): string | null {
-  if (!href || !URL.canParse(href)) return null;
-  return LINK_PROTOCOLS.has(new URL(href).protocol) ? href : null;
+  if (!href) return null;
+  try {
+    return LINK_PROTOCOLS.has(new URL(href).protocol) ? href : null;
+  } catch {
+    return null;
+  }
 }
 
 const SOFT_BREAK = "\u0000";

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildForwardBody,
   buildReplyBody,
@@ -47,6 +47,18 @@ describe("composer text", () => {
 
   it("drops stray marker characters instead of turning them into breaks or spaces", () => {
     expect(htmlToText("<p>a\u0001b\u0000c</p><pre>x\u0001 y</pre>")).toBe("abc\nx y");
+  });
+
+  it("quotes links in macOS WebViews without URL.canParse", () => {
+    const WebViewURL = class extends URL {};
+    Object.defineProperty(WebViewURL, "canParse", { value: undefined });
+    vi.stubGlobal("URL", WebViewURL);
+    try {
+      const html = '<a href="https://example.org">Site</a> <a href="http://[">broken</a>';
+      expect(htmlToText(html)).toBe("Site <https://example.org> broken");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("keeps safe link targets and table cell boundaries in plain text", () => {
