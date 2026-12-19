@@ -37,7 +37,7 @@
         "mailclient/mail/_core/proposals.py": "045c9162b42b44625124f910ae6dd0fb6ec95391f718c82732b19dc6889434e3",
         "mailclient/mail/framework.py": "32f538911bf80fe8e7179dffdd0c93c43593727e0df98b31ffa30bd53a1a70c1",
         "frontend/src/policy/composerSend.ts": "0d9bbe63e2d910b582e1bef0c4e3b5c69af8680ca5b854f12115cd45973dcded",
-        "frontend/src/stores/mail.ts": "4e4b44e2c889dd1d0e62209c81b6f73fd3f68be9bcb3231455b1782b3b76b353",
+        "frontend/src/stores/mail.ts": "a1f68d46a5ea67ed31fce5bf6ea7872f6a6f6b54f35fa2a41d32e04e2d64175f",
         "specs/tla/GP03_SealClient.tla": "6f9a0557e4ad789cc3a2b69424f60b33630ddc870faba89a603a0f7f4d7f0109",
         "specs/tla/GP03_SealClient.cfg": "565bc6e10b26a00c302b5b19f96faab633e8cb4ca782852c3f3b4f081821583a",
         "specs/tla/GP03_SchedulerBlock.tla": "6a2d54db72ff4e2b346d55799484a78728ea49317788aa64d2bb83931190fb45",

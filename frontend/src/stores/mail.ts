@@ -553,7 +553,7 @@ export const useMailStore = defineStore("mail", () => {
     pendingSyncCount.value = 0;
     conflictSyncCount.value = 0;
     isOffline.value = false;
-    offlineFtsHitSet.value = null;
+    searchQuery.value = "";
     pendingOfflineDraft = null;
     composerSaving.value = false;
     setComposerSend(EDITING);
@@ -790,23 +790,20 @@ export const useMailStore = defineStore("mail", () => {
     return sqlite.searchFts(serverUrl.value, currentUser.value, trimmed, limit);
   }
 
-  watch(searchQuery, (q) => {
-    if (!platform.offlineStore || !serverUrl.value || currentUser.value === "Guest") {
+  watch(
+    [() => searchQuery.value.trim(), serverUrl, currentUser],
+    async ([query], _previous, onCleanup) => {
+      // Bulk actions can read the filtered rows before the next render.
       offlineFtsHitSet.value = null;
-      return;
-    }
-    const trimmed = q.trim();
-    if (trimmed.length < 2) {
-      offlineFtsHitSet.value = null;
-      return;
-    }
-    void (async () => {
-      const ids = await searchOfflineFts(trimmed, 100);
-      if (searchQuery.value.trim() === trimmed) {
-        offlineFtsHitSet.value = new Set(ids);
-      }
-    })();
-  });
+      if (!platform.offlineStore || query.length < 2) return;
+      let active = true;
+      onCleanup(() => { active = false; });
+      // Local subject, snippet and participant matches still work without the index.
+      const ids = await searchOfflineFts(query, 100).catch(() => []);
+      if (active) offlineFtsHitSet.value = new Set(ids);
+    },
+    { flush: "sync" },
+  );
 
   async function initializeDesktopSession(): Promise<void> {
     if (!isDesktop.value) return;
