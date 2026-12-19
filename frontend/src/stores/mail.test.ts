@@ -769,6 +769,57 @@ describe("composer send", () => {
     expect(store.showComposer).toBe(false);
   });
 
+  it.each([null, "THREAD-B"])("preserves selection %s and unread mail during post-send refresh", async (selection) => {
+    const unread = { ...row("THREAD-B"), seen: false, split_category: "primary" };
+    const store = await queuedStore({
+      release_send: () => Promise.resolve(released()),
+      list_conversations: () => Promise.resolve({ conversations: [unread], latest_seq: 1 }),
+    });
+    store.selectedThreadId = selection;
+
+    await store.sendNow();
+
+    expect(store.latestSeq).toBe(1);
+    expect(store.selectedThreadId).toBe(selection);
+    expect(store.totalInboxUnread).toBe(1);
+    expect(callsTo("toggle_flag")).toEqual([]);
+  });
+
+  it("leaves the session expiry notice visible when the post-send refresh returns", async () => {
+    const refresh = deferred<unknown>();
+    const store = await queuedStore({
+      release_send: () => Promise.resolve(released()),
+      list_conversations: () => refresh.promise,
+    });
+    const sending = store.sendNow();
+    await vi.waitFor(() => expect(callsTo("list_conversations")).toHaveLength(1));
+    store.handleSessionExpired();
+    refresh.resolve({ conversations: [], latest_seq: 2 });
+    await sending;
+
+    expect(store.toast?.message).toContain("Session expired");
+    expect(store.latestSeq).toBe(0);
+  });
+
+  it("refreshes the selected reply thread after sending without marking it read", async () => {
+    const unread = { ...row("THREAD-A"), seen: false, split_category: "primary" };
+    route({
+      upsert_draft: () => Promise.resolve(saved),
+      seal_and_send: () => Promise.resolve(sealed),
+      release_send: () => Promise.resolve(released()),
+      list_conversations: () => Promise.resolve({ conversations: [unread], latest_seq: 1 }),
+      get_conversation: () => callsTo("release_send").length ? liveThread() : liveThread(saved),
+    });
+    const store = signedInStore();
+    await store.openReplyComposer("THREAD-A");
+    await store.sealAndSend({ ...payload, thread_id: "THREAD-A", draft_id: saved.name });
+    expect(store.activeConversation?.drafts).toEqual([saved]);
+    await store.sendNow();
+
+    expect(store.activeConversation?.drafts).toEqual([]);
+    expect(callsTo("toggle_flag")).toEqual([]);
+  });
+
   it("shows why the server refused an automatic release and retries only on Send now", async () => {
     const outcomes: (() => Promise<unknown>)[] = [
       () => Promise.reject(new MailApiError("SEAL_INVALID", "Inbound revision changed.")),

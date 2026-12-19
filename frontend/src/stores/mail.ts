@@ -2839,9 +2839,13 @@ export const useMailStore = defineStore("mail", () => {
     if (sentThreadId) composeNeedsLiveLoad.add(sentThreadId);
     showComposer.value = false;
     activeDraft.value = null;
-    await bootstrap();
-    if (selectedThreadId.value) {
-      await selectThread(selectedThreadId.value);
+    // Completing a send in the background must not open or mark incoming mail as read.
+    const current = mailboxGuard();
+    await bootstrap({ selectFirst: false });
+    if (!current() || authState.value === "login_required") return;
+    if (sentThreadId && selectedThreadId.value === sentThreadId) {
+      await refreshThread(sentThreadId, "human_ui");
+      if (!current()) return;
     }
     showToast({ message: "Message sent and recorded in Frappe Communication.", tone: "success" });
   }
