@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import DOMPurify from "dompurify";
 import {
   Archive,
@@ -24,10 +24,25 @@ import type { TeammateSummary } from "@/client/types";
 import { useMailStore } from "@/stores/mail";
 
 const store = useMailStore();
-const commentInput = ref<string>("");
+const commentDraft = computed(() => store.commentDrafts.get(store.selectedThreadId ?? ""));
+const commentInput = computed({
+  get: () => commentDraft.value?.text ?? "",
+  set(text: string) {
+    const id = store.selectedThreadId;
+    if (!id) return;
+    const sending = commentDraft.value?.sending ?? false;
+    if (text || sending) store.commentDrafts.set(id, { text, sending });
+    else store.commentDrafts.delete(id);
+  },
+});
 const commentFieldRef = ref<HTMLInputElement | null>(null);
 const mentionActiveIdx = ref<number>(0);
 const mentionDismissedAt = ref<number | null>(null);
+
+watch(() => store.selectedThreadId, () => {
+  mentionActiveIdx.value = 0;
+  mentionDismissedAt.value = null;
+});
 
 const contextBadgeCount = computed<number>(() => {
   const conv = store.activeConversation;
@@ -218,14 +233,23 @@ function formatMessageDate(raw: string): string {
 }
 
 async function submitComment(): Promise<void> {
-  const detail = store.activeConversation;
-  const text = commentInput.value.trim();
-  if (!detail || !text) return;
-  const mentions = extractMentionsFromText(text);
-  commentInput.value = "";
+  const id = store.activeConversation?.thread.thread_id;
+  const drafts = store.commentDrafts;
+  const draft = id && drafts.get(id);
+  if (!id || !draft || draft.sending || !draft.text.trim()) return;
+  const text = draft.text.trim();
+  draft.sending = true;
   mentionActiveIdx.value = 0;
   mentionDismissedAt.value = null;
-  await store.addComment(detail.thread.thread_id, text, mentions);
+  try {
+    const accepted = await store.addComment(id, text, extractMentionsFromText(text));
+    // Typing replaces the draft, even if the new text happens to match.
+    if (accepted && drafts.get(id) === draft) drafts.delete(id);
+  } finally {
+    const current = drafts.get(id);
+    if (current?.text) current.sending = false;
+    else drafts.delete(id);
+  }
 }
 
 function focusComment(): void {
@@ -632,7 +656,8 @@ defineExpose({ focusComment });
             />
             <button
               type="submit"
-              class="shrink-0 rounded-[8px] bg-mc-primary px-4 py-2 text-[12.5px] mc-w-cap leading-none text-white hover:bg-mc-primary-deep"
+              :disabled="commentDraft?.sending"
+              class="shrink-0 rounded-[8px] bg-mc-primary px-4 py-2 text-[12.5px] mc-w-cap leading-none text-white hover:bg-mc-primary-deep disabled:opacity-50"
               data-testid="comment-submit"
             >
               Post note

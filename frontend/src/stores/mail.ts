@@ -438,6 +438,7 @@ export const useMailStore = defineStore("mail", () => {
   const todos = ref<TodoItem[]>([]);
   const presenceByThread = ref<Record<string, string[]>>({});
   const typingByThread = ref<Record<string, string[]>>({});
+  const commentDrafts = ref(new Map<string, { text: string; sending: boolean }>());
   const activeVerbs = ref<DocTypeVerb[]>([]);
 
   const latestSeq = ref<number>(0);
@@ -545,6 +546,7 @@ export const useMailStore = defineStore("mail", () => {
     todos.value = [];
     presenceByThread.value = {};
     typingByThread.value = {};
+    commentDrafts.value = new Map();
     activeVerbs.value = [];
     latestSeq.value = 0;
     publishedList = ++listRequest;
@@ -2935,6 +2937,7 @@ export const useMailStore = defineStore("mail", () => {
     openTodoCount,
     presenceByThread,
     typingByThread,
+    commentDrafts,
     activeVerbs,
     latestSeq,
     loading,

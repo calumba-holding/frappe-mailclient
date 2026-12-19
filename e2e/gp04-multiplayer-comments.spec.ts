@@ -64,3 +64,46 @@ test("GP-04: multiplayer drafting claim collision and internal team comments acr
   await aliceCtx.close();
   await bobCtx.close();
 });
+
+test("GP-04: unsent notes stay on their thread and survive refusals", async ({ context }) => {
+  const page = await openMailclient(context, "alice@acme.example", "AlicePass123!");
+  const input = page.getByTestId("comment-input");
+  const submit = page.getByTestId("comment-submit");
+  const first = page.getByTestId("thread-row-msg-renewal-root@acmegmbh.example");
+  const second = page.getByTestId("thread-row-msg-so1042-root@nordwerk.example");
+  let attempts = 0;
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  await page.route("**/*.add_comment", async (route) => {
+    attempts++;
+    if (attempts === 1) {
+      await route.fulfill({ json: { message: { ok: false, error: { code: "VALIDATION_ERROR", message: "Note refused" } } } });
+      return;
+    }
+    await pending;
+    await route.fulfill({ json: { message: { ok: true, data: { status: "posted" } } } });
+  });
+
+  await first.click();
+  await input.fill("Review the renewal.");
+  await second.click();
+  await expect(page.getByTestId("reader-subject")).toContainText("SO-1042");
+  await expect.soft(input).toHaveValue("", { timeout: 1000 });
+  await input.fill("Check availability.");
+  await submit.click();
+  await expect(page.getByTestId("toast-notice")).toContainText("Note refused");
+  await expect.soft(input).toHaveValue("Check availability.", { timeout: 1000 });
+  await first.click();
+  await expect(input).toHaveValue("Review the renewal.", { timeout: 2000 });
+
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await input.fill("Another note.");
+  await input.press("Enter");
+  finish();
+  await expect(submit).toBeEnabled();
+  expect(attempts).toBe(2);
+  await expect(input).toHaveValue("Another note.");
+  await second.click();
+  await expect(input).toHaveValue("Check availability.");
+});
