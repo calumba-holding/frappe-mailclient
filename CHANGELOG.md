@@ -6,36 +6,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 ### Added
 
-- **compose:** forward a conversation (reader button, `f`, command palette). The forward opens on the thread's account with an empty To, a single `Fwd:` prefix, a forwarded-message header and the original text, and the original attachments, each removable. Attachments must belong to a Communication on an account the user can read and are queued on the Email Queue as `fid` entries.
-- **imap:** `backfill_imap_state` replays archive/trash/snooze moves and read (`\Seen`) state that never reached IMAP while writeback was off; dry run by default, real run enqueues batches on the `long` queue.
+- Browse Sent and Spam directly on the IMAP server while online. Check Sent for missing copies of confirmed deliveries and restore them without resending the messages.
+- On macOS, open Sent or Spam from the Mailbox menu and press ⌘R to refresh the folder you're viewing.
+- Forward a conversation with its original attachments from the reader, the command palette or the `f` shortcut. Remove individual attachments before sending.
+- Minimize a desktop draft and return to it without losing edits. On mobile, the inbox, reader, composer and settings adapt to the smaller screen.
+- Administrators can use `backfill_imap_state` to preview and replay missed folder moves and read flags. It defaults to a dry run.
 
 ### Changed
 
-- **compose:** on desktop the composer opens as a large centered dialog (68% width, 88% height); a minimize control docks it bottom-right and restores it without losing text. Mobile keeps the full-screen sheet.
-- **compose:** the composer title names the mode: "New message", "Reply" or "Forward".
-- **compose:** replies quote the original under an "On <date>, <sender> wrote:" line with `> ` prefixes; new text goes above the quote and the quote is sent escaped.
-- **imap:** IMAP writeback is always on; the "Off (Frappe only)" mode is removed and stored legacy `off` configs behave as `flags_and_triage`.
+- IMAP writeback is always enabled. Existing `off` settings now sync both flags and folder moves. Custom folder rules survive changes to the sync mode.
+- Replies quote the original message below the cursor. In conversations with only outgoing mail, replies use the last message's sole recipient or leave the address blank for a group.
+- The web client catches up after connecting or reconnecting without marking mail as read. On macOS, background sync checks the active session before applying updates.
 
 ### Fixed
 
-- **compose:** the command palette "Compose new message", the `c` shortcut and the web sidebar Compose button open a new message instead of a reply to the selected thread.
-- **compose:** recipients split on `;` as well as `,` (a `;` list was rejected with HTTP 400).
-- **compose:** typed text is HTML-escaped, so `Name <a@x>` keeps the address instead of being stripped by the sanitizer.
-- **compose:** indented lines and tabs, such as quoted code (`>     send()`), keep their whitespace when a draft is saved and reopened; they are saved as `<pre>`. Quotes keep link targets and table cell boundaries.
-- **compose:** an agent reply (`mail.ui.open_composer` with a thread) reloads the thread first, so it opens the latest draft even when the thread is already selected; an open composer still blocks it.
-- **compose:** pressing `r` while the selected conversation is still refreshing waits for the refresh, so the reply opens the latest saved draft instead of the cached quote; an older conversation response that arrives after a newer one no longer overwrites it.
-- **compose:** a draft save that fails offline after a profile switch is queued in the original profile under the composer's existing offline operation, so a retry never queues a second draft.
-- **compose:** saving a docked reply while another conversation is open writes the saved draft into that reply's cached conversation on this device. Reopening it offline, or after a restart, opens the saved version instead of an older cached one, which could overwrite the newer save. A newer cached revision is kept. If the offline copy cannot be written, a warning says so and the draft is not saved again.
-- **imap:** Archive/Trash/Snoozed folders resolve against the server LIST (RFC 6154 special-use, then exact name, honoring `INBOX.` prefix and delimiter) instead of creating wrong top-level folders.
-- **imap:** failed moves and flag stores, and moves without COPYUID, are written to Error Log; COPY fallback uses `UID EXPUNGE` when UIDPLUS is available.
-- **imap:** writeback verifies each message by Message-ID before any STORE/MOVE/COPY (Frappe core stores per-folder UIDs but leaves `Communication.imap_folder` empty); on mismatch or missing uid it searches all known folders, uses a unique hit and persists folder + uid, otherwise skips and logs to Error Log. The backfill plan reports `identity` and `lookup_by_message_id` counts.
-- **imap:** MOVE reads COPYUID from imaplib's untagged `OK` response, so moved messages keep their new UID.
-- **imap:** capabilities are read with `CAPABILITY` after login; Stalwart advertises MOVE and UIDPLUS only post-login, so moves had fallen back to COPY + plain `EXPUNGE`.
-- **imap:** a plain `EXPUNGE` is never issued (it purged every `\Deleted` message in the source folder); without UIDPLUS the copied message stays flagged `\Deleted`.
-- **imap:** COPYUID from the tagged `OK` of UID COPY/MOVE is parsed; if it is still missing the new UID is found by Message-ID in the target folder instead of being cleared to 0.
-- **imap:** only the inbox and split folders are registered as Email Account IMAP Folder rows, and `Communication.uid` keeps only INBOX UIDs (other folders store `imap_folder` with uid 0 and are found by Message-ID). Frappe core pulls every folder from the account's highest stored UID, so Archive/Trash/Snoozed UIDs could hide new INBOX mail.
+- Sent copies and folder moves use server folder names and verify message identity. Moving a message no longer risks expunging unrelated deleted mail or hiding new inbox messages.
+- Loading older mail no longer duplicates messages after a deletion in another IMAP client. Refreshing Sent clears outdated recovery prompts.
+- Replies and forwards wait for current drafts, messages and attachments. Switching conversations cancels pending requests to open the old message.
+- On macOS 13, replies and forwards now open correctly when the original message contains links.
+- Saved drafts retain quoted indentation, links and table cells. Retrying a save after a lost response avoids duplicate drafts. Offline drafts and outbox updates stay with their original profile.
+- Recipient lists preserve quoted names and accept commas or semicolons. macOS `mailto:` links preserve plus signs and multiple recipients.
+- Send Now and Undo Send check the current draft revision. One-to-one messages no longer include an unsubscribe link.
+- Bulk actions affect only visible conversations. Undo respects the latest action, preserves unread status and reports partial failures.
+- Snooze and reply reminders recalculate relative dates on opening and reject expired times.
+- Unsent notes stay with their conversation. Late updates no longer undo confirmed changes to tasks, proposals or account settings.
 
 ## [0.1.1] - 2026-12-09
 
