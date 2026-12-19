@@ -210,18 +210,21 @@ export function parseMailtoUri(raw: string): MailtoPayload {
   const qIdx = withoutScheme.indexOf("?");
   const rawRecipients = qIdx >= 0 ? withoutScheme.slice(0, qIdx) : withoutScheme;
   const rawQuery = qIdx >= 0 ? withoutScheme.slice(qIdx + 1) : "";
-  const params = new URLSearchParams(rawQuery);
-  const toParam = params.get("to") || "";
+  // Mailto uses percent-encoding. A literal plus is part of the address or text.
+  const headers = new URLSearchParams();
+  for (const [name, value] of new URLSearchParams(rawQuery.replaceAll("+", "%2B"))) {
+    headers.append(name.toLowerCase(), value);
+  }
   let decodedRecipients = rawRecipients.trim();
   try {
     decodedRecipients = decodeURIComponent(rawRecipients).trim();
   } catch {
     // Keep raw value if malformed percent-encoding.
   }
-  const to = [decodedRecipients, toParam.trim()].filter(Boolean).join(", ");
+  const to = [decodedRecipients, ...headers.getAll("to").map((value) => value.trim())].filter(Boolean).join(", ");
   return {
     to,
-    subject: params.get("subject") || "",
-    body: params.get("body") || "",
+    subject: headers.get("subject") || "",
+    body: headers.get("body") || "",
   };
 }

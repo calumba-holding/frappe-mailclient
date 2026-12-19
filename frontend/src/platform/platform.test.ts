@@ -38,4 +38,14 @@ describe("platform URL normalization and mailto parsing", () => {
     expect(web.getBaseUrl()).toBe("");
     expect(web.resolveUrl("/app/todo/TD-001")).toBe("/app/todo/TD-001");
   });
+
+  it("keeps plus tags and combines explicit To headers in mailto links", () => {
+    expect(parseMailtoUri(
+      "mailto:a+b@example.org?To=ops+urgent@example.org&to=c%2Bd@example.org&Subject=C%2B%2B%20update&BODY=1+2%3D3",
+    )).toEqual({
+      to: "a+b@example.org, ops+urgent@example.org, c+d@example.org",
+      subject: "C++ update",
+      body: "1+2=3",
+    });
+  });
 });
