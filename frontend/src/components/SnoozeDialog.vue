@@ -1,39 +1,29 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
-import * as chrono from "chrono-node";
+import { nextTick, ref, watch } from "vue";
+import { useSnoozeTime } from "./snooze";
 import { useMailStore } from "@/stores/mail";
 
 const store = useMailStore();
-const text = ref<string>("tomorrow 9am");
+const { text, parsedDate, reset, confirmTime } = useSnoozeTime();
 const inputRef = ref<HTMLInputElement | null>(null);
-
-const parsedDate = computed<Date | null>(() => {
-  const cleaned = text.value.trim();
-  if (!cleaned) return null;
-  return chrono.parseDate(cleaned, new Date(), { forwardDate: true });
-});
-
-function formatSqlDatetime(dt: Date): string {
-  return dt.toISOString().slice(0, 19).replace("T", " ");
-}
 
 watch(
   () => store.showSnoozeDialog,
   async (open) => {
     if (open) {
-      text.value = "tomorrow 9am";
+      reset();
       await nextTick();
       inputRef.value?.focus();
       inputRef.value?.select();
     }
   },
+  { immediate: true },
 );
 
 async function confirm(): Promise<void> {
   const hasTarget = Boolean(store.selectedThreadId) || store.selectedThreadIds.length > 0;
-  const target = parsedDate.value;
-  if (!hasTarget || !target) return;
-  const formatted = formatSqlDatetime(target);
+  const formatted = confirmTime();
+  if (!hasTarget || !formatted) return;
   store.showSnoozeDialog = false;
   if (store.snoozeMode === "reply_reminder") {
     await store.runBulkTriage("set_reply_reminder", { reply_reminder_at: formatted });
@@ -80,7 +70,7 @@ async function confirm(): Promise<void> {
         <span v-if="parsedDate" class="mc-w-display text-mc-teal-mid">
           Scheduled for {{ parsedDate.toLocaleString() }}
         </span>
-        <span v-else class="text-mc-ink-mute">Enter a recognizable date or time.</span>
+        <span v-else class="text-mc-ink-mute">Enter a date or time in the future.</span>
       </div>
       <div class="mt-5 flex justify-end gap-2">
         <button
