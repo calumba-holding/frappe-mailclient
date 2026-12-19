@@ -58,7 +58,14 @@ test("GP-02: keyboard triage, natural-language snooze, undo, and <50ms warm late
   await page.getByTestId("custom-split-senders").fill("@nordwerk.example");
   await page.getByTestId("custom-split-imap-folder").fill("Nordwerk");
   await expect(page.getByTestId("custom-split-preview-count")).toContainText("Matches 1 in Inbox");
+  const savedSplit = page.waitForResponse((response) =>
+    response.url().endsWith(".save_user_settings") &&
+    response.request().postDataJSON().settings.customSplits.some(
+      (split: { imapFolder: string }) => split.imapFolder === "Nordwerk",
+    ),
+  );
   await page.getByTestId("custom-split-save").click();
+  expect((await (await savedSplit).json()).message.ok).toBe(true);
   await page.screenshot({ path: "proof/ui-audit/14-settings-custom-splits.png" });
 
   // Configure IMAP writeback mode in Settings -> Email Accounts tab and verify persistence
@@ -66,6 +73,11 @@ test("GP-02: keyboard triage, natural-language snooze, undo, and <50ms warm late
   await page.getByTestId("imap-mode-Support").selectOption("full_with_splits");
   await page.getByTestId("imap-save-Support").click();
   await expect(page.getByTestId("toast-notice")).toContainText("Saved IMAP sync settings for Support");
+  const configs = await ctx.request.get(`${BASE_URL}/api/method/mailclient.mail.http.routes.list_imap_sync_configs`);
+  expect((await configs.json()).message.data.Support).toMatchObject({
+    mode: "full_with_splits",
+    custom_split_rules: expect.arrayContaining([expect.objectContaining({ imap_folder: "Nordwerk" })]),
+  });
   await page.screenshot({ path: "proof/ui-audit/15-settings-imap-sync.png" });
   await expect(page.getByTestId("imap-mode-Support").locator('option[value="off"]')).toHaveCount(0);
   await page.getByTestId("imap-mode-Support").selectOption("flags_and_triage");

@@ -1213,6 +1213,31 @@ def test_special_folders_are_found_without_imap_folder_rows(writeback_env: Any, 
     assert writeback_env.set_value[-1][2] == {"imap_folder": "Archive", "uid": 0}
 
 
+def test_saving_imap_mode_preserves_user_splits_until_explicitly_cleared(
+    sync_mod: tuple[Any, dict[str, list[Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod, _log = sync_mod
+    defaults: dict[str, str] = {}
+    mod.frappe.db.get_value = lambda _table, filters, _field: defaults.get(filters["parent"])
+    mod.frappe.db.exists = lambda *_a: False
+    mod.frappe.defaults = types.SimpleNamespace(
+        set_user_default=lambda _key, value, user: defaults.update({user: value})
+    )
+    monkeypatch.setattr(mod, "is_agent_user", lambda _user: False)
+    monkeypatch.setattr(mod, "assert_account_access", lambda _acct, user: None)
+    monkeypatch.setattr(mod, "list_user_accounts", lambda _user: [{"name": "Support"}])
+    mod.sync_custom_splits_to_account_configs(
+        custom_splits=[{"id": "vip", "name": "VIP", "imapFolder": "Clients", "senders": ["@vip.example"]}]
+    )
+    mod.save_imap_sync_config(email_account="Support", user="alice", config={"mode": "full_with_splits"})
+    saved = mod.list_imap_sync_configs("alice")["Support"]
+    assert match_inbound_split_folder(
+        saved, subject="", sender="a@vip.example", snippet="", split_category="primary"
+    ) == "Clients"
+    mod.save_imap_sync_config(email_account="Support", user="alice", config={"custom_split_rules": []})
+    assert mod.list_imap_sync_configs("alice")["Support"]["custom_split_rules"] == []
+
+
 def test_saving_config_registers_only_inbox_and_split_folders(sync_mod: tuple[Any, dict[str, list[Any]]]) -> None:
     mod, _log = sync_mod
     saved: list[list[str]] = []

@@ -165,6 +165,10 @@ def save_imap_sync_config(
         )
     assert_account_access(email_account, user=resolved)
     sanitized = sanitize_imap_sync_config(config)
+    if "custom_split_rules" not in config:
+        # The account form omits rules managed by the separate Split Inboxes editor.
+        current = get_imap_sync_config(email_account, check_access=False)
+        sanitized["custom_split_rules"] = current["custom_split_rules"]
     frappe.defaults.set_user_default(
         IMAP_SYNC_CONFIG_KEY,
         json.dumps(sanitized, sort_keys=True),
