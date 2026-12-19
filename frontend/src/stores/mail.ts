@@ -482,6 +482,8 @@ export const useMailStore = defineStore("mail", () => {
   const mobileReaderOpen = ref<boolean>(false);
   const mobileContextOpen = ref<boolean>(false);
   let settingsSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  let settingsQueue = { tail: Promise.resolve() };
+  let imapRevision = 0;
 
   function setMobileViewport(mobile: boolean): void {
     isMobileViewport.value = mobile;
@@ -515,6 +517,9 @@ export const useMailStore = defineStore("mail", () => {
   }
 
   function resetMailboxState(): void {
+    if (settingsSyncTimer !== null) clearTimeout(settingsSyncTimer);
+    settingsSyncTimer = null;
+    settingsQueue = { tail: Promise.resolve() };
     pendingFlags.clear();
     pendingTriage.clear();
     lastUndoable.value = null;
@@ -554,7 +559,12 @@ export const useMailStore = defineStore("mail", () => {
     setComposerSend(EDITING);
   }
 
-  function applyOfflineSnapshot(snap: OfflineSnapshotData, current: (threadId: string) => boolean, revision = accountRevision): void {
+  function applyOfflineSnapshot(
+    snap: OfflineSnapshotData,
+    current: (threadId: string) => boolean,
+    revision = accountRevision,
+    imapAtStart = imapRevision,
+  ): void {
     if (revision === accountRevision) accounts.value = snap.accounts as EmailAccountSummary[];
     conversations.value = snap.conversations as ConversationRow[];
     const details = Object.entries(snap.details as Record<string, ConversationDetail>)
@@ -563,7 +573,7 @@ export const useMailStore = defineStore("mail", () => {
     detailCache.value = { ...detailCache.value, ...Object.fromEntries(details) };
     proposals.value = snap.proposals as ProposalItem[];
     todos.value = snap.todos as TodoItem[];
-    imapSyncConfigs.value = snap.imap_configs as Record<string, ImapSyncConfig>;
+    if (imapAtStart === imapRevision) imapSyncConfigs.value = snap.imap_configs as Record<string, ImapSyncConfig>;
     latestSeq.value = Math.max(latestSeq.value, snap.latest_seq);
     pendingSyncCount.value = snap.pending_outbox_count;
     conflictSyncCount.value = snap.conflict_outbox_count ?? 0;
@@ -629,9 +639,10 @@ export const useMailStore = defineStore("mail", () => {
     const writing = new Map([...sqliteDetailWrites].map(([tid, writes]) => [tid, [...writes]]));
     const current = sqliteDetailGuard(since);
     const revision = accountRevision;
+    const imapAtStart = imapRevision;
     const snap = await sqlite.loadSnapshot(reqServer, reqUser);
     if (!snap || profileChanged()) return;
-    applyOfflineSnapshot(snap, current, revision);
+    applyOfflineSnapshot(snap, current, revision, imapAtStart);
     const selected = selectedThreadId.value;
     if (selected) {
       const currentDetail = sqliteDetailGuard();
@@ -901,14 +912,40 @@ export const useMailStore = defineStore("mail", () => {
     showSettingsDialog.value = true;
   }
 
+  // Custom splits, IMAP mode and folder discovery all write the same account config.
+  function postSetting<T>(
+    op: "save_user_settings" | "save_imap_sync_config" | "discover_imap_folders",
+    params: Record<string, unknown>,
+  ): Promise<T | null> {
+    const queue = settingsQueue;
+    const user = currentUser.value;
+    const server = serverUrl.value;
+    const current = () => queue === settingsQueue && user === currentUser.value && server === serverUrl.value;
+    const result = queue.tail.then(async () => {
+      if (!current()) return null;
+      try {
+        const saved = await callMailApi<T>(op, params);
+        return current() ? saved : null;
+      } catch (err) {
+        if (current()) throw err;
+        return null;
+      }
+    });
+    queue.tail = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
   function scheduleServerSettingsSync(next: AppSettings): void {
     if (currentUser.value === "Guest") return;
+    const user = currentUser.value;
+    const server = serverUrl.value;
     if (settingsSyncTimer !== null) {
       clearTimeout(settingsSyncTimer);
     }
     settingsSyncTimer = setTimeout(() => {
       settingsSyncTimer = null;
-      void callMailApi("save_user_settings", { settings: next }, "POST", "human_ui").catch(() => {
+      if (user !== currentUser.value || server !== serverUrl.value) return;
+      void postSetting("save_user_settings", { settings: next }).catch(() => {
         // Best-effort server sync; localStorage remains immediate source.
       });
     }, 180);
@@ -1294,6 +1331,7 @@ export const useMailStore = defineStore("mail", () => {
   async function bootstrap({ selectFirst = true } = {}): Promise<void> {
     const request = ++listRequest;
     const revision = accountRevision;
+    const imapAtStart = imapRevision;
     loading.value = true;
     await hydrateFromCache();
     try {
@@ -1306,14 +1344,12 @@ export const useMailStore = defineStore("mail", () => {
         ),
         callMailApi<ProposalItem[]>("list_proposals", { status: "proposed" }, "GET"),
         callMailApi<TodoItem[]>("list_todos", { scope: "team", include_closed: true }, "GET"),
-        callMailApi<Record<string, ImapSyncConfig>>("list_imap_sync_configs", {}, "GET").catch(
-          () => ({}) as Record<string, ImapSyncConfig>,
-        ),
+        callMailApi<Record<string, ImapSyncConfig>>("list_imap_sync_configs", {}, "GET").catch(() => null),
       ]);
       if (!publishList(request, convRes)) return;
       isOffline.value = false;
       if (revision === accountRevision) accounts.value = acctList;
-      imapSyncConfigs.value = imapConfigs;
+      if (imapConfigs && imapAtStart === imapRevision) imapSyncConfigs.value = imapConfigs;
       proposals.value = propList;
       todos.value = todoList;
 
@@ -1442,13 +1478,11 @@ export const useMailStore = defineStore("mail", () => {
     config: ImapSyncConfig,
   ): Promise<ImapSyncConfig | null> {
     try {
-      const saved = await callMailApi<ImapSyncConfig>(
-        "save_imap_sync_config",
-        { email_account: emailAccount, config },
-        "POST",
-        "human_ui",
-      );
+      const saved = await postSetting<ImapSyncConfig>("save_imap_sync_config", { email_account: emailAccount, config });
+      if (!saved) return null;
+      imapRevision++;
       imapSyncConfigs.value = { ...imapSyncConfigs.value, [emailAccount]: saved };
+      void persistCache();
       showToast({ message: `Saved IMAP sync settings for ${emailAccount}.`, tone: "success" });
       return saved;
     } catch (err) {
@@ -1471,7 +1505,7 @@ export const useMailStore = defineStore("mail", () => {
     };
   } | null> {
     try {
-      const res = await callMailApi<{
+      const res = await postSetting<{
         folders: string[];
         delimiter: string;
         supports_move: boolean;
@@ -1482,7 +1516,9 @@ export const useMailStore = defineStore("mail", () => {
           trash_folder: string;
           snoozed_folder: string;
         };
-      }>("discover_imap_folders", { email_account: emailAccount }, "POST", "human_ui");
+      }>("discover_imap_folders", { email_account: emailAccount });
+      if (!res) return null;
+      imapRevision++;
       const existing = imapSyncConfigs.value[emailAccount];
       imapSyncConfigs.value = {
         ...imapSyncConfigs.value,
@@ -1497,6 +1533,7 @@ export const useMailStore = defineStore("mail", () => {
           last_synced_folders: res.folders,
         },
       };
+      void persistCache();
       showToast({
         message: `Detected ${res.folders.length} IMAP folders on ${emailAccount}${res.supports_move ? " (RFC 6851 MOVE)" : ""}.`,
         tone: "success",
