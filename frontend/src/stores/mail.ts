@@ -299,17 +299,8 @@ export function matchesCustomSplit(row: ConversationRow, split: CustomSplitInbox
     if (!keywordHit) return false;
   }
 
-  if (
-    split.senders.length === 0 &&
-    split.keywords.length === 0 &&
-    split.accounts.length === 0 &&
-    !split.unreadOnly &&
-    split.imapFolder
-  ) {
-    return false;
-  }
-
-  return true;
+  // An account limit narrows a folder-only split. It cannot match another folder on its own.
+  return !split.imapFolder || split.senders.length > 0 || split.keywords.length > 0 || split.unreadOnly;
 }
 
 function makeOpId(): string {
@@ -1167,7 +1158,7 @@ export const useMailStore = defineStore("mail", () => {
   );
 
   const visibleConversations = computed<ConversationRow[]>(() => {
-    if (imapFolder.value) return [];
+    if (imapFolder.value || activeFolder.value === "proposals" || activeFolder.value === "todos") return [];
     const query = searchQuery.value.trim().toLowerCase();
     return conversations.value.filter((row) => {
       if (disabledAccountSet.value.has(row.email_account)) return false;
@@ -1239,6 +1230,11 @@ export const useMailStore = defineStore("mail", () => {
   );
 
   const visibleThreadIds = computed(() => new Set(visibleConversations.value.map((row) => row.thread_id)));
+  const workbenchThreadIds = computed(() => {
+    if (activeFolder.value === "proposals") return new Set(visibleProposals.value.map((p) => p.thread_id));
+    if (activeFolder.value === "todos") return new Set(visibleTodos.value.map((t) => t.thread_id));
+    return null;
+  });
 
   watch(visibleThreadIds, (visible) => {
     if (!selectedThreadIds.value.length) return;
@@ -1248,16 +1244,22 @@ export const useMailStore = defineStore("mail", () => {
     }
   });
 
-  watch([selectedAccount, activeSplit, searchQuery], () => {
-    if (activeFolder.value === "proposals" || activeFolder.value === "todos") return;
-    if (selectedThreadId.value && !visibleThreadIds.value.has(selectedThreadId.value)) {
-      selectedThreadId.value = null;
-      activeVerbs.value = [];
-      modalReaderOpen.value = false;
-      mobileReaderOpen.value = false;
-      mobileContextOpen.value = false;
-    }
-  });
+  function closeReader(): void {
+    modalReaderOpen.value = false;
+    mobileReaderOpen.value = false;
+    mobileContextOpen.value = false;
+  }
+
+  watch(
+    [activeFolder, selectedAccount, activeSplit, searchQuery, () => settings.value.customSplits, workbenchThreadIds],
+    () => {
+      const targets = workbenchThreadIds.value ?? visibleThreadIds.value;
+      if (selectedThreadId.value && !targets.has(selectedThreadId.value)) {
+        selectedThreadId.value = null;
+        closeReader();
+      }
+    },
+  );
 
   const openTodoCount = computed<number>(
     () => visibleTodos.value.filter((t) => t.status === "Open").length,
@@ -1584,7 +1586,10 @@ export const useMailStore = defineStore("mail", () => {
     const load = loadThread(threadId, ++threadLoadSeq, startMs, markRead, via);
     pendingThreadLoad.set(threadId, load);
     const settle = (): void => {
-      if (pendingThreadLoad.get(threadId) === load) pendingThreadLoad.delete(threadId);
+      if (pendingThreadLoad.get(threadId) !== load) return;
+      pendingThreadLoad.delete(threadId);
+      // On a cold failure the list remains visible and needs its mobile navigation bar.
+      if (selectedThreadId.value === threadId && !activeConversation.value) closeReader();
     };
     load.then(settle, settle);
     return load;
@@ -1798,8 +1803,7 @@ export const useMailStore = defineStore("mail", () => {
   // Commands can run in the same tick as a filter change, before Vue reconciles selection.
   function bulkTargets(): string[] {
     const id = selectedThreadId.value;
-    if (activeFolder.value === "proposals") return id && visibleProposals.value.some((p) => p.thread_id === id) ? [id] : [];
-    if (activeFolder.value === "todos") return id && visibleTodos.value.some((t) => t.thread_id === id) ? [id] : [];
+    if (workbenchThreadIds.value) return id && workbenchThreadIds.value.has(id) ? [id] : [];
     const selection = selectedThreadIds.value.length ? selectedThreadIds.value : id ? [id] : [];
     return selection.filter((threadId) => visibleThreadIds.value.has(threadId));
   }
