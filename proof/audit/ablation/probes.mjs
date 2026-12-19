@@ -36,7 +36,7 @@ const probes = [
     { draft_revision: 14 }, { supports_send_revision: false }].every(delta => stale({ ...queued, ...delta })),
 ];
 if (process.argv[3] === "--post-hoc") {
-  const { payload_sha256, send_after, supports_send_revision, ...original } = saved;
+  const { payload_sha256, supports_send_revision, ...original } = saved;
   process.stdout.write(JSON.stringify({
     missing_payload_stopped: stale(original),
     invalid_deadline_sealed: run({ ...queued, send_after: "invalid" }).type === "sealed",
