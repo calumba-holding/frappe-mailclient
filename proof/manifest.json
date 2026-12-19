@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-12-19T11:05:44.242284+00:00",
-  "base_commit": "0282c12f004c359e0862b6d297a28b2ddf45eb5f",
+  "generated_at": "2026-12-19T11:21:57.100407+00:00",
+  "base_commit": "33b238e391ecd57a39384dd3f6dab381df62be48",
   "regenerate_command": "make prove",
-  "artifact_count": 66,
+  "artifact_count": 72,
   "artifacts": [
     {
       "path": "proof/ai/leak-matrix.json",
@@ -60,6 +60,31 @@
       "sha256": "0b6140286eb755263c8820ba0cd068a641a7858201045f9bc05310e9bcca61fa"
     },
     {
+      "path": "proof/audit/design/ceiling/blocks.json",
+      "bytes": 171,
+      "sha256": "61da99fe53cebe2bca6a12da5fd16836c834718190e3c617ea7499879f17850b"
+    },
+    {
+      "path": "proof/audit/design/ceiling/evidence.zip",
+      "bytes": 2965410,
+      "sha256": "0c9b317db4a382a7d1bb94203a1be073bdfe31df881fff2dd098ea496c371e7e"
+    },
+    {
+      "path": "proof/audit/design/ceiling/protocol.json",
+      "bytes": 1648,
+      "sha256": "d3417da61e6f20c9374a5a0e0d65b3cd6c7d49a362c44fe2d6a63a44f1fcdf21"
+    },
+    {
+      "path": "proof/audit/design/ceiling/scorecard.json",
+      "bytes": 3344,
+      "sha256": "cd89fcf4dcb794ce4b47a2a8dd01d494201fc5c3598bf03b1bd14c3afe201fdb"
+    },
+    {
+      "path": "proof/audit/design/decision.py",
+      "bytes": 1609,
+      "sha256": "706376d1dbf42dccfc6ed064dbd5f89ba4e41fb13e064bf787886fee71439b3d"
+    },
+    {
       "path": "proof/audit/design/evidence.zip",
       "bytes": 3336961,
       "sha256": "e4722004f21c7a3a2e33e650e5cc5e25b5d60a9893a75e2c92caecdfb6a68839"
@@ -71,13 +96,13 @@
     },
     {
       "path": "proof/audit/design/render.mjs",
-      "bytes": 9858,
-      "sha256": "ff60dfcf15ad10fbf9416b51740c6928430bd1390c3f284db5b2ebb9048d1990"
+      "bytes": 10283,
+      "sha256": "a8304c70f766f2fc83b6eaec759a6ba8897698ee304460a67b70d5922b94f729"
     },
     {
       "path": "proof/audit/design/report.py",
-      "bytes": 9050,
-      "sha256": "dd4b8c7aedfc51b5bb43dcb934a43b5a9e79ae75cb7ca100fae7ffcd54b236af"
+      "bytes": 11551,
+      "sha256": "a77e76253a4f11d9a2548bc2b8841edbd03685a09aba19dde6dd6df808932467"
     },
     {
       "path": "proof/audit/design/scorecard.json",
@@ -90,9 +115,14 @@
       "sha256": "1c5509fc69016edc6733c754a7f86a73893248bbd23c76f138a59ced4cab78ac"
     },
     {
+      "path": "proof/audit/design/test_decision.py",
+      "bytes": 2865,
+      "sha256": "3ea1b659fe39642f00bb809617570843ab757c8b52f47089b0c8e0ebc569a9bd"
+    },
+    {
       "path": "proof/audit/design/trial.py",
-      "bytes": 5235,
-      "sha256": "f71819223d33db2feda1ed4d0786832ff0ba3ec09247cf885c185147d6c58051"
+      "bytes": 5684,
+      "sha256": "ebc3cd6566eec68e61c0a73b360204fba1c67475c97b883ace1f3aace534b551"
     },
     {
       "path": "proof/db-traces/raw-writes.jsonl",
