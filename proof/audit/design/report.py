@@ -59,7 +59,7 @@ def verify_transcripts(rows, traces, commits):
         assert [x for x in trace["calls"] if x not in {"inspect", "clock"}] == [op["op"] for op in row["log"]]
 
 
-def read_run(run):
+def read_run(run, *, comparison):
     arm, commit, code = json.loads((run / "session").read_text())
     row = {
         "id": code,
@@ -70,8 +70,11 @@ def read_run(run):
         "metrics": json.loads((run / "metrics.json").read_text()),
     }
     validate(row, commit)
-    assert row["source"] == (run / "app/src/Login.vue").read_text()
-    assert [item["op"] for item in row["log"] if item["op"] in {"write", "edit", "render"}][-1] == "render"
+    if comparison:
+        row["previewed_final_source"] = row["source"] == (run / "app/src/Login.vue").read_text()
+    else:
+        assert row["source"] == (run / "app/src/Login.vue").read_text()
+        assert [item["op"] for item in row["log"] if item["op"] in {"write", "edit", "render"}][-1] == "render"
     return row
 
 
@@ -84,11 +87,14 @@ def blind(tmp, *, comparison):
     with tempfile.TemporaryDirectory() as work:
         commits = snapshots(Path(work))
         for path in tmp.glob("*/session"):
-            row = read_run(path.parent)
+            row = read_run(path.parent, comparison=comparison)
             run = Path(work) / row["id"]
             run.mkdir()
             build(run, commits[row["arm"]], row["source"], comparison=comparison)
-            assert json.loads((run / "metrics.json").read_text()) == row["metrics"]
+            if comparison:
+                shutil.copyfile(run / "metrics.json", path.parent / "final-metrics.json")
+            else:
+                assert json.loads((run / "metrics.json").read_text()) == row["metrics"]
             for state in SCREENS:
                 shutil.copyfile(run / f"{state}.png", dest / f"{run.name}-{state}.png")
             if comparison:
@@ -166,8 +172,10 @@ def record(tmp, output):
     comparison = output == COMPARISON
     rows = []
     for path in tmp.glob("*/session"):
-        row = read_run(path.parent)
+        row = read_run(path.parent, comparison=comparison)
         if comparison:
+            row["preview_metrics"] = row["metrics"]
+            row["metrics"] = json.loads((path.parent / "final-metrics.json").read_text())
             row["clipped"] = json.loads((path.parent / "clipped.json").read_text())
         rows.append(row)
     rows.sort(key=lambda r: r["id"])

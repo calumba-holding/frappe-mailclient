@@ -110,7 +110,13 @@ try {
     };
     async function measure(state) {
       const stats = await page.evaluate(comparison => {
-        const controls = [...document.querySelectorAll(comparison ? "button,input,textarea" : "button,input")].filter(el=>el.getClientRects().length);
+        const controls = [...document.querySelectorAll(comparison ? "button,input,textarea" : "button,input")].filter(el => {
+          if (!el.getClientRects().length) return false;
+          if (!comparison) return true;
+          const style = getComputedStyle(el);
+          // A screen-reader-only field may have a 1px box with a zero-area clip.
+          return style.visibility === "visible" && style.clip !== "rect(0px, 0px, 0px, 0px)";
+        });
         const overflow = document.documentElement.scrollWidth > innerWidth + 1;
         const boxes = controls.map(el => {
           el.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
