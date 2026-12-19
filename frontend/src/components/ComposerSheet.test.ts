@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { createApp, nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MailApiError } from "@/client/api";
+import { typingKey } from "@/client/typing";
 import type { ConversationDetail, DraftItem, MessageItem } from "@/client/types";
 
 const api = vi.hoisted(() => ({ callMailApi: vi.fn() }));
@@ -30,12 +31,12 @@ const sealed = {
   sealed_sha256: "sha-1",
 } as DraftItem;
 
-function mountSheet(): { root: HTMLElement; store: ReturnType<typeof useMailStore> } {
+function mountSheet(typing = vi.fn()): { root: HTMLElement; store: ReturnType<typeof useMailStore> } {
   const pinia = createPinia();
   setActivePinia(pinia);
   const root = document.createElement("div");
   document.body.appendChild(root);
-  createApp(ComposerSheet).use(pinia).mount(root);
+  createApp(ComposerSheet).use(pinia).provide(typingKey, typing).mount(root);
   const store = useMailStore();
   store.currentUser = "me@x.example";
   return { root, store };
@@ -74,6 +75,33 @@ describe("ComposerSheet send controls", () => {
   afterEach(() => {
     vi.useRealTimers();
     document.body.innerHTML = "";
+  });
+
+  it("reports only a reply's thread and activity, even when docked over another thread", async () => {
+    const typing = vi.fn();
+    const { store, root } = mountSheet(typing);
+    api.callMailApi.mockResolvedValue({});
+    store.selectedThreadId = "THREAD-A";
+    store.detailCache = { "THREAD-A": thread() };
+    await store.openReplyComposer("THREAD-A");
+    store.composerMinimized = true;
+    store.selectedThreadId = "THREAD-B";
+    store.presenceByThread = { "THREAD-A": [store.currentUser, "alice", "bob"], "THREAD-B": ["chris"] };
+    store.typingByThread = { "THREAD-A": ["alice", store.currentUser] };
+    await nextTick();
+    expect(byTestId(root, "thread-activity").textContent).toBe("alice is typing… · bob is viewing");
+    expect(typing).not.toHaveBeenCalled();
+    const body = byTestId<HTMLTextAreaElement>(root, "composer-body");
+    body.value = "Private text";
+    body.dispatchEvent(new Event("input"));
+    store.closeComposer();
+    await nextTick();
+    expect(typing.mock.calls).toEqual([["THREAD-A", true], ["THREAD-A", false]]);
+    store.openNewComposer();
+    await nextTick();
+    expect(byTestId(root, "thread-activity")).toBeNull();
+    byTestId(root, "composer-body").dispatchEvent(new Event("input"));
+    expect(typing).toHaveBeenCalledTimes(2);
   });
 
   it.each([

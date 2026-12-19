@@ -3,9 +3,12 @@ import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { Lock, Maximize2, Minimize2, Paperclip, Send, Undo2, X } from "lucide-vue-next";
 import { buildReplyBody, composerTitle, htmlToText, replyTarget, splitRecipients, textToHtml } from "@/client/compose";
 import type { AttachmentRef } from "@/client/types";
+import { useTyping } from "@/client/typing";
+import ThreadActivity from "@/components/ThreadActivity.vue";
 import { useMailStore } from "@/stores/mail";
 
 const store = useMailStore();
+const typing = useTyping();
 
 const account = ref<string>("");
 const toField = ref<string>("");
@@ -91,6 +94,10 @@ const send = computed(() => store.composerSend);
 // The form is the payload the user seals, so it stays frozen from Seal until the send ends.
 const locked = computed(() => send.value.phase !== "editing");
 const editable = computed(() => !locked.value && !store.composerSaving);
+const replyThread = computed(() => store.showComposer && !locked.value ? store.composeSession?.threadId : null);
+watch(replyThread, (_, previous) => {
+  if (previous) typing(previous, false);
+});
 
 const sendStatus = computed(() => {
   const state = send.value;
@@ -167,7 +174,7 @@ onUnmounted(stopClock);
     data-testid="composer-sheet"
   >
     <div class="flex items-center justify-between border-b border-mc-hairline-dark bg-mc-primary px-5 py-3 text-white">
-      <div class="flex items-center gap-2.5">
+      <div class="flex min-w-0 items-center gap-2.5">
         <span class="text-[14px] mc-w-display tracking-[-0.015em] text-white" data-testid="composer-title">
           {{ title }}
         </span>
@@ -178,6 +185,11 @@ onUnmounted(stopClock);
         >
           {{ store.activeDraft.payload_sha256.slice(0, 12) }}
         </span>
+        <ThreadActivity
+          v-if="store.composeSession?.threadId"
+          :thread-id="store.composeSession.threadId"
+          class="text-mc-violet-soft"
+        />
       </div>
       <div class="flex items-center gap-1">
         <button
@@ -243,6 +255,8 @@ onUnmounted(stopClock);
           :readonly="locked"
           class="min-w-0 flex-1 rounded-[6px] border border-mc-hairline bg-mc-canvas px-2.5 py-1.5 text-mc-ink focus:border-mc-primary focus:outline-none read-only:bg-mc-canvas-soft"
           data-testid="composer-subject"
+          @input="replyThread && typing(replyThread, true)"
+          @blur="replyThread && typing(replyThread, false)"
         />
       </div>
     </div>
@@ -260,6 +274,8 @@ onUnmounted(stopClock);
       class="w-full resize-none bg-mc-canvas px-5 py-4 text-[14px] leading-relaxed text-mc-ink placeholder:text-mc-ink-faint focus:outline-none read-only:bg-mc-canvas-soft"
       :class="docked ? '' : 'min-h-0 flex-1'"
       data-testid="composer-body"
+      @input="replyThread && typing(replyThread, true)"
+      @blur="replyThread && typing(replyThread, false)"
       @keydown.meta.enter.prevent="handleSealAndSend"
       @keydown.ctrl.enter.prevent="handleSealAndSend"
     />

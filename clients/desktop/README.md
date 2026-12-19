@@ -48,6 +48,7 @@ While `Frappe Mail.app` is running, Rust exposes the MCP 2025-11-25 server on `h
 
 ## Offline SQLite Cache & Incremental Sync
 
+- Live presence and typing indicators use a WebSocket connection to `/socket.io/` on the configured Frappe host. Enable WebSocket upgrades for this path on the reverse proxy. Typing events carry no message text. Background polling continues independently.
 - Local SQLite database (WAL mode + FTS5 full-text search, `0600` permissions on `.sqlite3`/`-wal`/`-shm`, CSRF token stripped) at `~/Library/Application Support/at.cyberheld.frappe-mailclient/mailbox.sqlite3`, scoped per `(server_url, user)`.
 - Rust `SyncEngine` runs incremental deduplicated delta sync (`get_deltas` with persisted `latest_seq` + `seen_op_ids`), incremental per-row FTS5 updates, and LRU detail pruning.
 - Offline reversible mutations (`triage`, `undo_triage`, `toggle_flag`, `add_comment`, `create_todo`, `update_todo`, `link_doctype`, `upsert_draft`) are persisted in `outbox_ops`, replayed FIFO by a single-flight Rust worker with exponential backoff on 5xx/429/network failures, and quarantined as `conflict` on 4xx rejection instead of being discarded.

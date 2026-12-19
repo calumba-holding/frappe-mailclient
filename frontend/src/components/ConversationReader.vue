@@ -21,15 +21,19 @@ import {
   X,
 } from "lucide-vue-next";
 import type { TeammateSummary } from "@/client/types";
+import { useTyping } from "@/client/typing";
+import ThreadActivity from "@/components/ThreadActivity.vue";
 import { useMailStore } from "@/stores/mail";
 
 const store = useMailStore();
+const typing = useTyping();
 const commentDraft = computed(() => store.commentDrafts.get(store.selectedThreadId ?? ""));
 const commentInput = computed({
   get: () => commentDraft.value?.text ?? "",
   set(text: string) {
     const id = store.selectedThreadId;
     if (!id) return;
+    typing(id, Boolean(text.trim()));
     const sending = commentDraft.value?.sending ?? false;
     if (text || sending) store.commentDrafts.set(id, { text, sending });
     else store.commentDrafts.delete(id);
@@ -238,6 +242,7 @@ async function submitComment(): Promise<void> {
   const draft = id && drafts.get(id);
   if (!id || !draft || draft.sending || !draft.text.trim()) return;
   const text = draft.text.trim();
+  typing(id, false);
   draft.sending = true;
   mentionActiveIdx.value = 0;
   mentionDismissedAt.value = null;
@@ -478,6 +483,11 @@ defineExpose({ focusComment });
             {{ store.activeConversation.thread.claim_kind }}
           </span>
         </div>
+        <ThreadActivity
+          v-if="!store.showComposer || store.composeSession?.threadId !== store.activeConversation.thread.thread_id"
+          :thread-id="store.activeConversation.thread.thread_id"
+          class="mt-1.5 text-mc-teal-mid"
+        />
       </header>
 
       <div
@@ -653,6 +663,7 @@ defineExpose({ focusComment });
               class="min-w-0 flex-1 rounded-[6px] border border-mc-hairline bg-mc-canvas px-3 py-2 text-[13px] text-mc-ink placeholder:text-mc-ink-faint focus:border-mc-primary focus:outline-none"
               data-testid="comment-input"
               @keydown="handleCommentKeydown"
+              @blur="store.selectedThreadId && typing(store.selectedThreadId, false)"
             />
             <button
               type="submit"

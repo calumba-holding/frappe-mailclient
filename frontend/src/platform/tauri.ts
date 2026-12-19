@@ -18,6 +18,7 @@ import {
   type OfflineStore,
   type PlatformBridge,
   type PlatformKind,
+  type RealtimeEvent,
   type SyncStatusEvent,
 } from "@/platform/types";
 
@@ -221,6 +222,10 @@ export function createTauriPlatformBridge(): PlatformBridge {
     kind: detectPlatformKind(),
     isNativeMac: detectMacPlatform(),
     offlineStore,
+    realtime: {
+      listen: (handler) => listen<RealtimeEvent>("mailclient://realtime", ({ payload }) => handler(payload)),
+      update: (state) => invoke<void>("realtime_update", { ...state }),
+    },
 
     getBaseUrl(): string {
       return currentBaseUrl;

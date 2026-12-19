@@ -138,7 +138,28 @@ export interface OfflineStore {
   clearScope(serverUrl: string, user: string, preserveOutbox?: boolean): Promise<void>;
 }
 
+export interface RealtimeUpdate {
+  readonly sessionId: string;
+  readonly serverUrl: string;
+  readonly user: string;
+  readonly sitename: string;
+  readonly threadId: string | null;
+  readonly typing: boolean;
+}
+
+export type RealtimeEvent = { session_id: string; thread_id: string } & (
+  | { kind: "presence"; viewers: string[] }
+  | { kind: "typing"; user: string; typing: boolean }
+  | { kind: "disconnect" }
+);
+
+export interface DesktopRealtime {
+  listen(handler: (event: RealtimeEvent) => void): Promise<() => void>;
+  update(state: RealtimeUpdate): Promise<void>;
+}
+
 export interface PlatformBridge {
+  readonly realtime?: DesktopRealtime;
   readonly kind: PlatformKind;
   readonly isNativeMac: boolean;
   readonly offlineStore: OfflineStore | null;

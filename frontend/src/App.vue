@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { Loader2, Menu, PenSquare, X } from "lucide-vue-next";
 import ImapFolder from "@/components/ImapFolder.vue";
 import NavRail from "@/components/NavRail.vue";
@@ -15,6 +15,7 @@ import DocTypeLinkDialog from "@/components/DocTypeLinkDialog.vue";
 import TodoAssignDialog from "@/components/TodoAssignDialog.vue";
 import SettingsDialog from "@/components/SettingsDialog.vue";
 import ServerLoginView from "@/components/ServerLoginView.vue";
+import { typingKey } from "@/client/typing";
 import { MailRealtimeClient } from "@/client/realtime";
 import { getPlatform, type DesktopMenuAction } from "@/platform";
 import type { ComposePrefill } from "@/client/types";
@@ -25,6 +26,7 @@ import { registerWebMcpTools } from "@/webmcp/bridge";
 const store = useMailStore();
 const platform = getPlatform();
 const realtime = new MailRealtimeClient(store);
+provide(typingKey, (id, active) => realtime.typing(id, active));
 const listRef = ref<InstanceType<typeof ConversationList> | null>(null);
 const readerRef = ref<InstanceType<typeof ConversationReader> | null>(null);
 const imapFolderRef = ref<InstanceType<typeof ImapFolder> | null>(null);

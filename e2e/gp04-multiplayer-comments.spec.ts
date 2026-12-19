@@ -24,9 +24,17 @@ test("GP-04: multiplayer drafting claim collision and internal team comments acr
   await alicePage.getByTestId(`thread-row-${threadId}`).click();
   await bobPage.getByTestId(`thread-row-${threadId}`).click();
 
+  const aliceActivity = alicePage.getByTestId("thread-activity");
+  const bobActivity = bobPage.getByTestId("thread-activity");
+  await expect(aliceActivity).toHaveText("Bob Weber is viewing");
+  await expect(bobActivity).toHaveText("Alice Meyer is viewing");
+
   const noteText = `Multiplayer sync note @bob ${Date.now()}`;
   await alicePage.getByTestId("comment-input").fill(noteText);
+  await expect(bobActivity).toHaveText("Alice Meyer is typing…");
+  await expect(bobPage.getByTestId("internal-comments")).not.toContainText(noteText);
   await alicePage.getByTestId("comment-submit").click();
+  await expect(bobActivity).toHaveText("Alice Meyer is viewing");
   await expect(alicePage.getByTestId("internal-comments")).toContainText(noteText);
 
   // Alice starts replying -> acquires drafting lease
@@ -36,6 +44,12 @@ test("GP-04: multiplayer drafting claim collision and internal team comments acr
   // Bob sees both changes over the account socket without reopening the conversation.
   await expect(bobPage.getByTestId("internal-comments")).toContainText(noteText);
   await expect(bobPage.getByTestId("presence-bar")).toContainText("alice@acme.example is drafting");
+  await expect(alicePage.getByTestId("composer-sheet").getByTestId("thread-activity")).toHaveText("Bob Weber is viewing");
+  const reply = alicePage.getByTestId("composer-body");
+  await reply.fill("Unsent reply");
+  await expect(bobActivity).toHaveText("Alice Meyer is typing…");
+  await reply.blur();
+  await expect(bobActivity).toHaveText("Alice Meyer is viewing");
 
   // Bob attempting to acquire drafting claim gets 409 COLLISION_BLOCKED
   const collisionRes = await bobCtx.request.post(
@@ -52,6 +66,14 @@ test("GP-04: multiplayer drafting claim collision and internal team comments acr
   expect(serverErrors).toEqual([]);
   fs.mkdirSync(path.resolve("proof/e2e"), { recursive: true });
   await bobPage.screenshot({ path: "proof/e2e/gp04-multiplayer-collision.png" });
+
+  // The reader and the open reply both drop activity when a teammate leaves.
+  await bobPage.getByTestId("comment-input").fill("Private note");
+  await expect(aliceActivity).toHaveText("Bob Weber is typing…");
+  await bobPage.getByTestId("thread-row-msg-so1042-root@nordwerk.example").click();
+  await expect(bobPage.getByTestId("reader-subject")).toContainText("SO-1042");
+  await expect(bobActivity).toBeHidden();
+  await expect(aliceActivity).toBeHidden();
 
   // Release Alice's claim so other tests remain clean
   await aliceCtx.request.post(`${BASE_URL}/api/method/mailclient.mail.http.routes.release_claim`, {
