@@ -6,10 +6,13 @@ const save = {
   draftId: "draft", threadId: "thread", revision: 12, savedRevision: 11,
   payloadSha256: "hash", sealedBy: "sender",
 };
-const saved = { name: save.draftId, draft_state: "editing", draft_revision: 11 };
+const saved = {
+  name: save.draftId, draft_state: "editing", draft_revision: 11, payload_sha256: "hash",
+  sealed_by: null, sealed_sha256: null, send_after: null, supports_send_revision: true,
+};
 const queued = {
   ...saved, draft_state: "queued_undo", draft_revision: 12, sealed_sha256: "hash",
-  sealed_by: "sender", supports_send_revision: true, send_after: "1970-01-01 00:01:00",
+  sealed_by: "sender", send_after: "1970-01-01 00:01:00",
 };
 const states = ["editing", "proposed"];
 const malformed = [0, -1, 1.5, max + 1, NaN, Infinity, null, undefined, "11"];
