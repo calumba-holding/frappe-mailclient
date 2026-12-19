@@ -516,6 +516,13 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
+  function mailboxGuard(): () => boolean {
+    const reset = lastResetLoadSeq;
+    const server = serverUrl.value;
+    const user = currentUser.value;
+    return () => reset === lastResetLoadSeq && server === serverUrl.value && user === currentUser.value;
+  }
+
   function resetMailboxState(): void {
     if (settingsSyncTimer !== null) clearTimeout(settingsSyncTimer);
     settingsSyncTimer = null;
@@ -540,7 +547,7 @@ export const useMailStore = defineStore("mail", () => {
     activeVerbs.value = [];
     latestSeq.value = 0;
     publishedList = ++listRequest;
-    lastResetLoadSeq = threadLoadSeq;
+    lastResetLoadSeq = ++threadLoadSeq;
     pendingThreadLoad.clear();
     composeSessionSeq += 1;
     showComposer.value = false;
@@ -1560,6 +1567,16 @@ export const useMailStore = defineStore("mail", () => {
     markRead = true,
     via: ActorVia = "human_ui",
   ): Promise<ThreadLoad> {
+    selectedThreadId.value = threadId;
+    return refreshThread(threadId, via, startMs, markRead);
+  }
+
+  function refreshThread(
+    threadId: string,
+    via: ActorVia,
+    startMs?: number,
+    markRead = false,
+  ): Promise<ThreadLoad> {
     const load = loadThread(threadId, ++threadLoadSeq, startMs, markRead, via);
     pendingThreadLoad.set(threadId, load);
     const settle = (): void => {
@@ -1577,7 +1594,6 @@ export const useMailStore = defineStore("mail", () => {
     via: ActorVia,
   ): Promise<ThreadLoad> {
     const t0 = startMs ?? performance.now();
-    selectedThreadId.value = threadId;
     const reqServer = serverUrl.value;
     const reqUser = currentUser.value;
     // A user can sign back in to the same server before an old reply load returns.
@@ -1648,11 +1664,12 @@ export const useMailStore = defineStore("mail", () => {
     const idx = list.findIndex((c) => c.thread_id === currentId);
     if (idx < 0) return;
     const targets = list.slice(idx + 1, idx + 4);
+    const current = mailboxGuard();
     const reqServer = serverUrl.value;
     const reqUser = currentUser.value;
     for (const row of targets) {
       if (detailCache.value[row.thread_id]) continue;
-      if (serverUrl.value !== reqServer || currentUser.value !== reqUser) break;
+      if (!current()) break;
       const since = appliedThreadLoad.get(row.thread_id);
       try {
         const detail = await callMailApi<ConversationDetail>(
@@ -1660,7 +1677,7 @@ export const useMailStore = defineStore("mail", () => {
           { thread_id: row.thread_id, include_linked_context: true },
           "GET",
         );
-        if (serverUrl.value !== reqServer || currentUser.value !== reqUser) break;
+        if (!current()) break;
         // A prefetch never supersedes: an explicit load in flight or applied since owns the detail.
         if (pendingThreadLoad.has(row.thread_id) || appliedThreadLoad.get(row.thread_id) !== since) continue;
         claimThreadWrite(row.thread_id, ++threadLoadSeq);
@@ -2098,24 +2115,53 @@ export const useMailStore = defineStore("mail", () => {
     if (current()) proposals.value = rows;
   }
 
+  // The write is already confirmed. A failed read must never queue the write again.
+  async function finishThreadAction(
+    current: () => boolean,
+    threadId: string,
+    via: ActorVia,
+    result: unknown,
+    messages: { applied: string; proposed: string },
+  ): Promise<boolean> {
+    if (!current()) return false;
+    const proposed = isProposalOutcome(result);
+    const refreshed = proposed
+      ? await refreshProposals(current).then(() => true, () => false)
+      : await refreshThread(threadId, via).then((load) => load === "fresh", () => false);
+    if (!current()) return false;
+    const message = proposed ? messages.proposed : messages.applied;
+    showToast({
+      message: refreshed ? message : `${message} Could not refresh the mailbox.`,
+      tone: proposed || !refreshed ? "amber" : "success",
+    });
+    return true;
+  }
+
   async function decideProposal(
     proposalId: string,
     decision: "accept" | "reject",
     note = "",
   ): Promise<void> {
     const t0 = performance.now();
+    const current = mailboxGuard();
     try {
-      await callMailApi("decide_proposal", { proposal_id: proposalId, decision, note }, "POST");
+      const { proposal } = await callMailApi<{ proposal: ProposalItem }>(
+        "decide_proposal", { proposal_id: proposalId, decision, note }, "POST",
+      );
+      if (!current()) return;
       recordLocalLatency(`proposal:${decision}`, t0);
-      await Promise.all([refreshProposals(), bootstrap()]);
-      if (selectedThreadId.value) {
-        await selectThread(selectedThreadId.value);
-      }
+      proposals.value = proposals.value.filter((item) => item.name !== proposalId);
+      await bootstrap({ selectFirst: false });
+      if (!current()) return;
+      const load = await refreshThread(proposal.thread_id, "human_ui").catch(() => "failed");
+      if (!current()) return;
+      const message = decision === "accept" ? "Proposal applied." : "Proposal rejected.";
       showToast({
-        message: decision === "accept" ? "Proposal applied." : "Proposal rejected.",
-        tone: decision === "accept" ? "success" : "neutral",
+        message: load === "fresh" ? message : `${message} Could not refresh the conversation.`,
+        tone: load !== "fresh" ? "amber" : decision === "accept" ? "success" : "neutral",
       });
     } catch (err) {
+      if (!current()) return;
       const msg = err instanceof MailApiError ? err.message : "Proposal action failed.";
       showToast({ message: msg, tone: "amber" });
     }
@@ -2127,22 +2173,16 @@ export const useMailStore = defineStore("mail", () => {
     linkName: string,
     via: ActorVia = "human_ui",
   ): Promise<void> {
+    const current = mailboxGuard();
+    const params = { thread_id: threadId, link_doctype: linkDoctype, link_name: linkName };
+    let result: unknown;
     try {
-      await callMailApi(
-        "link_doctype",
-        { thread_id: threadId, link_doctype: linkDoctype, link_name: linkName },
-        "POST",
-        via,
-      );
-      await selectThread(threadId);
-      showToast({ message: `Linked ${linkDoctype} ${linkName} to Activity Log.`, tone: "success" });
+      result = await callMailApi("link_doctype", params, "POST", via);
     } catch (err) {
+      if (!current()) return;
       if (isDesktop.value && isNetworkError(err)) {
-        const queued = await enqueueOfflineMutation(
-          "link_doctype",
-          { thread_id: threadId, link_doctype: linkDoctype, link_name: linkName },
-          via,
-        );
+        const queued = await enqueueOfflineMutation("link_doctype", params, via);
+        if (!current()) return;
         if (queued) {
           showToast({ message: "DocType link queued offline.", tone: "neutral" });
           return;
@@ -2150,7 +2190,12 @@ export const useMailStore = defineStore("mail", () => {
       }
       const msg = err instanceof MailApiError ? err.message : "Failed to link DocType.";
       showToast({ message: msg, tone: "error" });
+      return;
     }
+    await finishThreadAction(current, threadId, via, result, {
+      applied: `Linked ${linkDoctype} ${linkName} to Activity Log.`,
+      proposed: "DocType link proposed for review.",
+    });
   }
 
   async function loadVerbsForEntity(entity: ContextEntity): Promise<void> {
@@ -2169,6 +2214,7 @@ export const useMailStore = defineStore("mail", () => {
     params: Record<string, unknown> = {},
     via: ActorVia = "human_ui",
   ): Promise<void> {
+    const current = mailboxGuard();
     try {
       const result = await callMailApi<unknown>(
         "execute_doctype_verb",
@@ -2183,14 +2229,12 @@ export const useMailStore = defineStore("mail", () => {
         "POST",
         via,
       );
-      if (isProposalOutcome(result)) {
-        await refreshProposals();
-        showToast({ message: `Proposed action: ${verb.label}`, tone: "amber" });
-        return;
-      }
-      await selectThread(threadId, undefined, false);
-      showToast({ message: `Executed: ${verb.label}`, tone: "success" });
+      await finishThreadAction(current, threadId, via, result, {
+        proposed: `Proposed action: ${verb.label}`,
+        applied: `Executed: ${verb.label}`,
+      });
     } catch (err) {
+      if (!current()) return;
       const msg = err instanceof MailApiError ? err.message : "DocType action failed.";
       showToast({ message: msg, tone: "error" });
     }
@@ -2293,38 +2337,18 @@ export const useMailStore = defineStore("mail", () => {
     content: string,
     mentions: readonly string[] = [],
     via: ActorVia = "human_ui",
-  ): Promise<void> {
+  ): Promise<boolean> {
+    const current = mailboxGuard();
+    const params = { thread_id: threadId, content, ...(mentions.length > 0 ? { mentions: [...mentions] } : {}) };
+    let result: unknown;
     try {
-      const result = await callMailApi<unknown>(
-        "add_comment",
-        {
-          thread_id: threadId,
-          content,
-          ...(mentions.length > 0 ? { mentions: [...mentions] } : {}),
-        },
-        "POST",
-        via,
-      );
-      if (isProposalOutcome(result)) {
-        await refreshProposals();
-        showToast({ message: "Internal note proposed for review.", tone: "amber" });
-        return;
-      }
-      await selectThread(threadId, undefined, false);
-      showToast({ message: "Posted internal team note.", tone: "success" });
+      result = await callMailApi("add_comment", params, "POST", via);
     } catch (err) {
+      if (!current()) return false;
       if (isDesktop.value && isNetworkError(err)) {
         const opId = makeOpId();
-        const queued = await enqueueOfflineMutation(
-          "add_comment",
-          {
-            thread_id: threadId,
-            content,
-            ...(mentions.length > 0 ? { mentions: [...mentions] } : {}),
-          },
-          via,
-          opId,
-        );
+        const queued = await enqueueOfflineMutation("add_comment", params, via, opId);
+        if (!current()) return false;
         if (queued) {
           const existingDetail = detailCache.value[threadId];
           if (existingDetail) {
@@ -2346,12 +2370,17 @@ export const useMailStore = defineStore("mail", () => {
             };
           }
           showToast({ message: "Internal note queued offline.", tone: "neutral" });
-          return;
+          return true;
         }
       }
       const msg = err instanceof MailApiError ? err.message : "Failed to post note.";
       showToast({ message: msg, tone: "error" });
+      return false;
     }
+    return finishThreadAction(current, threadId, via, result, {
+      proposed: "Internal note proposed for review.",
+      applied: "Posted internal team note.",
+    });
   }
 
   function composerBusy(): boolean {
