@@ -1,4 +1,4 @@
-"""Run report.py blind DIR before judging, report.py record DIR afterward, or report.py replay."""
+"""Use blind DIR, record DIR or replay. Append --comparison for the second study."""
 
 import hashlib
 import json
@@ -74,7 +74,8 @@ def read_run(run, *, comparison):
         row["previewed_final_source"] = row["source"] == (run / "app/src/Login.vue").read_text()
     else:
         assert row["source"] == (run / "app/src/Login.vue").read_text()
-        assert [item["op"] for item in row["log"] if item["op"] in {"write", "edit", "render"}][-1] == "render"
+        edits = [item["op"] for item in row["log"] if item["op"] in {"write", "edit", "render"}]
+        assert edits[-1] == "render"
     return row
 
 
@@ -170,6 +171,7 @@ def summary(rows, judge, traces, *, comparison):
 def record(tmp, output):
     judge = json.loads((tmp / "judge.json").read_text())
     comparison = output == COMPARISON
+    assert (tmp / "blocks.json").exists() == comparison, "Choose the matching study before recording"
     rows = []
     for path in tmp.glob("*/session"):
         row = read_run(path.parent, comparison=comparison)
