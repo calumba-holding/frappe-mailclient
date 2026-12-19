@@ -426,6 +426,7 @@ export const useMailStore = defineStore("mail", () => {
   const selectionAnchorThreadId = ref<string | null>(null);
   const detailCache = ref<Record<string, ConversationDetail>>({});
   const proposals = ref<ProposalItem[]>([]);
+  const decidedProposals = new Set<string>();
   const todos = ref<TodoItem[]>([]);
   const presenceByThread = ref<Record<string, string[]>>({});
   const typingByThread = ref<Record<string, string[]>>({});
@@ -435,6 +436,7 @@ export const useMailStore = defineStore("mail", () => {
   const latestSeq = ref<number>(0);
   let listRequest = 0;
   let publishedList = 0;
+  let publishedProposals = 0;
   let publishedTodos = 0;
   const loading = ref<boolean>(false);
   let bootstrapRequest = 0;
@@ -535,6 +537,7 @@ export const useMailStore = defineStore("mail", () => {
     selectionAnchorThreadId.value = null;
     detailCache.value = {};
     proposals.value = [];
+    decidedProposals.clear();
     todos.value = [];
     presenceByThread.value = {};
     typingByThread.value = {};
@@ -576,7 +579,7 @@ export const useMailStore = defineStore("mail", () => {
       .filter(([tid]) => current(tid))
       .map(([tid, detail]) => [tid, fromSqlite(tid, detail)]);
     detailCache.value = { ...detailCache.value, ...Object.fromEntries(details) };
-    proposals.value = snap.proposals as ProposalItem[];
+    publishProposals(request, snap.proposals as ProposalItem[]);
     publishTodos(request, snap.todos as TodoItem[]);
     if (!reload || reload.imapAtStart === imapRevision) imapSyncConfigs.value = snap.imap_configs as Record<string, ImapSyncConfig>;
     pendingSyncCount.value = snap.pending_outbox_count;
@@ -1371,7 +1374,7 @@ export const useMailStore = defineStore("mail", () => {
       isOffline.value = false;
       if (revision === accountRevision) accounts.value = acctList;
       if (imapConfigs && imapAtStart === imapRevision) imapSyncConfigs.value = imapConfigs;
-      proposals.value = propList;
+      publishProposals(request, propList);
       publishTodos(request, todoList);
 
       if (selectedAccount.value && disabledAccountSet.value.has(selectedAccount.value)) {
@@ -1482,7 +1485,7 @@ export const useMailStore = defineStore("mail", () => {
         callMailApi<TodoItem[]>("list_todos", { scope: "team", include_closed: true }, "GET"),
       ]);
       if (!current() || !publishList(request, convRes)) return;
-      proposals.value = propList;
+      publishProposals(request, propList);
       publishTodos(request, todoList);
       reconcileSelectionAfterAccountChange();
       void persistCache();
@@ -2130,9 +2133,18 @@ export const useMailStore = defineStore("mail", () => {
     return "failed";
   }
 
-  async function refreshProposals(current: () => boolean = () => true): Promise<void> {
+  function publishProposals(request: number, rows: ProposalItem[]): void {
+    if (request < publishedProposals) return;
+    publishedProposals = request;
+    // Applied and rejected IDs are terminal. An older list may still contain
+    // unrelated new proposals if the decision's own refresh failed.
+    proposals.value = rows.filter((item) => !decidedProposals.has(item.name));
+  }
+
+  async function refreshProposals(current = mailboxGuard()): Promise<void> {
+    const request = ++listRequest;
     const rows = await callMailApi<ProposalItem[]>("list_proposals", { status: "proposed" }, "GET");
-    if (current()) proposals.value = rows;
+    if (current()) publishProposals(request, rows);
   }
 
   // The write is already confirmed. A failed read must never queue the write again.
@@ -2170,6 +2182,7 @@ export const useMailStore = defineStore("mail", () => {
       );
       if (!current()) return;
       recordLocalLatency(`proposal:${decision}`, t0);
+      decidedProposals.add(proposalId);
       proposals.value = proposals.value.filter((item) => item.name !== proposalId);
       await bootstrap({ selectFirst: false });
       if (!current()) return;
