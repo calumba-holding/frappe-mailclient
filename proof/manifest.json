@@ -1,23 +1,23 @@
 {
-  "generated_at": "2026-12-19T11:21:57.100407+00:00",
-  "base_commit": "33b238e391ecd57a39384dd3f6dab381df62be48",
+  "generated_at": "2026-12-19T13:53:54.812203+00:00",
+  "base_commit": "3f4e393a4f231d585684e9b095baa8373db88ae2",
   "regenerate_command": "make prove",
   "artifact_count": 72,
   "artifacts": [
     {
       "path": "proof/ai/leak-matrix.json",
       "bytes": 1057,
-      "sha256": "d57ca8664d62a5fe8c83dd9ccc8728084199202f581e7f205bb36d637c8f602e"
+      "sha256": "8c2721d61b3946b5db689d3e8988ab7315d172181a0a5eeb8bc9d3c53147f347"
     },
     {
       "path": "proof/ai/mcp-roundtrip.jsonl",
-      "bytes": 11441,
-      "sha256": "921237706aaa1563bd6b9a1f8175eb5ac2a3143ca59f17ad2f68071ba48c73f3"
+      "bytes": 9468,
+      "sha256": "612158813b23c0ab7551c1c440cba8ccdfc4cddc58bc2d82edb495657fa43d6a"
     },
     {
       "path": "proof/ai/webmcp-roundtrip.jsonl",
       "bytes": 793,
-      "sha256": "2ab00a08184cb73424f16752c90db8d1e14b79fa1e46fc8a5966ace7f22fa931"
+      "sha256": "f5f08d0af7bf130c4a914e36d16d99002b105851bc5e506f062d4520210909d1"
     },
     {
       "path": "proof/audit/ablation/files.py",
@@ -101,8 +101,8 @@
     },
     {
       "path": "proof/audit/design/report.py",
-      "bytes": 11551,
-      "sha256": "a77e76253a4f11d9a2548bc2b8841edbd03685a09aba19dde6dd6df808932467"
+      "bytes": 11696,
+      "sha256": "50ccce5a7be43979b431ee6a3eb37303ed8e0730dd59af3aa4cb981bb08a153f"
     },
     {
       "path": "proof/audit/design/scorecard.json",
@@ -115,24 +115,19 @@
       "sha256": "1c5509fc69016edc6733c754a7f86a73893248bbd23c76f138a59ced4cab78ac"
     },
     {
-      "path": "proof/audit/design/test_decision.py",
-      "bytes": 2865,
-      "sha256": "3ea1b659fe39642f00bb809617570843ab757c8b52f47089b0c8e0ebc569a9bd"
-    },
-    {
       "path": "proof/audit/design/trial.py",
       "bytes": 5684,
       "sha256": "ebc3cd6566eec68e61c0a73b360204fba1c67475c97b883ace1f3aace534b551"
     },
     {
       "path": "proof/db-traces/raw-writes.jsonl",
-      "bytes": 11559,
-      "sha256": "ebe10f9e2863c3966c9e2137df030ee5223b69ff74e78b8f69da63b51b4a54e1"
+      "bytes": 11276,
+      "sha256": "047536858ae4108db8bf03853ba17cc9d51e31720b14c8d379697598a67e1e88"
     },
     {
       "path": "proof/db-traces/trace-replay-report.json",
       "bytes": 208,
-      "sha256": "dc6567ac1e771c6ee1f55c9645743b75adcb12518a672f8229955a47f9845f1b"
+      "sha256": "13d369b4dbe1fa3eaec5358db2ea1d4f2a14d629b96e8eaa44bf251a49fe018c"
     },
     {
       "path": "proof/decisions.tsv",
@@ -141,53 +136,58 @@
     },
     {
       "path": "proof/e2e/gp01-alice-accounts.png",
-      "bytes": 210750,
-      "sha256": "064633ac7792319368af317ca8f2b4628a2f1f33f3cd86e2e0b6c4b0e3f914a5"
+      "bytes": 192231,
+      "sha256": "a2ca3d8bc0420141f97d1f01b9f12a7e615a2ea10913e94bd6ce2307dc652e8e"
     },
     {
       "path": "proof/e2e/gp01-bob-isolated.png",
-      "bytes": 196695,
-      "sha256": "d3178a1a61df4d3376490652ff8c4e7a8f3d200157cc02b3398fcdd04f4a6707"
+      "bytes": 176536,
+      "sha256": "88157458033f7101555ad12945e21241131353c55ba08ec4492248a4f8fe3a48"
+    },
+    {
+      "path": "proof/e2e/gp03-docked-reply-kept.png",
+      "bytes": 127028,
+      "sha256": "d26669e434c5ddba6f5297a6671e7f5c504431691414366c56bb17b685f6b93e"
     },
     {
       "path": "proof/e2e/gp03-forward-composer.png",
-      "bytes": 140754,
-      "sha256": "fdae437f8c054852dec02bea26da87c642865f08a7fe181638da3c2797379c04"
+      "bytes": 129757,
+      "sha256": "9c6be9a538dadb6de133bbbf65cfccaa48a3d25120fd2fff0513dc97e4348b24"
     },
     {
       "path": "proof/e2e/gp03-sealed-undo-bar.png",
-      "bytes": 146772,
-      "sha256": "f1e0a0958451b039d57189eba47ca81ef4081b035df3a04062b90a7c56b4b41c"
+      "bytes": 129502,
+      "sha256": "3926dd66758bdf64439e35719a7656dd52d774b1fb8a5faa63ec3432b7bd08c6"
     },
     {
       "path": "proof/e2e/gp03-sent-confirmed.png",
-      "bytes": 243543,
-      "sha256": "1b109a1e87d1b8530c6338db15627692cc4e85cac97be154ca2e4c27e6caa61b"
+      "bytes": 210819,
+      "sha256": "9adca11d6fa958cfa41f8ad1eb86d45709cc8bfa90b1a3b44da24d5665fdea2e"
     },
     {
       "path": "proof/e2e/gp04-multiplayer-collision.png",
-      "bytes": 182977,
-      "sha256": "3aa772f387a4f720b1b18b778c42330ec5dad470a6eb253e9c6572dc028741e7"
+      "bytes": 196173,
+      "sha256": "c5f87c073d5ef17b83df106c5eba3d84a8dd426ea56cc212488f084994d08346"
     },
     {
       "path": "proof/e2e/gp05-desk-activity-log.png",
-      "bytes": 125727,
-      "sha256": "8f657212f62efbc625ddf65420f97db16b54850a509bd8b644ba7c7f1ea96295"
+      "bytes": 94424,
+      "sha256": "e25af4a94fe21a2830e2b39c2e068424da54634b7b2bfd267658722afdb79161"
     },
     {
       "path": "proof/e2e/gp06-desk-todo.png",
-      "bytes": 105730,
-      "sha256": "4278ba212ff3a099d5a765ad40014f86e6b0c40bceb593a73e39d64e79b4658f"
+      "bytes": 97882,
+      "sha256": "5375896a12c4b00d1e41653ce5704784f40215553f54f7c9c2894c96762cc8a2"
     },
     {
       "path": "proof/e2e/gp07-proposal-lane-and-webmcp.png",
-      "bytes": 201153,
-      "sha256": "a844366bdb9d2d961e0ec359ae7a5f7ac86c02e861d71672000b533e7c6cc894"
+      "bytes": 164995,
+      "sha256": "2f7eab4fc1278f5c0e4393e2890fdf0465baad5cd6918293ab7a721b092fb0e9"
     },
     {
       "path": "proof/e2e/playwright-results.json",
-      "bytes": 18017,
-      "sha256": "635ff5b2e0d92ba12fe887f860b8df2edcd58a1c171178941a1c7d50b9ae2a3c"
+      "bytes": 27248,
+      "sha256": "0400eccc71f0cfc1a059b264909404082eea4371233710570157da21a5d34d48"
     },
     {
       "path": "proof/e2e/pr-email-queue-sent.png",
@@ -216,8 +216,8 @@
     },
     {
       "path": "proof/tla/tla-results.json",
-      "bytes": 7195,
-      "sha256": "8cfd7fa91853b013c0e668eb84194c5f85b0c1fa2b1c469d4f12b03721b91b0e"
+      "bytes": 7503,
+      "sha256": "417c3f30c3ac9e2bebf98757d6801374563424d8f16923bb53d1bf67c91d0127"
     },
     {
       "path": "proof/ui-audit/01-inbox-v2.png",

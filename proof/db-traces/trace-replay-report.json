@@ -1,5 +1,5 @@
 {
-  "total_recorded_writes": 44,
+  "total_recorded_writes": 43,
   "golden_paths_covered": [
     "GP-01",
     "GP-02",

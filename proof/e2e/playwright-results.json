@@ -1,12 +1,12 @@
 {
   "config": {
     "argv": [
-      "/Users/lana/.openclaw/tools/node-v24.19.0/bin/node",
-      "/Users/lana/projects/frappe-mailclient/node_modules/@playwright/test/cli.js",
+      "node",
+      "node_modules/@playwright/test/cli.js",
       "test"
     ],
-    "configFile": "/Users/lana/projects/frappe-mailclient/playwright.config.ts",
-    "rootDir": "/Users/lana/projects/frappe-mailclient/e2e",
+    "configFile": "playwright.config.ts",
+    "rootDir": "e2e",
     "failOnFlakyTests": false,
     "forbidOnly": false,
     "fullyParallel": false,
@@ -22,7 +22,7 @@
     "preserveOutput": "always",
     "projects": [
       {
-        "outputDir": "/Users/lana/projects/frappe-mailclient/test-results",
+        "outputDir": "test-results",
         "repeatEach": 1,
         "retries": 0,
         "metadata": {
@@ -30,7 +30,7 @@
         },
         "id": "",
         "name": "",
-        "testDir": "/Users/lana/projects/frappe-mailclient/e2e",
+        "testDir": "e2e",
         "testIgnore": [],
         "testMatch": [
           "**/*.@(spec|test).?(c|m)[jt]s?(x)"
@@ -42,20 +42,20 @@
       {
         "grep": {},
         "grepInvert": null,
-        "outputDir": "/Users/lana/projects/frappe-mailclient/test-results",
+        "outputDir": "test-results",
         "repeatEach": 1,
         "retries": 0,
         "metadata": {
           "actualWorkers": 1
         },
         "name": "",
-        "testDir": "/Users/lana/projects/frappe-mailclient/e2e",
-        "snapshotDir": "/Users/lana/projects/frappe-mailclient/e2e",
+        "testDir": "e2e",
+        "snapshotDir": "e2e",
         "testIgnore": [],
         "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
         "timeout": 60000,
         "use": {
-          "baseURL": "http://127.0.0.1:18000",
+          "baseURL": "http://mailclient.localhost:28015",
           "trace": "on",
           "screenshot": "on",
           "video": "on",
@@ -117,28 +117,28 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 2473,
+                  "duration": 2713,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-10T16:24:32.138Z",
+                  "startTime": "2026-12-19T13:51:07.544Z",
                   "annotations": [],
                   "attachments": [
                     {
                       "name": "screenshot",
                       "contentType": "image/png",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp01-account-auth-GP-01-au-cdde8-ith-zero-cross-user-leakage/test-finished-1.png"
+                      "path": "test-results/gp01-account-auth-GP-01-au-cdde8-ith-zero-cross-user-leakage/test-finished-1.png"
                     },
                     {
                       "name": "screenshot",
                       "contentType": "image/png",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp01-account-auth-GP-01-au-cdde8-ith-zero-cross-user-leakage/test-finished-2.png"
+                      "path": "test-results/gp01-account-auth-GP-01-au-cdde8-ith-zero-cross-user-leakage/test-finished-2.png"
                     },
                     {
                       "name": "trace",
                       "contentType": "application/zip",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp01-account-auth-GP-01-au-cdde8-ith-zero-cross-user-leakage/trace.zip"
+                      "path": "test-results/gp01-account-auth-GP-01-au-cdde8-ith-zero-cross-user-leakage/trace.zip"
                     }
                   ]
                 }
@@ -175,23 +175,23 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 6898,
+                  "duration": 9595,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-10T16:24:35.141Z",
+                  "startTime": "2026-12-19T13:51:10.558Z",
                   "annotations": [],
                   "attachments": [
                     {
                       "name": "screenshot",
                       "contentType": "image/png",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp02-triage-undo-GP-02-key-21445-nd-50ms-warm-latency-budget/test-finished-1.png"
+                      "path": "test-results/gp02-triage-undo-GP-02-key-21445-nd-50ms-warm-latency-budget/test-finished-1.png"
                     },
                     {
                       "name": "trace",
                       "contentType": "application/zip",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp02-triage-undo-GP-02-key-21445-nd-50ms-warm-latency-budget/trace.zip"
+                      "path": "test-results/gp02-triage-undo-GP-02-key-21445-nd-50ms-warm-latency-budget/trace.zip"
                     }
                   ]
                 }
@@ -202,6 +202,56 @@
           "id": "fb1f926b34310b2e7400-fd941fc437cf8fd93ff8",
           "file": "gp02-triage-undo.spec.ts",
           "line": 6,
+          "column": 1
+        },
+        {
+          "title": "GP-02: bulk star reports one refusal out of two conversations",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 946,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-19T13:51:20.771Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "test-results/gp02-triage-undo-GP-02-bul-f3496-al-out-of-two-conversations/test-finished-1.png"
+                    },
+                    {
+                      "name": "video",
+                      "contentType": "video/webm",
+                      "path": "test-results/gp02-triage-undo-GP-02-bul-f3496-al-out-of-two-conversations/video.webm"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "test-results/gp02-triage-undo-GP-02-bul-f3496-al-out-of-two-conversations/trace.zip"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "fb1f926b34310b2e7400-5ac15123c37c484f40ca",
+          "file": "gp02-triage-undo.spec.ts",
+          "line": 214,
           "column": 1
         },
         {
@@ -220,23 +270,23 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 870,
+                  "duration": 1381,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-10T16:24:42.180Z",
+                  "startTime": "2026-12-19T13:51:21.810Z",
                   "annotations": [],
                   "attachments": [
                     {
                       "name": "screenshot",
                       "contentType": "image/png",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp02-triage-undo-GP-02-mob-13a0c-sheet-settings-and-composer/test-finished-1.png"
+                      "path": "test-results/gp02-triage-undo-GP-02-mob-13a0c-sheet-settings-and-composer/test-finished-1.png"
                     },
                     {
                       "name": "trace",
                       "contentType": "application/zip",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp02-triage-undo-GP-02-mob-13a0c-sheet-settings-and-composer/trace.zip"
+                      "path": "test-results/gp02-triage-undo-GP-02-mob-13a0c-sheet-settings-and-composer/trace.zip"
                     }
                   ]
                 }
@@ -246,7 +296,7 @@
           ],
           "id": "fb1f926b34310b2e7400-e2591074f9168ebf621b",
           "file": "gp02-triage-undo.spec.ts",
-          "line": 202,
+          "line": 232,
           "column": 1
         }
       ]
@@ -273,23 +323,23 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 1121,
+                  "duration": 2613,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-10T16:24:43.087Z",
+                  "startTime": "2026-12-19T13:51:23.286Z",
                   "annotations": [],
                   "attachments": [
                     {
                       "name": "screenshot",
                       "contentType": "image/png",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp03-sealed-send-GP-03-col-572c4-and-clean-outbound-delivery/test-finished-1.png"
+                      "path": "test-results/gp03-sealed-send-GP-03-col-572c4-and-clean-outbound-delivery/test-finished-1.png"
                     },
                     {
                       "name": "trace",
                       "contentType": "application/zip",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp03-sealed-send-GP-03-col-572c4-and-clean-outbound-delivery/trace.zip"
+                      "path": "test-results/gp03-sealed-send-GP-03-col-572c4-and-clean-outbound-delivery/trace.zip"
                     }
                   ]
                 }
@@ -300,6 +350,141 @@
           "id": "e9abd83dd64c361588fe-1bf9caec1b640405f3c2",
           "file": "gp03-sealed-send.spec.ts",
           "line": 6,
+          "column": 1
+        },
+        {
+          "title": "GP-03: forward uses the thread account and queues the original attachment",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 1213,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-19T13:51:26.114Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "test-results/gp03-sealed-send-GP-03-for-838d2-ues-the-original-attachment/test-finished-1.png"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "test-results/gp03-sealed-send-GP-03-for-838d2-ues-the-original-attachment/trace.zip"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "e9abd83dd64c361588fe-3ade6e6e669bf93067c5",
+          "file": "gp03-sealed-send.spec.ts",
+          "line": 90,
+          "column": 1
+        },
+        {
+          "title": "GP-03: a docked reply keeps its thread, text and quote while the user reads other mail",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 2198,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-19T13:51:27.422Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "test-results/gp03-sealed-send-GP-03-a-d-481ac-e-the-user-reads-other-mail/test-finished-1.png"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "test-results/gp03-sealed-send-GP-03-a-d-481ac-e-the-user-reads-other-mail/trace.zip"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "e9abd83dd64c361588fe-c81d7d080ff1f8f9e220",
+          "file": "gp03-sealed-send.spec.ts",
+          "line": 140,
+          "column": 1
+        },
+        {
+          "title": "GP-03: retrying a lost draft response preserves the draft and the latest edit",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 926,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-19T13:51:29.817Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "test-results/gp03-sealed-send-GP-03-ret-0ef76-e-draft-and-the-latest-edit/test-finished-1.png"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "test-results/gp03-sealed-send-GP-03-ret-0ef76-e-draft-and-the-latest-edit/trace.zip"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "e9abd83dd64c361588fe-2b8bd0dc166e1f075aaf",
+          "file": "gp03-sealed-send.spec.ts",
+          "line": 234,
           "column": 1
         }
       ]
@@ -326,28 +511,28 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 1219,
+                  "duration": 2368,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-10T16:24:44.275Z",
+                  "startTime": "2026-12-19T13:51:30.809Z",
                   "annotations": [],
                   "attachments": [
                     {
                       "name": "screenshot",
                       "contentType": "image/png",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp04-multiplayer-comments--a350e-m-comments-across-two-users/test-finished-2.png"
+                      "path": "test-results/gp04-multiplayer-comments--a350e-m-comments-across-two-users/test-finished-1.png"
                     },
                     {
                       "name": "screenshot",
                       "contentType": "image/png",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp04-multiplayer-comments--a350e-m-comments-across-two-users/test-finished-1.png"
+                      "path": "test-results/gp04-multiplayer-comments--a350e-m-comments-across-two-users/test-finished-2.png"
                     },
                     {
                       "name": "trace",
                       "contentType": "application/zip",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp04-multiplayer-comments--a350e-m-comments-across-two-users/trace.zip"
+                      "path": "test-results/gp04-multiplayer-comments--a350e-m-comments-across-two-users/trace.zip"
                     }
                   ]
                 }
@@ -358,6 +543,56 @@
           "id": "22ec5595f7295b68ecc8-f603a55b0ad979f72d67",
           "file": "gp04-multiplayer-comments.spec.ts",
           "line": 6,
+          "column": 1
+        },
+        {
+          "title": "GP-04: unsent notes stay on their thread and survive refusals",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 1493,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-19T13:51:33.380Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "test-results/gp04-multiplayer-comments--67cbd-thread-and-survive-refusals/test-finished-1.png"
+                    },
+                    {
+                      "name": "video",
+                      "contentType": "video/webm",
+                      "path": "test-results/gp04-multiplayer-comments--67cbd-thread-and-survive-refusals/video.webm"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "test-results/gp04-multiplayer-comments--67cbd-thread-and-survive-refusals/trace.zip"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "22ec5595f7295b68ecc8-5b1211bd1a4ff38cb732",
+          "file": "gp04-multiplayer-comments.spec.ts",
+          "line": 88,
           "column": 1
         }
       ]
@@ -384,23 +619,23 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 3194,
+                  "duration": 4343,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-10T16:24:45.556Z",
+                  "startTime": "2026-12-19T13:51:35.051Z",
                   "annotations": [],
                   "attachments": [
                     {
                       "name": "screenshot",
                       "contentType": "image/png",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp05-doctype-activity-log--5afaf-in-Frappe-Desk-Activity-Log/test-finished-1.png"
+                      "path": "test-results/gp05-doctype-activity-log--5afaf-in-Frappe-Desk-Activity-Log/test-finished-1.png"
                     },
                     {
                       "name": "trace",
                       "contentType": "application/zip",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp05-doctype-activity-log--5afaf-in-Frappe-Desk-Activity-Log/trace.zip"
+                      "path": "test-results/gp05-doctype-activity-log--5afaf-in-Frappe-Desk-Activity-Log/trace.zip"
                     }
                   ]
                 }
@@ -437,23 +672,23 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 2063,
+                  "duration": 3164,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-10T16:24:48.868Z",
+                  "startTime": "2026-12-19T13:51:39.652Z",
                   "annotations": [],
                   "attachments": [
                     {
                       "name": "screenshot",
                       "contentType": "image/png",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp06-todo-handoff-GP-06-co-7f9ba-ssignee-guard-and-Desk-sync/test-finished-1.png"
+                      "path": "test-results/gp06-todo-handoff-GP-06-co-7f9ba-ssignee-guard-and-Desk-sync/test-finished-1.png"
                     },
                     {
                       "name": "trace",
                       "contentType": "application/zip",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp06-todo-handoff-GP-06-co-7f9ba-ssignee-guard-and-Desk-sync/trace.zip"
+                      "path": "test-results/gp06-todo-handoff-GP-06-co-7f9ba-ssignee-guard-and-Desk-sync/trace.zip"
                     }
                   ]
                 }
@@ -490,23 +725,23 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "passed",
-                  "duration": 1061,
+                  "duration": 1714,
                   "errors": [],
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-10T16:24:51.060Z",
+                  "startTime": "2026-12-19T13:51:43.050Z",
                   "annotations": [],
                   "attachments": [
                     {
                       "name": "screenshot",
                       "contentType": "image/png",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp07-ai-parity-mcp-webmcp--a817d-ntine-and-NoGhostSend-proof/test-finished-1.png"
+                      "path": "test-results/gp07-ai-parity-mcp-webmcp--a817d-ntine-and-NoGhostSend-proof/test-finished-1.png"
                     },
                     {
                       "name": "trace",
                       "contentType": "application/zip",
-                      "path": "/Users/lana/projects/frappe-mailclient/test-results/gp07-ai-parity-mcp-webmcp--a817d-ntine-and-NoGhostSend-proof/trace.zip"
+                      "path": "test-results/gp07-ai-parity-mcp-webmcp--a817d-ntine-and-NoGhostSend-proof/trace.zip"
                     }
                   ]
                 }
@@ -520,13 +755,66 @@
           "column": 1
         }
       ]
+    },
+    {
+      "title": "imap-folders.spec.ts",
+      "file": "imap-folders.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "Sent and Spam show server messages without acting on the hidden inbox",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 1518,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-19T13:51:44.882Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "test-results/imap-folders-Sent-and-Spam-91ac3--acting-on-the-hidden-inbox/test-finished-1.png"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "test-results/imap-folders-Sent-and-Spam-91ac3--acting-on-the-hidden-inbox/trace.zip"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "934c62f71b2979f14145-f1b95f9bde1ba2432e1c",
+          "file": "imap-folders.spec.ts",
+          "line": 4,
+          "column": 1
+        }
+      ]
     }
   ],
   "errors": [],
   "stats": {
-    "startTime": "2026-12-10T16:24:31.801Z",
-    "duration": 20425.476,
-    "expected": 8,
+    "startTime": "2026-12-19T13:51:07.065Z",
+    "duration": 39541.513,
+    "expected": 14,
     "skipped": 0,
     "unexpected": 0,
     "flaky": 0
