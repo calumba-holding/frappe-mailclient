@@ -355,6 +355,8 @@ export const useMailStore = defineStore("mail", () => {
   const isOffline = ref<boolean>(false);
   const pendingSyncCount = ref<number>(0);
   const conflictSyncCount = ref<number>(0);
+  // Outbox changes emit status independently of the mailbox cursor.
+  let syncStatusRevision = 0;
   const syncingOutbox = ref<boolean>(false);
   const offlineFtsHitSet = ref<ReadonlySet<string> | null>(null);
   let lastBootForSnapshot: BootPayload | null = boot.user !== "Guest" ? boot : null;
@@ -570,7 +572,7 @@ export const useMailStore = defineStore("mail", () => {
   function applyOfflineSnapshot(
     snap: OfflineSnapshotData,
     current: (threadId: string) => boolean,
-    reload?: { request: number; revision: number; imapAtStart: number },
+    reload?: { request: number; revision: number; imapAtStart: number; statusAtStart: number },
   ): boolean {
     const request = reload?.request ?? ++listRequest;
     if (!publishList(request, snap)) return false;
@@ -582,8 +584,10 @@ export const useMailStore = defineStore("mail", () => {
     publishProposals(request, snap.proposals as ProposalItem[]);
     publishTodos(request, snap.todos as TodoItem[]);
     if (!reload || reload.imapAtStart === imapRevision) imapSyncConfigs.value = snap.imap_configs as Record<string, ImapSyncConfig>;
-    pendingSyncCount.value = snap.pending_outbox_count;
-    conflictSyncCount.value = snap.conflict_outbox_count ?? 0;
+    if (!reload || reload.statusAtStart === syncStatusRevision) {
+      pendingSyncCount.value = snap.pending_outbox_count;
+      conflictSyncCount.value = snap.conflict_outbox_count ?? 0;
+    }
     if (!reload && !selectedThreadId.value && visibleConversations.value[0]) {
       selectedThreadId.value = visibleConversations.value[0].thread_id;
     }
@@ -623,6 +627,7 @@ export const useMailStore = defineStore("mail", () => {
   function applySyncStatus(evt: SyncStatusEvent): void {
     if (!isAuthenticated.value || !evt.authenticated ||
         evt.server_url !== serverUrl.value || evt.user !== currentUser.value) return;
+    syncStatusRevision++;
     isOffline.value = evt.is_offline;
     syncingOutbox.value = evt.syncing;
     pendingSyncCount.value = evt.pending_outbox_count;
@@ -646,7 +651,9 @@ export const useMailStore = defineStore("mail", () => {
     const since = threadLoadSeq;
     const writing = new Map([...sqliteDetailWrites].map(([tid, writes]) => [tid, [...writes]]));
     const current = sqliteDetailGuard(since);
-    const reload = { request: ++listRequest, revision: accountRevision, imapAtStart: imapRevision };
+    const reload = {
+      request: ++listRequest, revision: accountRevision, imapAtStart: imapRevision, statusAtStart: syncStatusRevision,
+    };
     const snap = await sqlite.loadSnapshot(reqServer, reqUser);
     if (!snap || !sameMailbox() || !applyOfflineSnapshot(snap, current, reload)) return;
     const currentSnapshot = () => sameMailbox() && publishedList === reload.request;
@@ -723,15 +730,19 @@ export const useMailStore = defineStore("mail", () => {
     }
 
     const current = mailboxGuard();
+    const statusAtStart = syncStatusRevision;
     syncingOutbox.value = true;
     try {
       const res = await platform.triggerSyncOutbox(true);
       if (!current()) return { synced: 0, remaining: pendingSyncCount.value };
-      isOffline.value = res.is_offline;
-      pendingSyncCount.value = res.pending;
-      conflictSyncCount.value = res.conflicts;
+      if (statusAtStart === syncStatusRevision) {
+        isOffline.value = res.is_offline;
+        pendingSyncCount.value = res.pending;
+        conflictSyncCount.value = res.conflicts;
+      }
+      const conflicts = conflictSyncCount.value;
       if (res.synced > 0) {
-        isOffline.value = false;
+        if (statusAtStart === syncStatusRevision) isOffline.value = false;
         pendingOfflineDraft = null;
         await refreshLiveBootIfNeeded();
         if (!current()) return { synced: 0, remaining: pendingSyncCount.value };
@@ -742,16 +753,16 @@ export const useMailStore = defineStore("mail", () => {
             res.synced === 1 ? "Synced 1 offline change." : `Synced ${res.synced} offline changes.`,
           tone: "success",
         });
-      } else if (res.conflicts > 0) {
+      } else if (conflicts > 0) {
         showToast({
-          message: `${res.conflicts} offline change${res.conflicts === 1 ? "" : "s"} hit a conflict and were preserved locally.`,
+          message: `${conflicts} offline change${conflicts === 1 ? "" : "s"} hit a conflict and were preserved locally.`,
           tone: "amber",
         });
-      } else if (isOffline.value && res.pending === 0 && await refreshLiveBootIfNeeded(true) && current()) {
+      } else if (isOffline.value && pendingSyncCount.value === 0 && await refreshLiveBootIfNeeded(true) && current()) {
         isOffline.value = false;
         await bootstrap();
       }
-      return { synced: res.synced, remaining: res.pending };
+      return { synced: res.synced, remaining: pendingSyncCount.value };
     } finally {
       if (current()) syncingOutbox.value = false;
     }
@@ -761,9 +772,10 @@ export const useMailStore = defineStore("mail", () => {
     const sqlite = platform.offlineStore;
     if (!sqlite || !serverUrl.value || !currentUser.value || currentUser.value === "Guest") return;
     const current = mailboxGuard();
+    const statusAtStart = syncStatusRevision;
     const count = await sqlite.retryConflicts(serverUrl.value, currentUser.value);
     if (current() && count > 0) {
-      conflictSyncCount.value = 0;
+      if (statusAtStart === syncStatusRevision) conflictSyncCount.value = 0;
       await flushOutbox();
     }
   }
@@ -772,9 +784,10 @@ export const useMailStore = defineStore("mail", () => {
     const sqlite = platform.offlineStore;
     if (!sqlite || !serverUrl.value || !currentUser.value || currentUser.value === "Guest") return;
     const current = mailboxGuard();
+    const statusAtStart = syncStatusRevision;
     const count = await sqlite.discardConflicts(serverUrl.value, currentUser.value);
     if (current() && count > 0) {
-      conflictSyncCount.value = 0;
+      if (statusAtStart === syncStatusRevision) conflictSyncCount.value = 0;
       showToast({
         message: `Discarded ${count} conflicted offline change${count === 1 ? "" : "s"}.`,
         tone: "neutral",

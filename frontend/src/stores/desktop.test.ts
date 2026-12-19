@@ -78,3 +78,20 @@ it("keeps the newer SQLite rows at the same cursor and respects a cleared select
   expect(store.conversations[0]?.subject).toBe("new");
   expect(store.selectedThreadId).toBeNull();
 });
+
+it.each(["reload", "flush", "discard"] as const)("keeps a native status newer than a %s response", async (action) => {
+  const { store, sqlite, sync } = inbox();
+  vi.spyOn(sqlite, "loadSnapshot").mockResolvedValue(snapshot("new"));
+  vi.spyOn(sqlite, "discardConflicts").mockResolvedValue(1);
+  sync.mockResolvedValue({ synced: 0, pending: 1, conflicts: 1, is_offline: false });
+  const pending = action === "reload" ? store.reloadFromSqlite()
+    : action === "flush" ? store.flushOutbox() : store.discardSyncConflicts();
+  store.applySyncStatus({
+    authenticated: true, server_url: server, user, is_offline: true, syncing: false,
+    pending_outbox_count: 7, conflict_outbox_count: 3, latest_seq: 12,
+  });
+  await pending;
+  expect([store.pendingSyncCount, store.conflictSyncCount, store.isOffline]).toEqual([7, 3, true]);
+  if (action === "reload") expect(store.conversations[0]?.subject).toBe("new");
+  store.dismissToast();
+});
