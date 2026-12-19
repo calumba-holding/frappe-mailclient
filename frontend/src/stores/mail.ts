@@ -2526,26 +2526,34 @@ export const useMailStore = defineStore("mail", () => {
     showComposer.value = false;
   }
 
-  async function openReplyComposer(threadId?: string, via: ActorVia = "human_ui"): Promise<boolean> {
+  function openReplyComposer(threadId?: string, via: ActorVia = "human_ui"): Promise<boolean> {
+    return openThreadComposer("reply", threadId, via);
+  }
+
+  async function openForwardComposer(threadId?: string): Promise<void> {
+    await openThreadComposer("forward", threadId, "human_ui");
+  }
+
+  async function openThreadComposer(mode: "reply" | "forward", threadId: string | undefined, via: ActorVia): Promise<boolean> {
     if (composerBusy()) return false;
     const targetId = threadId ?? selectedThreadId.value;
+    if (!targetId && mode === "forward") return false;
     const requestSeq = ++composeSessionSeq;
     // Agents need a fresh draft. A human can use a cached one, including offline.
     if (targetId) {
-      const reqServer = serverUrl.value;
-      const reqUser = currentUser.value;
-      const liveOnly = via !== "human_ui" || composeNeedsLiveLoad.has(targetId);
-      const mustLoad = liveOnly || selectedThreadId.value !== targetId;
+      const current = mailboxGuard();
+      const liveOnly = mode === "reply" && (via !== "human_ui" || composeNeedsLiveLoad.has(targetId));
+      const mustLoad = liveOnly || (mode === "reply" && selectedThreadId.value !== targetId);
       let pending = pendingThreadLoad.get(targetId);
       if (mustLoad || (!pending && !detailCache.value[targetId])) {
         pending = selectThread(targetId, undefined, false, via);
       }
-      // Another refresh may start during our own load. Wait before prefilling the editor,
-      // since applying a newer draft after it opens could replace the user's edits.
+      // A newer refresh can change the draft or the attachments to forward.
+      // Wait for the last load before copying any content into the editor.
       let load: ThreadLoad = "fresh";
       while (pending) {
         load = await pending;
-        if (requestSeq !== composeSessionSeq || serverUrl.value !== reqServer || currentUser.value !== reqUser) return false;
+        if (requestSeq !== composeSessionSeq || !current() || selectedThreadId.value !== targetId) return false;
         pending = pendingThreadLoad.get(targetId);
       }
       if (load === "failed" || !detailCache.value[targetId]) return false;
@@ -2557,6 +2565,19 @@ export const useMailStore = defineStore("mail", () => {
     }
     if (requestSeq !== composeSessionSeq || showComposer.value) return false;
     const detail = targetId ? detailCache.value[targetId] : null;
+    if (mode === "forward") {
+      const source = detail?.messages.at(-1);
+      if (!detail || !source) return false;
+      startComposeSession(null, {
+        to: "",
+        subject: forwardSubject(source.subject || detail.thread.subject),
+        body: buildForwardBody(source),
+        account: detail.thread.email_account,
+        attachments: source.attachments ?? [],
+        forward: true,
+      }, null);
+      return true;
+    }
     startComposeSession(targetId, null, detail?.drafts[0] ?? null);
     if (targetId && via === "human_ui") {
       try {
@@ -2568,21 +2589,6 @@ export const useMailStore = defineStore("mail", () => {
       }
     }
     return true;
-  }
-
-  function openForwardComposer(threadId?: string): void {
-    const targetId = threadId ?? selectedThreadId.value;
-    const detail = targetId ? detailCache.value[targetId] : null;
-    const source = detail?.messages.at(-1);
-    if (!detail || !source || composerBusy()) return;
-    startComposeSession(null, {
-      to: "",
-      subject: forwardSubject(source.subject || detail.thread.subject),
-      body: buildForwardBody(source),
-      account: detail.thread.email_account,
-      attachments: source.attachments ?? [],
-      forward: true,
-    }, null);
   }
 
   // A confirmed save goes into memory and SQLite so a later offline reopen edits this revision,
