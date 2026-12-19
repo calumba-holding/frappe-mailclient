@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
+### Added
+
+- On macOS and the web, see who is viewing a shared conversation or typing a reply or internal note. Typing indicators never share the text you enter.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added
