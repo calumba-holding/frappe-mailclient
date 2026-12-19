@@ -574,24 +574,24 @@ export const useMailStore = defineStore("mail", () => {
   function applyOfflineSnapshot(
     snap: OfflineSnapshotData,
     current: (threadId: string) => boolean,
-    revision = accountRevision,
-    imapAtStart = imapRevision,
-  ): void {
-    if (revision === accountRevision) accounts.value = snap.accounts as EmailAccountSummary[];
-    conversations.value = snap.conversations as ConversationRow[];
+    reload?: { request: number; revision: number; imapAtStart: number },
+  ): boolean {
+    const request = reload?.request ?? ++listRequest;
+    if (!publishList(request, snap)) return false;
+    if (!reload || reload.revision === accountRevision) accounts.value = snap.accounts as EmailAccountSummary[];
     const details = Object.entries(snap.details as Record<string, ConversationDetail>)
       .filter(([tid]) => current(tid))
       .map(([tid, detail]) => [tid, fromSqlite(tid, detail)]);
     detailCache.value = { ...detailCache.value, ...Object.fromEntries(details) };
     proposals.value = snap.proposals as ProposalItem[];
-    todos.value = snap.todos as TodoItem[];
-    if (imapAtStart === imapRevision) imapSyncConfigs.value = snap.imap_configs as Record<string, ImapSyncConfig>;
-    latestSeq.value = Math.max(latestSeq.value, snap.latest_seq);
+    publishTodos(request, snap.todos as TodoItem[]);
+    if (!reload || reload.imapAtStart === imapRevision) imapSyncConfigs.value = snap.imap_configs as Record<string, ImapSyncConfig>;
     pendingSyncCount.value = snap.pending_outbox_count;
     conflictSyncCount.value = snap.conflict_outbox_count ?? 0;
-    if (!selectedThreadId.value && visibleConversations.value[0]) {
+    if (!reload && !selectedThreadId.value && visibleConversations.value[0]) {
       selectedThreadId.value = visibleConversations.value[0].thread_id;
     }
+    return true;
   }
 
   async function refreshLiveBootIfNeeded(force = false): Promise<boolean> {
@@ -625,6 +625,8 @@ export const useMailStore = defineStore("mail", () => {
   }
 
   function applySyncStatus(evt: SyncStatusEvent): void {
+    if (!isAuthenticated.value || !evt.authenticated ||
+        evt.server_url !== serverUrl.value || evt.user !== currentUser.value) return;
     isOffline.value = evt.is_offline;
     syncingOutbox.value = evt.syncing;
     pendingSyncCount.value = evt.pending_outbox_count;
@@ -648,16 +650,15 @@ export const useMailStore = defineStore("mail", () => {
     const since = threadLoadSeq;
     const writing = new Map([...sqliteDetailWrites].map(([tid, writes]) => [tid, [...writes]]));
     const current = sqliteDetailGuard(since);
-    const revision = accountRevision;
-    const imapAtStart = imapRevision;
+    const reload = { request: ++listRequest, revision: accountRevision, imapAtStart: imapRevision };
     const snap = await sqlite.loadSnapshot(reqServer, reqUser);
-    if (!snap || !sameMailbox()) return;
-    applyOfflineSnapshot(snap, current, revision, imapAtStart);
+    if (!snap || !sameMailbox() || !applyOfflineSnapshot(snap, current, reload)) return;
+    const currentSnapshot = () => sameMailbox() && publishedList === reload.request;
     const selected = selectedThreadId.value;
     if (selected) {
       const currentDetail = sqliteDetailGuard();
       const freshDetail = await sqlite.getDetail(reqServer, reqUser, selected);
-      if (freshDetail && sameMailbox() && currentDetail(selected)) {
+      if (freshDetail && currentSnapshot() && currentDetail(selected)) {
         detailCache.value = { ...detailCache.value, [selected]: fromSqlite(selected, freshDetail as unknown as ConversationDetail) };
       }
     }
@@ -667,10 +668,10 @@ export const useMailStore = defineStore("mail", () => {
     await Promise.all(
       skipped.map(async ([tid, writes]) => {
         await Promise.allSettled(writes);
-        if (!sameMailbox()) return;
+        if (!currentSnapshot()) return;
         const afterWrites = sqliteDetailGuard(since);
         const detail = await sqlite.getDetail(reqServer, reqUser, tid);
-        if (detail && sameMailbox() && afterWrites(tid)) {
+        if (detail && currentSnapshot() && afterWrites(tid)) {
           detailCache.value = { ...detailCache.value, [tid]: fromSqlite(tid, detail as unknown as ConversationDetail) };
         }
       }),
@@ -768,8 +769,9 @@ export const useMailStore = defineStore("mail", () => {
   async function retrySyncConflicts(): Promise<void> {
     const sqlite = platform.offlineStore;
     if (!sqlite || !serverUrl.value || !currentUser.value || currentUser.value === "Guest") return;
+    const current = mailboxGuard();
     const count = await sqlite.retryConflicts(serverUrl.value, currentUser.value);
-    if (count > 0) {
+    if (current() && count > 0) {
       conflictSyncCount.value = 0;
       await flushOutbox();
     }
@@ -778,8 +780,9 @@ export const useMailStore = defineStore("mail", () => {
   async function discardSyncConflicts(): Promise<void> {
     const sqlite = platform.offlineStore;
     if (!sqlite || !serverUrl.value || !currentUser.value || currentUser.value === "Guest") return;
+    const current = mailboxGuard();
     const count = await sqlite.discardConflicts(serverUrl.value, currentUser.value);
-    if (count > 0) {
+    if (current() && count > 0) {
       conflictSyncCount.value = 0;
       showToast({
         message: `Discarded ${count} conflicted offline change${count === 1 ? "" : "s"}.`,
@@ -1323,12 +1326,12 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
-  function publishList(request: number, page: { conversations: ConversationRow[]; latest_seq: number }): boolean {
+  function publishList(request: number, page: { conversations: ConversationRow[]; latest_seq: number } | OfflineSnapshotData): boolean {
     // Realtime can advance the cursor during a fetch. Two overlapping responses can
     // also share a cursor, so keep the newer request once its rows have arrived.
     if (page.latest_seq < latestSeq.value || request < publishedList) return false;
     publishedList = request;
-    conversations.value = page.conversations;
+    conversations.value = page.conversations as ConversationRow[];
     latestSeq.value = page.latest_seq;
     return true;
   }
