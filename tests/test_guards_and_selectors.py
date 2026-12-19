@@ -132,3 +132,46 @@ def test_native_records_remain_links() -> None:
                 assert field["fieldtype"] == "Link" and field["options"] == links[name], path
                 found.add(name)
     assert found == links.keys()
+
+
+def test_selector_covers_broken_controls_and_shared_browser_code() -> None:
+    assert select_tests(["specs/tla/GP02_TriageAndUndo_broken.cfg"])["paths"] == ["GP-02"]
+    specs = {p.relative_to(guard.ROOT).as_posix() for p in (guard.ROOT / "e2e").glob("*.spec.ts")}
+    for path in ["frontend/src/App.vue", "frontend/src/index.css", "e2e/support.ts"]:
+        assert set(select_tests([path])["tests"]) == specs
+    assert select_tests(["mailclient/mail/_core/imap_sync.py"])["tests"] == ["e2e/imap-folders.spec.ts"]
+
+
+def test_selector_range_and_working_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    from scripts import select_affected_tests as selector
+
+    monkeypatch.setattr(selector, "ROOT", tmp_path)
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-c", "user.email=test@example.com", "-c", "user.name=Test", *args],
+            cwd=tmp_path,
+            text=True,
+        ).strip()
+
+    git("init", "--quiet")
+    for name in ("original", "first", "second"):
+        (tmp_path / name).write_text(name)
+        git("add", name)
+        git("commit", "-qm", name)
+    git("mv", "first", "renamed")
+    (tmp_path / "second").unlink()
+    (tmp_path / "new file").touch()
+    assert selector.changed_files("HEAD~2", "HEAD") == ["first", "second"]
+    assert selector.changed_files("0" * 40, "HEAD") == ["first", "original", "second"]
+    assert selector.changed_files("HEAD", None) == ["first", "new file", "renamed", "second"]
+
+
+def test_no_selection_never_runs_every_test(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import select_affected_tests as selector
+
+    monkeypatch.setattr(selector.subprocess, "run", lambda *args, **kwargs: pytest.fail("unexpected command"))
+    selector.playwright([], discover=False)
+    selector.playwright([], discover=True)

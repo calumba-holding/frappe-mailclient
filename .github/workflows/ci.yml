@@ -60,8 +60,11 @@ jobs:
           pnpm knip
           pnpm test:frontend
           pnpm build
-      - name: Select affected Golden Path E2E tests
-        run: uv run python scripts/select_affected_tests.py
+      - name: Verify Playwright discovery for the entire change
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: uv run python scripts/select_affected_tests.py --base "$BASE_SHA" --head "$HEAD_SHA" --list
       - name: Check whether Frappe app files changed
         id: deploy-filter
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
