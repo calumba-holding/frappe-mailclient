@@ -93,12 +93,20 @@ print("TRACE_CAPTURE_OK")
 
 def verify_trace_invariants(entries: list[dict[str, Any]]) -> list[str]:
     violations: list[str] = []
-    seen_gps: set[str] = set()
+    required = {
+        ("GP-01", "AuthorizeAccount"),
+        ("GP-02", "UndoTriage"),
+        ("GP-03", "ReleaseSealedDraft"),
+        ("GP-04", "AddInternalComment"),
+        ("GP-05", "LinkDocType"),
+        ("GP-06", "HandBackHandoff"),
+        ("GP-07", "DecideProposal"),
+    }
     for idx, entry in enumerate(entries):
         gp = str(entry.get("golden_path", ""))
         action = str(entry.get("action", ""))
         state = dict(entry.get("state") or {})
-        seen_gps.add(gp)
+        required.discard((gp, action))
 
         if (
             gp == "GP-01"
@@ -118,6 +126,7 @@ def verify_trace_invariants(entries: list[dict[str, Any]]) -> list[str]:
             and action == "ReleaseSealedDraft"
             and (
                 not state.get("sealed_by")
+                or not state.get("payload_sha256")
                 or state.get("sealed_sha256") != state.get("payload_sha256")
                 or not state.get("email_queue")
             )
@@ -136,13 +145,8 @@ def verify_trace_invariants(entries: list[dict[str, Any]]) -> list[str]:
         ):
             violations.append(f"Row {idx}: GP-07 violated human proposal decision rule.")
 
-    actions_seen = {str(e.get("action", "")) for e in entries}
-    if "ReleaseSealedDraft" not in actions_seen:
-        violations.append("Missing ReleaseSealedDraft trace row; GP-03 send invariant not exercised.")
-
-    missing = {"GP-01", "GP-02", "GP-03", "GP-04", "GP-05", "GP-06", "GP-07"} - seen_gps
-    if missing:
-        violations.append(f"Missing DB trace coverage for golden paths: {sorted(missing)}")
+    for gp, action in sorted(required):
+        violations.append(f"Missing {gp} {action} trace row.")
     return violations
 
 
