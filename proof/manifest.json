@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-12-19T10:07:45.109502+00:00",
-  "base_commit": "ffc37b47967be5b17ecaacb78c9e38cbc5d5165d",
+  "generated_at": "2026-12-19T11:05:44.242284+00:00",
+  "base_commit": "0282c12f004c359e0862b6d297a28b2ddf45eb5f",
   "regenerate_command": "make prove",
-  "artifact_count": 59,
+  "artifact_count": 66,
   "artifacts": [
     {
       "path": "proof/ai/leak-matrix.json",
@@ -58,6 +58,41 @@
       "path": "proof/audit/ablation/scorecard.json",
       "bytes": 2613,
       "sha256": "0b6140286eb755263c8820ba0cd068a641a7858201045f9bc05310e9bcca61fa"
+    },
+    {
+      "path": "proof/audit/design/evidence.zip",
+      "bytes": 3336961,
+      "sha256": "e4722004f21c7a3a2e33e650e5cc5e25b5d60a9893a75e2c92caecdfb6a68839"
+    },
+    {
+      "path": "proof/audit/design/protocol.json",
+      "bytes": 3027,
+      "sha256": "27e87becfc5d5577c9fc304a175e632f3b060e794e673d0aaedadf736e9cbcf9"
+    },
+    {
+      "path": "proof/audit/design/render.mjs",
+      "bytes": 9858,
+      "sha256": "ff60dfcf15ad10fbf9416b51740c6928430bd1390c3f284db5b2ebb9048d1990"
+    },
+    {
+      "path": "proof/audit/design/report.py",
+      "bytes": 9050,
+      "sha256": "dd4b8c7aedfc51b5bb43dcb934a43b5a9e79ae75cb7ca100fae7ffcd54b236af"
+    },
+    {
+      "path": "proof/audit/design/scorecard.json",
+      "bytes": 2078,
+      "sha256": "59c41a94d6cf8180b860268a20f945ab396404ed5fe4f891d55d4b4f1df6860a"
+    },
+    {
+      "path": "proof/audit/design/stress.json",
+      "bytes": 405,
+      "sha256": "1c5509fc69016edc6733c754a7f86a73893248bbd23c76f138a59ced4cab78ac"
+    },
+    {
+      "path": "proof/audit/design/trial.py",
+      "bytes": 5235,
+      "sha256": "f71819223d33db2feda1ed4d0786832ff0ba3ec09247cf885c185147d6c58051"
     },
     {
       "path": "proof/db-traces/raw-writes.jsonl",
