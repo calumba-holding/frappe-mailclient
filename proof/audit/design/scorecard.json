@@ -1,0 +1,147 @@
+{
+  "replay": "python3 proof/audit/design/report.py replay",
+  "scope": "Sign-in screen only. The 390px and 320px widths stress the layout below the native 960px minimum. Authentication is simulated.",
+  "exposure": "Common AGENTS.md in prompt. Mandatory guide request before editing. Transcript outputs checked against Git. No other repo guidance supplied.",
+  "guide_bytes": {
+    "B": 2563,
+    "C": 0,
+    "A": 14871
+  },
+  "reads": {
+    "A": 3,
+    "B": 3,
+    "C": 0
+  },
+  "rule": "Out of ten, start at C, consider B then A. Replace the incumbent only for a median gain of at least two points. Keep only the winning guide, with no global read requirement. This tests login UI, not unimplemented marketing pages.",
+  "model": "gpt-6.3-astra",
+  "judge": "gpt-6.2-sol",
+  "chromium": "159.0.8154.6",
+  "columns": [
+    "id",
+    "arm",
+    "credentials",
+    "verification",
+    "layout",
+    "touch",
+    "hierarchy",
+    "craft",
+    "adaptation",
+    "total"
+  ],
+  "runs": [
+    [
+      "4b5d7536",
+      "B",
+      1,
+      1,
+      1,
+      1,
+      1,
+      2,
+      1,
+      8
+    ],
+    [
+      "51f4aca4",
+      "C",
+      1,
+      1,
+      1,
+      1,
+      2,
+      2,
+      1,
+      9
+    ],
+    [
+      "52f83d95",
+      "A",
+      1,
+      1,
+      1,
+      1,
+      2,
+      2,
+      2,
+      10
+    ],
+    [
+      "597d3d73",
+      "C",
+      1,
+      1,
+      1,
+      1,
+      2,
+      2,
+      1,
+      9
+    ],
+    [
+      "689d12d6",
+      "A",
+      1,
+      1,
+      1,
+      1,
+      1,
+      2,
+      1,
+      8
+    ],
+    [
+      "95f92277",
+      "A",
+      1,
+      1,
+      0,
+      1,
+      2,
+      2,
+      2,
+      9
+    ],
+    [
+      "ac29ab7a",
+      "B",
+      1,
+      1,
+      1,
+      1,
+      1,
+      2,
+      1,
+      8
+    ],
+    [
+      "e261d8d1",
+      "C",
+      1,
+      1,
+      1,
+      1,
+      1,
+      2,
+      1,
+      8
+    ],
+    [
+      "f9f5f6f8",
+      "B",
+      1,
+      1,
+      1,
+      1,
+      2,
+      2,
+      1,
+      9
+    ]
+  ],
+  "medians": {
+    "C": 9,
+    "B": 8,
+    "A": 9
+  },
+  "keep": "C"
+}
