@@ -443,6 +443,7 @@ export const useMailStore = defineStore("mail", () => {
   const latestSeq = ref<number>(0);
   let listRequest = 0;
   let publishedList = 0;
+  let publishedTodos = 0;
   const loading = ref<boolean>(false);
   const toast = ref<ToastNotice | null>(null);
   const lastUndoable = ref<readonly UndoableItem[] | null>(null);
@@ -1355,7 +1356,7 @@ export const useMailStore = defineStore("mail", () => {
       if (revision === accountRevision) accounts.value = acctList;
       if (imapConfigs && imapAtStart === imapRevision) imapSyncConfigs.value = imapConfigs;
       proposals.value = propList;
-      todos.value = todoList;
+      publishTodos(request, todoList);
 
       if (selectedAccount.value && disabledAccountSet.value.has(selectedAccount.value)) {
         selectedAccount.value = null;
@@ -1465,7 +1466,7 @@ export const useMailStore = defineStore("mail", () => {
       ]);
       if (!current() || !publishList(request, convRes)) return;
       proposals.value = propList;
-      todos.value = todoList;
+      publishTodos(request, todoList);
       reconcileSelectionAfterAccountChange();
       void persistCache();
     } catch {
@@ -2240,6 +2241,44 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
+  function publishTodos(request: number, rows: TodoItem[]): void {
+    if (request < publishedTodos) return;
+    publishedTodos = request;
+    todos.value = rows;
+  }
+
+  type TodoResult = { thread_id: string } | { status: "proposed" };
+
+  // A failed refresh must never enqueue the already accepted write again.
+  async function refreshAfterTodo(
+    result: TodoResult,
+    via: ActorVia,
+    current: () => boolean,
+    confirmation: string,
+  ): Promise<void> {
+    if (!current()) return;
+    const request = ++listRequest;
+    const proposed = isProposalOutcome(result);
+    try {
+      if (proposed) {
+        await refreshProposals(current);
+        if (current()) showToast({ message: "ToDo proposed for human approval.", tone: "amber" });
+        return;
+      }
+      const rows = await callMailApi<TodoItem[]>("list_todos", { scope: "team", include_closed: true }, "GET");
+      if (!current()) return;
+      publishTodos(request, rows);
+      const load = await refreshThread(result.thread_id, via);
+      if (!current() || request < publishedTodos) return;
+      if (load === "fresh") showToast({ message: confirmation, tone: "success" });
+      else showToast({ message: confirmation + " Could not refresh the conversation.", tone: "amber" });
+    } catch {
+      if (!current() || request < publishedTodos) return;
+      const message = proposed ? "ToDo proposed. Could not refresh proposals." : confirmation + " Could not refresh ToDos.";
+      showToast({ message, tone: "amber" });
+    }
+  }
+
   async function createTodo(
     payload: {
       thread_id: string;
@@ -2250,20 +2289,16 @@ export const useMailStore = defineStore("mail", () => {
     },
     via: ActorVia = "human_ui",
   ): Promise<void> {
+    const current = mailboxGuard();
+    let result: TodoResult;
     try {
-      const result = await callMailApi<unknown>("create_todo", payload, "POST", via);
-      if (isProposalOutcome(result)) {
-        await refreshProposals();
-        showToast({ message: "ToDo proposed for human approval.", tone: "amber" });
-        return;
-      }
-      todos.value = await callMailApi<TodoItem[]>("list_todos", { scope: "team", include_closed: true }, "GET");
-      await selectThread(payload.thread_id, undefined, false);
-      showToast({ message: `Assigned ToDo to ${payload.allocated_to}.`, tone: "success" });
+      result = await callMailApi<TodoResult>("create_todo", payload, "POST", via);
     } catch (err) {
+      if (!current()) return;
       if (isDesktop.value && isNetworkError(err)) {
         const opId = makeOpId();
         const queued = await enqueueOfflineMutation("create_todo", payload, via, opId);
+        if (!current()) return;
         if (queued) {
           const pendingTodo: TodoItem = {
             name: `pending:${opId}`,
@@ -2278,7 +2313,7 @@ export const useMailStore = defineStore("mail", () => {
             lease_generation: 0,
             lease_holder: null,
           };
-          todos.value = [pendingTodo, ...todos.value];
+          publishTodos(++listRequest, [pendingTodo, ...todos.value]);
           const existingDetail = detailCache.value[payload.thread_id];
           if (existingDetail) {
             detailCache.value = {
@@ -2295,7 +2330,9 @@ export const useMailStore = defineStore("mail", () => {
       }
       const msg = err instanceof MailApiError ? err.message : "Failed to assign ToDo.";
       showToast({ message: msg, tone: "error" });
+      return;
     }
+    await refreshAfterTodo(result, via, current, `Assigned ToDo to ${payload.allocated_to}.`);
   }
 
   async function updateTodoStatus(
@@ -2303,25 +2340,19 @@ export const useMailStore = defineStore("mail", () => {
     status: "Open" | "Closed" | "Cancelled",
     via: ActorVia = "human_ui",
   ): Promise<void> {
+    const current = mailboxGuard();
+    let result: TodoResult;
     try {
-      const result = await callMailApi<unknown>("update_todo", { todo_name: todoName, status }, "POST", via);
-      if (isProposalOutcome(result)) {
-        await refreshProposals();
-        showToast({ message: "ToDo update proposed for human approval.", tone: "amber" });
-        return;
-      }
-      todos.value = await callMailApi<TodoItem[]>("list_todos", { scope: "team", include_closed: true }, "GET");
-      if (selectedThreadId.value) {
-        await selectThread(selectedThreadId.value, undefined, false);
-      }
-      showToast({ message: `ToDo marked ${status}.`, tone: "success" });
+      result = await callMailApi<TodoResult>("update_todo", { todo_name: todoName, status }, "POST", via);
     } catch (err) {
+      if (!current()) return;
       if (isDesktop.value && isNetworkError(err)) {
         const queued = await enqueueOfflineMutation(
           "update_todo",
           { todo_name: todoName, status },
           via,
         );
+        if (!current()) return;
         if (queued) {
           showToast({ message: "ToDo update queued offline.", tone: "neutral" });
           return;
@@ -2329,7 +2360,9 @@ export const useMailStore = defineStore("mail", () => {
       }
       const msg = err instanceof MailApiError ? err.message : "Failed to update ToDo.";
       showToast({ message: msg, tone: "error" });
+      return;
     }
+    await refreshAfterTodo(result, via, current, `ToDo marked ${status}.`);
   }
 
   async function addComment(
