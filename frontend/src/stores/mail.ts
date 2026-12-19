@@ -1126,6 +1126,19 @@ export const useMailStore = defineStore("mail", () => {
     return detail;
   });
 
+  // A checkbox or cache refresh can change the target. Replacing a snapshot of the
+  // same document revision must keep the menu, since SQLite does not reload actions.
+  const activeEntity = computed(() => activeConversation.value?.context_lens?.linked_entities[0]);
+  let verbRequest = 0;
+  watch(
+    [selectedThreadId, () => activeEntity.value?.doctype, () => activeEntity.value?.name, () => activeEntity.value?.modified],
+    () => {
+      verbRequest += 1;
+      activeVerbs.value = [];
+    },
+    { flush: "sync" },
+  );
+
   const visibleProposals = computed<ProposalItem[]>(() =>
     proposals.value.filter(
       (p) => !p.email_account || !disabledAccountSet.value.has(p.email_account),
@@ -1463,9 +1476,6 @@ export const useMailStore = defineStore("mail", () => {
     via: ActorVia,
   ): Promise<ThreadLoad> {
     const t0 = startMs ?? performance.now();
-    if (selectedThreadId.value !== threadId) {
-      activeVerbs.value = [];
-    }
     selectedThreadId.value = threadId;
     const reqServer = serverUrl.value;
     const reqUser = currentUser.value;
@@ -1512,11 +1522,8 @@ export const useMailStore = defineStore("mail", () => {
       if (!cached) {
         recordLocalLatency("select_cold_thread", t0);
       }
-      const firstEntity = detail.context_lens.linked_entities[0];
-      if (firstEntity) {
-        void loadVerbsForEntity(firstEntity);
-      } else {
-        activeVerbs.value = [];
+      if (selectedThreadId.value === threadId && activeEntity.value) {
+        void loadVerbsForEntity(activeEntity.value);
       }
       void prefetchNeighbors(threadId);
       if (!platform.offlineStore) {
@@ -2060,15 +2067,13 @@ export const useMailStore = defineStore("mail", () => {
   }
 
   async function loadVerbsForEntity(entity: ContextEntity): Promise<void> {
-    try {
-      activeVerbs.value = await callMailApi<DocTypeVerb[]>(
-        "list_doctype_verbs",
-        { doctype: entity.doctype, docname: entity.name },
-        "GET",
-      );
-    } catch {
-      activeVerbs.value = [];
-    }
+    const request = ++verbRequest;
+    const verbs = await callMailApi<DocTypeVerb[]>(
+      "list_doctype_verbs",
+      { doctype: entity.doctype, docname: entity.name },
+      "GET",
+    ).catch(() => []);
+    if (request === verbRequest) activeVerbs.value = verbs;
   }
 
   async function executeVerb(
