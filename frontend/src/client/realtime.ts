@@ -43,7 +43,8 @@ export class MailRealtimeClient {
           path: "/socket.io",
           transports: ["websocket", "polling"],
           withCredentials: true,
-          reconnectionAttempts: 5,
+          // Keep retrying through long outages with Socket.IO exponential backoff.
+          reconnectionDelayMax: 60_000,
         });
 
         this.socket = socket;
@@ -88,45 +89,41 @@ export class MailRealtimeClient {
     let accounts = new Set<string>();
     let thread: string | null = null;
     let stop: (() => void) | undefined;
-    let reconnect = false;
 
-    socket.on("connect", async () => {
+    socket.on("connect", () => {
       // A new connection has no room memberships. Use the latest selections,
       // including any changes made while the network was down.
-      const joins: Promise<unknown>[] = [];
-      let catchUp = reconnect;
-      const current = watchEffect(() => {
+      const current = watchEffect(async () => {
         const enabled = new Set(this.store.enabledAccounts.map((account) => account.name));
         for (const name of accounts) {
           if (!enabled.has(name)) socket.emit("mailclient:leave_account", name);
         }
-        for (const name of enabled) {
-          if (accounts.has(name)) continue;
-          if (catchUp) joins.push(socket.timeout(10_000).emitWithAck("mailclient:join_account", name));
-          else socket.emit("mailclient:join_account", name);
-        }
+        const joining = [...enabled].filter((name) => !accounts.has(name));
         accounts = enabled;
         const id = this.store.selectedThreadId;
         const account = id && (this.store.conversations.find((row) => row.thread_id === id)?.email_account
           ?? this.store.detailCache[id]?.thread.email_account);
         const next = account && !enabled.has(account) ? null : id;
-        if (next === thread) return;
-        if (thread) socket.emit("mailclient:leave_thread", thread);
-        thread = next;
-        this.store.presenceByThread = {};
-        this.store.typingByThread = {};
-        if (thread) socket.emit("mailclient:join_thread", thread);
+        if (next !== thread) {
+          if (thread) socket.emit("mailclient:leave_thread", thread);
+          thread = next;
+          this.store.presenceByThread = {};
+          this.store.typingByThread = {};
+          if (thread) socket.emit("mailclient:join_thread", thread);
+        }
+
+        // A change can arrive between the list read and the server granting
+        // membership. Refresh once after the new subscriptions are active.
+        if (!joining.length) return;
+        await Promise.allSettled(joining.map((name) =>
+          socket.timeout(10_000).emitWithAck("mailclient:join_account", name)));
+        if (socket.connected && stop === current && joining.some((name) => accounts.has(name))) {
+          await this.refresh(thread);
+        }
       });
       stop = current;
-      if (!catchUp) return;
-      catchUp = false;
-      // Wait until subscriptions are active before fetching updates missed during
-      // the gap. A disconnect while waiting invalidates this connection's read.
-      await Promise.allSettled(joins);
-      if (socket.connected && stop === current) await this.refresh(thread);
     });
     socket.on("disconnect", () => {
-      reconnect = true;
       stop?.();
       accounts.clear();
       thread = null;

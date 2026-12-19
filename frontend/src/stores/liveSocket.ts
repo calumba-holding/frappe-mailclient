@@ -1,13 +1,13 @@
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
-import type { Socket } from "socket.io-client";
+import type { ManagerOptions, Socket } from "socket.io-client";
 import { MailRealtimeClient } from "@/client/realtime";
 import { getPlatform } from "@/platform";
 import { openInbox } from "./tearInbox";
 
 const handlers = createRequire(import.meta.url)("../../../realtime/handlers.js") as (socket: unknown) => void;
 
-export function openLive(explicit = true) {
+export function openLive(explicit = true, connected = true) {
   const store = openInbox(["work"]);
   Object.assign(window, { mailclientBoot: {
     sitename: "mail.example.org",
@@ -15,11 +15,12 @@ export function openLive(explicit = true) {
   } });
   const platform = getPlatform();
   const httpFetch = platform.httpFetch;
-  const server = { version: 1, writes: 0 };
+  const server = { version: 1, writes: 0, lists: 0 };
   platform.httpFetch = async (request) => {
     if (request.method !== "GET") server.writes++;
     const rows = store.conversations.map((row) => ({ ...row, thread_rev: server.version, seen: false }));
     const op = request.url.split("?")[0]?.split(".").at(-1);
+    if (op === "list_conversations") server.lists++;
     const data = op === "list_conversations" ? { conversations: rows, latest_seq: server.version }
       : op === "get_conversation" ? { thread: rows[0], context_lens: { linked_entities: [] } }
       : op === "list_accounts" ? store.accounts : [];
@@ -45,7 +46,9 @@ export function openLive(explicit = true) {
   });
   const client = new MailRealtimeClient(store);
   let address = "";
-  client.connect((url) => {
+  let options: Partial<ManagerOptions> = {};
+  client.connect((url, opts: Partial<ManagerOptions> = {}) => {
+    options = opts;
     address = String(url);
     handlers(wire);
     return wire as unknown as Socket;
@@ -54,9 +57,9 @@ export function openLive(explicit = true) {
     wire.connected = true;
     wire.emit("connect");
   }
-  resume();
+  if (connected) resume();
   return {
-    store, wire, rooms, address, resume, server,
+    store, wire, rooms, address, resume, server, options,
     close() {
       client.disconnect();
       platform.httpFetch = httpFetch;

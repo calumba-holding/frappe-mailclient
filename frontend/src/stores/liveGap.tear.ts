@@ -3,11 +3,12 @@ import { openLive } from "./liveSocket";
 
 type Action = "gap" | "clear" | "preview";
 
-const inbox = host({
-  open: () => openLive(),
+const liveInbox = (connected: boolean) => host({
+  open: () => openLive(true, connected),
   async act({ store, wire, server, resume }, action: Action) {
     if (action === "gap") {
-      wire.disconnect();
+      if (wire.connected) wire.disconnect();
+      else wire.emit("connect_error", new Error("Offline"));
       server.version++;
       resume();
     } else if (action === "preview") await store.selectThread("work", undefined, false);
@@ -23,7 +24,9 @@ const inbox = host({
   close: (app) => app.close(),
 });
 
-export default test<Action, undefined, { inbox: typeof inbox }>({
+const inbox = liveInbox(true);
+
+export const gap = test<Action, undefined, { inbox: typeof inbox }>({
   id: "live-gap",
   hosts: { inbox },
   concurrency: 2,
@@ -36,4 +39,10 @@ export default test<Action, undefined, { inbox: typeof inbox }>({
     expect(row, "missed-updates-loaded").toEqual(version);
     if (selected) expect(detail, "reader-catches-up").toEqual(version);
   },
+});
+
+export default test<Action, undefined, { inbox: typeof inbox }>({
+  ...gap,
+  id: "live-first",
+  hosts: { inbox: liveInbox(false) },
 });
