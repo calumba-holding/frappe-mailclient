@@ -25,7 +25,7 @@
     },
     "GP-03": {
       "tla_spec": "specs/tla/GP03_SealedSend.tla",
-      "tla_spec_sha256": "5a4f56dce1f59c01e7437f257f406f2faaf20bec5efdf905af1ad0dcc67acf70",
+      "tla_spec_sha256": "ba5219d252edcc8ae586440c9e14d0c851ee142f2aa2a1b29a6698429e554f41",
       "tla_cfg_sha256": "d08c6d7d12a0b723c1417c8bf8051d941bd11de838056042e886daf2a976ea02",
       "tla_broken_cfg_sha256": "6ab0e3ce3c3ebf748936714dc47047efa8e137a2ed46d53211401a7cf1734839",
       "owner_files_sha256": {

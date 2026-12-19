@@ -1,7 +1,7 @@
 ---- MODULE GP03_SealedSend ----
 (***************************************************************************)
 (* GP-03: one persisted Mail Draft from creation to the Frappe Email Queue *)
-(* handoff (SMTP delivery is out of scope). See docs/gp03-model.md.        *)
+(* handoff (SMTP delivery is out of scope).                                *)
 (*                                                                         *)
 (* st is the committed draft_state. "sending" never commits: it exists     *)
 (* only inside a release transaction, modelled by tx > 0 while st stays    *)

@@ -1,6 +1,5 @@
 # Frappe Mailclient
 
-Keyboard-first, collaborative, AI-native email client built as a Frappe v16 app.
+A collaborative, keyboard-first email client for Frappe v16.
 
-See [GOAL.md](./GOAL.md) for architecture, requirements, and verification gates.
-See [proof/](./proof/) for reproducible verification artifacts.
+[Desktop setup](clients/desktop/README.md) · [Releases](docs/RELEASE.md) · [Verification artifacts](proof/)
