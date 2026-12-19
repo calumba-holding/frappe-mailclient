@@ -46,7 +46,10 @@ function check(key, ok, reason) {
   }
 }
 try {
-  for (const [width, height] of [[1280,800],[390,844],[320,480]]) {
+  const stress = process.argv.includes("--stress");
+  const viewports = stress ? [[960,620],[320,480]] : [[1280,800],[390,844],[320,480]];
+  const clipped = [];
+  for (const [width, height] of viewports) {
     const page = await browser.newPage({viewport:{width,height}, reducedMotion:"reduce"});
     page.setDefaultTimeout(1800);
     await page.route("**/*", route => {
@@ -88,6 +91,28 @@ try {
       await page.goto("http://local.test/");
       await server.waitFor();
       await page.evaluate(()=>document.fonts.ready);
+      if (stress) {
+        // Unscored follow-up. A disabled field can hide the portion distinguishing two hosts.
+        const host = servers[2];
+        await page.getByRole("button").filter({hasText:host}).click();
+        await user.fill("alex");
+        await field("password-input").fill("example");
+        await submit.click();
+        await page.evaluate(()=>window.answer());
+        await otp.waitFor();
+        await server.scrollIntoViewIfNeeded();
+        const fits = await server.evaluate((el, host) => {
+          if (!el.disabled || el.value !== "https://" + host) return false;
+          if (el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1) return true;
+          return [...document.querySelectorAll("body *")].some(node =>
+            node.childElementCount === 0 && node.innerText?.includes(host) &&
+            node.clientWidth > 0 && node.scrollWidth <= node.clientWidth + 1 &&
+            node.scrollHeight <= node.clientHeight + 1);
+        }, host);
+        if (!fits) clipped.push(width);
+        await page.close();
+        continue;
+      }
       if (width===1280) await capture("desktop");
       await submit.click();
       check("credentials",await field("login-error").isVisible() && await page.evaluate(()=>!window.calls.length),"invalid form");
@@ -119,13 +144,17 @@ try {
       const last = await page.evaluate(()=>window.calls.at(-1).body);
       check(stage,last.tmpId==="ticket" && last.otp==="042190","verification payload");
     } catch (error) {
+      if (stress) throw error;
       check(stage,false,width+" "+error.message.split("\n")[0]);
       if (stage==="credentials") point.verification=false;
     }
     await page.close();
   }
+  if (stress) writeFileSync("../clipped.json", JSON.stringify(clipped));
 } finally {
   await browser.close();
 }
-if (result.sizes.length!==6) point.layout=point.touch=false;
-writeFileSync("../metrics.json",JSON.stringify({...result,point}));
+if (!process.argv.includes("--stress")) {
+  if (result.sizes.length!==6) point.layout=point.touch=false;
+  writeFileSync("../metrics.json",JSON.stringify({...result,point}));
+}

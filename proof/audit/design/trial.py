@@ -58,7 +58,7 @@ def init():
             print(run.name)
 
 
-def build(run, commit, source):
+def build(run, commit, source, *, stress=False):
     app = run / "app"
     if not (run / "node_modules").exists():
         (run / "node_modules").symlink_to(REPO / "node_modules")
@@ -79,7 +79,7 @@ def build(run, commit, source):
         (app / "node_modules").symlink_to(REPO / "frontend/node_modules")
     (app / "src/Login.vue").write_text(source)
     (app / "render.mjs").write_bytes((HERE / "render.mjs").read_bytes())
-    subprocess.run(["node", "render.mjs"], cwd=app, check=True)
+    subprocess.run(["node", "render.mjs"] + (["--stress"] if stress else []), cwd=app, check=True)
 
 
 def serve(run, action):

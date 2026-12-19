@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from trial import HERE, SPEC, TARGET, build, get, git, snapshots
+from trial import BASE, HERE, REPO, SPEC, TARGET, build, get, git, snapshots
 
 SCREENS = ("desktop", "phone", "verify")
 EVIDENCE = HERE / "evidence.zip"
@@ -154,6 +154,23 @@ Use ONLY your isolated virtual workspace via exec_command: python3 {tool} {token
     (HERE / "scorecard.json").write_text(json.dumps(summary(rows, judge, traces), indent=2) + "\n")
 
 
+def clipped_widths(source):
+    with tempfile.TemporaryDirectory() as work:
+        run = Path(work)
+        build(run, BASE, source, stress=True)
+        return json.loads((run / "clipped.json").read_text())
+
+
+def stress():
+    # This failure was first reported during the experiment. Keep it independent of the scoring.
+    with ZipFile(EVIDENCE) as archive:
+        rows = json.loads(archive.read("runs.json"))
+    failures = {"original": clipped_widths(get(BASE, TARGET))}
+    for row in rows:
+        failures[row["id"]] = clipped_widths(row["source"])
+    print(json.dumps({"clipped_verification_url_at_widths": failures}, indent=2))
+
+
 def replay():
     with tempfile.TemporaryDirectory() as work, ZipFile(EVIDENCE) as archive:
         tmp = Path(work)
@@ -181,5 +198,11 @@ if __name__ == "__main__":
         sys.exit("Enable assertions for the audit")
     if sys.argv[1:] == ["replay"]:
         replay()
+    elif sys.argv[1:] == ["stress"]:
+        stress()
+    elif sys.argv[1:] == ["check-url"]:
+        widths = clipped_widths((REPO / TARGET).read_text())
+        if widths:
+            sys.exit(f"Verification clips the server URL at widths {widths}")
     else:
         {"blind": blind, "record": record}[sys.argv[1]](Path(sys.argv[2]))
