@@ -1,0 +1,9 @@
+{
+  "inherits": "../protocol.json",
+  "unchanged": ["base", "target", "arms", "excerpt_lines_inclusive", "assignment", "method", "visual", "recurring"],
+  "fresh_runs": "Three new randomized blocks, each with one A, B and C. Use the same frozen source as the first study. No prior runs enter scoring. Record blocks before launching. Random opaque IDs determine presentation order within each block.",
+  "automated": "Keep the original four probes. Include textareas in geometry. Require hit testing only for enabled controls. Also test whether the longest server URL fits during verification at 960 and 320 px separately. A failure to build or render has zero passes and ranks last. Repeat infrastructure failures only.",
+  "judge": "A separate model sees only the three anonymous Chromium screenshots per candidate. Within each block rank designs best first on the three inherited visual axes weighted equally. Ties are allowed for indistinguishable quality. Give specific reasons. Also assign the inherited 0 to 2 scores per axis. The 10-point totals and medians are descriptive only. Direct comparisons may distinguish two perfect scores.",
+  "decision": "A winner must be strictly first in all three blinded blocks and match or exceed both other arms in total passes on each of six automated checks separately. A wins retain full, B wins retain excerpts, C wins remove. Any other result is inconclusive and retains the restored full guide. No minimum gain on a capped score.",
+  "scope": "A small decision experiment on sign-in only, with simulated authentication. No claims of statistical significance or generalization to marketing pages."
+}
