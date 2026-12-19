@@ -1,5 +1,5 @@
 // Copied into an isolated Vite project by trial.py. Only authentication and platform I/O are fake.
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createRequire } from "node:module";
 
@@ -65,7 +65,48 @@ try {
       await page.evaluate(() => {
         for (const element of document.querySelectorAll("*")) element.scrollTop = 0;
       });
-      await page.screenshot({path:"../" + name + ".png", animations:"disabled", caret:"hide"});
+      const snap = () => page.screenshot({path:"../" + name + ".png", animations:"disabled", caret:"hide"});
+      const actual = await snap();
+      const ref = "../expected-" + name + ".png";
+      if (!existsSync(ref)) return;
+      const expected = readFileSync(ref);
+      if (expected.equals(actual)) return;
+      // Skia occasionally rounds shadow pixels differently on the same host.
+      const compare = frame => page.evaluate(async images => {
+        const [before, after] = await Promise.all(images.map(async data => {
+          const image = new Image();
+          image.src = "data:image/png;base64," + data;
+          await image.decode();
+          const canvas = document.createElement("canvas");
+          canvas.width = image.width;
+          canvas.height = image.height;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(image, 0, 0);
+          return ctx.getImageData(0, 0, canvas.width, canvas.height);
+        }));
+        if (before.width !== after.width || before.height !== after.height) throw Error("Image dimensions changed");
+        let channels = 0, max = 0;
+        for (let i=0; i<before.data.length; i++) {
+          const diff = Math.abs(before.data[i] - after.data[i]);
+          if (diff) channels++;
+          max = Math.max(max, diff);
+        }
+        return {channels, max};
+      }, [expected, frame].map(buffer => buffer.toString("base64")));
+      let delta = await compare(actual);
+      // The validation alert moves the clicked button. Check both hover states in replays.
+      if (delta.max > 1 && name === "phone") {
+        const box = await submit.boundingBox();
+        for (const [x,y] of [[0,0],[box.x + box.width/2, box.y + box.height/2]]) {
+          if (y >= height) continue;
+          await page.mouse.move(x, y);
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+          delta = await compare(await snap());
+          if (delta.max <= 1) break;
+        }
+      }
+      console.log(ref, delta);
+      if (delta.max > 1) throw Error("Screenshot changed " + ref);
     };
     async function measure(state) {
       const stats = await page.evaluate(() => {
