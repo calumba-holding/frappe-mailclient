@@ -419,6 +419,7 @@ export const useMailStore = defineStore("mail", () => {
   const lastUndoable = ref<readonly UndoableItem[] | null>(null);
   const perfSamples = ref<PerfSample[]>([]);
   const pendingOpPromises = new Map<string, Promise<void>>();
+  const pendingFlags = new Map<string, { before: boolean }[]>();
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let toastRemainingMs = 0;
   let toastStartedAt = 0;
@@ -485,6 +486,7 @@ export const useMailStore = defineStore("mail", () => {
   }
 
   function resetMailboxState(): void {
+    pendingFlags.clear();
     accounts.value = [];
     imapSyncConfigs.value = {};
     selectedAccount.value = null;
@@ -1945,32 +1947,47 @@ export const useMailStore = defineStore("mail", () => {
     const row = conversations.value[idx];
     if (!row) return;
 
-    const next = applyFlagOp(toStateModel(row), action);
-    conversations.value.splice(idx, 1, {
-      ...row,
-      seen: next.seen,
-      starred: next.starred,
-      pinned: next.pinned,
-    });
+    const field = action === "star" || action === "unstar" ? "starred"
+      : action === "pin" || action === "unpin" ? "pinned" : "seen";
+    const value = applyFlagOp(toStateModel(row), action)[field];
+    const key = `${field}:${threadId}`;
+    const writes = pendingFlags.get(key) ?? [];
+    const write = { before: row[field] };
+    writes.push(write);
+    pendingFlags.set(key, writes);
+    conversations.value.splice(idx, 1, { ...row, [field]: value });
     recordLocalLatency(`flag:${action}`, t0);
 
+    const params = { thread_id: threadId, action };
+    let accepted = true;
     try {
-      await callMailApi("toggle_flag", { thread_id: threadId, action }, "POST", via);
+      await callMailApi("toggle_flag", params, "POST", via);
     } catch (err) {
-      if (isDesktop.value && isNetworkError(err)) {
-        const queued = await enqueueOfflineMutation(
-          "toggle_flag",
-          { thread_id: threadId, action },
-          via,
-        );
-        if (queued) return;
+      if (pendingFlags.get(key) !== writes) return;
+      accepted = isDesktop.value && isNetworkError(err) && await enqueueOfflineMutation("toggle_flag", params, via);
+      if (!accepted) {
+        const msg = err instanceof MailApiError ? err.message : "Failed to update flag.";
+        showToast({ message: msg, tone: "error" });
       }
-      const rollbackIdx = conversations.value.findIndex((c) => c.thread_id === threadId);
-      if (rollbackIdx >= 0) {
-        conversations.value.splice(rollbackIdx, 1, row);
-      }
-      const msg = err instanceof MailApiError ? err.message : "Failed to update flag.";
-      showToast({ message: msg, tone: "error" });
+    }
+    // A confirmed write supersedes earlier writes to this flag. A rejected one
+    // passes its rollback value to the next pending write, if there is one.
+    const index = writes.indexOf(write);
+    if (pendingFlags.get(key) !== writes || index < 0) return;
+    if (accepted) writes.splice(0, index + 1);
+    else writes.splice(index, 1);
+    if (!writes.length) pendingFlags.delete(key);
+    if (accepted) return;
+
+    const later = writes[index];
+    if (later) {
+      later.before = write.before;
+      return;
+    }
+    const pos = conversations.value.findIndex((c) => c.thread_id === threadId);
+    const current = conversations.value[pos];
+    if (current?.[field] === value) {
+      conversations.value.splice(pos, 1, { ...current, [field]: write.before });
     }
   }
 
