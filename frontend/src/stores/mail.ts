@@ -437,6 +437,7 @@ export const useMailStore = defineStore("mail", () => {
   let publishedList = 0;
   let publishedTodos = 0;
   const loading = ref<boolean>(false);
+  let bootstrapRequest = 0;
   const toast = ref<ToastNotice | null>(null);
   const lastUndoable = ref<readonly UndoableItem[] | null>(null);
   const perfSamples = ref<PerfSample[]>([]);
@@ -540,6 +541,7 @@ export const useMailStore = defineStore("mail", () => {
     commentDrafts.value = new Map();
     activeVerbs.value = [];
     latestSeq.value = 0;
+    loading.value = false;
     publishedList = ++listRequest;
     lastResetLoadSeq = ++threadLoadSeq;
     pendingThreadLoad.clear();
@@ -671,12 +673,7 @@ export const useMailStore = defineStore("mail", () => {
 
   function handleSessionExpired(): void {
     if (!isDesktop.value) return;
-    void platform.clearActiveProfile();
-    resetMailboxState();
-    lastBootForSnapshot = null;
-    currentUser.value = "Guest";
-    currentUserFullName.value = "Guest";
-    authState.value = "login_required";
+    switchServer();
     showToast({ message: "Session expired — please sign in again.", tone: "amber" });
   }
 
@@ -811,37 +808,30 @@ export const useMailStore = defineStore("mail", () => {
     if (!isDesktop.value) return;
     authState.value = "checking";
     const saved = await platform.getSavedServerUrl();
+    const recent = await platform.getRecentServerUrls();
+    if (authState.value !== "checking") return;
     serverUrl.value = saved;
-    recentServerUrls.value = await platform.getRecentServerUrls();
+    recentServerUrls.value = recent;
     if (!saved) {
-      void platform.clearActiveProfile();
-      authState.value = "login_required";
+      switchServer();
       return;
     }
 
     const sqlite = platform.offlineStore;
     const current = sqliteDetailGuard();
     const cachedSnap = sqlite ? await sqlite.loadSnapshot(saved) : null;
+    if (authState.value !== "checking") return;
     const cachedBoot =
       cachedSnap?.boot && typeof cachedSnap.boot === "object"
         ? (cachedSnap.boot as unknown as BootPayload)
         : null;
     const cachedUser = cachedBoot?.user && cachedBoot.user !== "Guest" ? cachedBoot.user : null;
 
+    let remoteBoot: BootPayload;
     try {
-      const remoteBoot = await fetchBootContext();
-      isOffline.value = false;
-      if (cachedSnap && cachedUser && cachedUser === remoteBoot.user) {
-        applyOfflineSnapshot(cachedSnap, current);
-      } else {
-        resetMailboxState();
-      }
-      applyBootPayload(remoteBoot, true);
-      if (pendingSyncCount.value > 0) {
-        await flushOutbox();
-      }
-      await bootstrap();
+      remoteBoot = await fetchBootContext();
     } catch (err) {
+      if (authState.value !== "checking") return;
       if (cachedSnap && cachedBoot && cachedUser && isNetworkError(err)) {
         applyOfflineSnapshot(cachedSnap, current);
         applyBootPayload(cachedBoot, true);
@@ -852,10 +842,21 @@ export const useMailStore = defineStore("mail", () => {
         });
         return;
       }
-      resetMailboxState();
-      void platform.clearActiveProfile();
-      authState.value = "login_required";
+      switchServer();
+      return;
     }
+
+    if (authState.value !== "checking") return;
+    isOffline.value = false;
+    if (cachedSnap && cachedUser && cachedUser === remoteBoot.user) {
+      applyOfflineSnapshot(cachedSnap, current);
+    } else {
+      resetMailboxState();
+    }
+    applyBootPayload(remoteBoot, true);
+    const sameMailbox = mailboxGuard();
+    if (pendingSyncCount.value > 0) await flushOutbox();
+    if (sameMailbox()) await bootstrap();
   }
 
   async function connectAndLogin(
@@ -877,7 +878,19 @@ export const useMailStore = defineStore("mail", () => {
   function switchServer(): void {
     if (!isDesktop.value) return;
     void platform.clearActiveProfile();
+    clearDesktopSession();
+  }
+
+  function clearDesktopSession(): void {
+    dismissToast();
+    resetMailboxState();
+    lastBootForSnapshot = null;
+    setRuntimeBootPayload(null);
+    currentUser.value = "Guest";
+    currentUserFullName.value = "Guest";
+    teammates.value = [];
     authState.value = "login_required";
+    void platform.setUnreadBadge(0);
   }
 
   async function logout(): Promise<void> {
@@ -897,12 +910,7 @@ export const useMailStore = defineStore("mail", () => {
         // Always preserve pending/conflicted outbox rows atomically in SQLite on sign-out.
         await platform.offlineStore.clearScope(prevServer, prevUser, true);
       }
-      resetMailboxState();
-      lastBootForSnapshot = null;
-      currentUser.value = "Guest";
-      currentUserFullName.value = "Guest";
-      authState.value = "login_required";
-      void platform.setUnreadBadge(0);
+      clearDesktopSession();
     }
   }
 
@@ -1339,12 +1347,15 @@ export const useMailStore = defineStore("mail", () => {
   }
 
   async function bootstrap({ selectFirst = true } = {}): Promise<void> {
+    const current = mailboxGuard();
     const request = ++listRequest;
     const revision = accountRevision;
     const imapAtStart = imapRevision;
+    bootstrapRequest = request;
     loading.value = true;
-    await hydrateFromCache();
     try {
+      await hydrateFromCache();
+      if (!current()) return;
       const [acctList, convRes, propList, todoList, imapConfigs] = await Promise.all([
         callMailApi<EmailAccountSummary[]>("list_accounts", {}, "GET"),
         callMailApi<{ conversations: ConversationRow[]; total: number; latest_seq: number }>(
@@ -1356,7 +1367,7 @@ export const useMailStore = defineStore("mail", () => {
         callMailApi<TodoItem[]>("list_todos", { scope: "team", include_closed: true }, "GET"),
         callMailApi<Record<string, ImapSyncConfig>>("list_imap_sync_configs", {}, "GET").catch(() => null),
       ]);
-      if (!publishList(request, convRes)) return;
+      if (!current() || !publishList(request, convRes)) return;
       isOffline.value = false;
       if (revision === accountRevision) accounts.value = acctList;
       if (imapConfigs && imapAtStart === imapRevision) imapSyncConfigs.value = imapConfigs;
@@ -1379,10 +1390,11 @@ export const useMailStore = defineStore("mail", () => {
           await selectThread(first.thread_id);
         }
       }
-      void persistCache();
+      if (current()) void persistCache();
     } catch (err) {
+      if (!current() || request < publishedList) return;
       if (isDesktop.value && err instanceof MailApiError && err.code === "UNAUTHENTICATED") {
-        authState.value = "login_required";
+        handleSessionExpired();
         return;
       }
       if (isDesktop.value && isNetworkError(err)) {
@@ -1395,7 +1407,7 @@ export const useMailStore = defineStore("mail", () => {
       const msg = err instanceof MailApiError ? err.message : "Failed to load mailbox.";
       showToast({ message: msg, tone: "error" });
     } finally {
-      loading.value = false;
+      if (bootstrapRequest === request) loading.value = false;
     }
   }
 
