@@ -55,8 +55,17 @@ export const UPDATE_SERVER_MESSAGE =
 
 /** The server's UTC send_after as epoch milliseconds, or null when it is missing or unreadable. */
 function sendAfterMs(sendAfter: string | null | undefined): number | null {
-  const parsed = sendAfter ? Date.parse(`${sendAfter.replace(" ", "T")}Z`) : Number.NaN;
-  return Number.isNaN(parsed) ? null : parsed;
+  if (typeof sendAfter !== "string") return null;
+  const timestamp = sendAfter.replace(" ", "T");
+  const parsed = Date.parse(`${timestamp}Z`);
+  // Date.parse otherwise accepts partial dates and normalizes impossible days.
+  if (Number.isNaN(parsed) || new Date(parsed).toISOString().slice(0, 19) !== timestamp.slice(0, 19)) return null;
+  const fraction = timestamp.slice(19);
+  if (fraction && (!fraction.startsWith(".") || fraction.length < 2 || fraction.length > 7)) return null;
+  for (const digit of fraction.slice(1)) {
+    if (digit < "0" || digit > "9") return null;
+  }
+  return parsed;
 }
 
 export function isDraftRevision(value: unknown): value is number {
@@ -126,15 +135,25 @@ export function initialComposerSend(draft: DraftItem | null, threadId: string | 
 
 /** Decides a lost seal answer from the draft as the server lists it now; undefined means it is not listed. */
 export function recheckedSeal(draft: DraftItem | undefined, save: SealedSave, now: number): ComposerSendEvent {
-  const revision = sealedRevision(draft, save);
-  if (revision !== null && draft) {
-    if (draft.supports_send_revision !== true) return { type: "stale", message: UPDATE_SERVER_MESSAGE };
-    return { type: "sealed", draftId: save.draftId, revision, deadline: sendAfterMs(draft.send_after) ?? now };
-  }
   if (!draft) return { type: "stale", message: GONE_MESSAGE };
+  if (
+    !save.draftId || draft.name !== save.draftId ||
+    (draft.thread_id !== undefined && draft.thread_id !== save.threadId) ||
+    (draft.payload_sha256 !== undefined && draft.payload_sha256 !== save.payloadSha256)
+  ) return { type: "stale", message: STALE_MESSAGE };
+  const revision = sealedRevision(draft, save);
+  if (revision !== null) {
+    if (draft.supports_send_revision !== true) return { type: "stale", message: UPDATE_SERVER_MESSAGE };
+    const deadline = draft.send_after == null ? now : sendAfterMs(draft.send_after);
+    if (deadline === null) return { type: "stale", message: UNREADABLE_MESSAGE };
+    return { type: "sealed", draftId: save.draftId, revision, deadline };
+  }
   const untouched =
     (draft.draft_state === "editing" || draft.draft_state === "proposed") &&
+    draft.sealed_by == null && draft.sealed_sha256 == null && draft.send_after == null &&
+    isDraftRevision(save.revision) &&
     isDraftRevision(save.savedRevision) &&
+    save.savedRevision + 1 === save.revision &&
     draft.draft_revision === save.savedRevision;
   return untouched ? { type: "sealFailed" } : { type: "stale", message: STALE_MESSAGE };
 }

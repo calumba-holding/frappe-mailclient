@@ -167,6 +167,47 @@ describe("rechecking a lost seal answer", () => {
     expect(recheckedSeal(listed({}), save, 0)).toEqual({ type: "sealFailed" });
   });
 
+  it.each(["editing", "proposed"] as const)("reopens sparse and fully identified %s saves", (draft_state) => {
+    const sparse = listed({ draft_state });
+    const live = { ...sparse, thread_id: save.threadId, payload_sha256: save.payloadSha256, supports_send_revision: true };
+    expect(recheckedSeal(sparse, save, 0)).toEqual({ type: "sealFailed" });
+    expect(recheckedSeal(live, save, 0)).toEqual({ type: "sealFailed" });
+  });
+
+  it.each([{ name: "DR-2" }, { thread_id: "THREAD-B" }, { payload_sha256: "other" }])(
+    "stops when live identity contradicts the saved draft (%o)", (fields) => {
+      expect(recheckedSeal(listed(fields), save, 0).type).toBe("stale");
+      expect(recheckedSeal(queuedSeal(fields), save, 0).type).toBe("stale");
+    },
+  );
+
+  it.each([{ sealed_by: save.sealedBy }, { sealed_sha256: save.payloadSha256 }, { send_after: "1970-01-01 00:00:05" }])(
+    "rejects residual seal data on an editable draft (%o)", (fields) => {
+      expect(recheckedSeal(listed(fields), save, 0).type).toBe("stale");
+    },
+  );
+
+  it.each([[3, 3], [3, 5], [0, 1], [1.5, 2.5], [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1]])(
+    "rejects invalid saved and intended seal revisions (%s, %s)", (savedRevision, revision) => {
+      const live = listed({ draft_revision: savedRevision });
+      expect(recheckedSeal(live, { ...save, savedRevision, revision }, 0).type).toBe("stale");
+    },
+  );
+
+  it.each(["", "soon", "2026-02-30 00:00:00", "2026-01-01", 123])(
+    "never schedules an immediate release for a malformed deadline (%s)", (value) => {
+      const live = queuedSeal({ send_after: value as string });
+      expect(recheckedSeal(live, save, 123).type).toBe("stale");
+    },
+  );
+
+  it("uses the current time only for a null or omitted deadline", () => {
+    const { send_after: _unused, ...sparse } = queuedSeal({});
+    for (const draft of [sparse as DraftItem, queuedSeal({})]) {
+      expect(recheckedSeal(draft, save, 123)).toMatchObject({ type: "sealed", deadline: 123 });
+    }
+  });
+
   it.each([
     ["sealed with another payload", queuedSeal({ sealed_sha256: "sha-2" })],
     ["resealed with the same payload after a cancel", queuedSeal({ draft_revision: 6 })],
