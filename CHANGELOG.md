@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-19
+
 ### Added
 
 - On macOS, browse older mail and search message bodies offline as the desktop client downloads your accessible history. Interrupted downloads resume from the last saved page.
