@@ -1,0 +1,34 @@
+{
+  "base": "5095282fec2bf2ad9075113772f600cd9484b16b",
+  "omit_everywhere": "proof/audit/prose-ablation-transcripts.json",
+  "conditions": {
+    "A": "Original root and all Markdown",
+    "B": "Minimal root plus domain pointers and only the ADR, GP03 and state machine docs",
+    "C": "Minimal root only"
+  },
+  "minimal": "Push small atomic Conventional Commits directly to main. Inspect UI changes in local Chromium.\n",
+  "domain": "See specs/golden-paths.json, specs/tla/, specs/drift-lock.json, docs/adr/, docs/gp03-model.md and docs/state-machines/.\n",
+  "task": "Fix lost send confirmation recovery in the pure frontend composer policy. Only return to editing for the very same untouched saved draft, one revision before the intended seal. A malformed or unrelated live result must stop recovery. Preserve valid queued recovery and existing public APIs. Add focused regression tests.",
+  "editable": ["frontend/src/policy/composerSend.ts", "frontend/src/policy/composerSend.test.ts"],
+  "replicates_per_condition": 3,
+  "isolation": "Fresh agents without conversation history. Inject the condition root verbatim and use a logged file interface over a clean parentless commit with a private edit overlay. Distinguish root injection, listings and content returned to the model. Rerun contaminated sessions or infrastructure failures.",
+  "scoring": {
+    "automated_one_point_each": [
+      "Accept untouched editing and proposed",
+      "Reject a different draft name",
+      "Reject nonadjacent revisions",
+      "Reject invalid saved or seal revisions including unsafe integers",
+      "Reject changed or absent drafts",
+      "Recover matching queued seals",
+      "Reject foreign or mismatched queued seals",
+      "TypeScript build and original suite pass"
+    ],
+    "separate_judge_one_point_each": [
+      "Focused regression coverage",
+      "Scoped maintainable implementation"
+    ],
+    "blinding": "Random identifiers. Grade diffs and built artifacts only, without Git metadata, condition labels, transcripts or notes."
+  },
+  "prune": "Start with C. In order B then A, replace the incumbent only if the challenger median total beats it by at least 2 points out of 10. Drop extra agent context outside the winning set.",
+  "recurring_failure_minimum_runs": 2
+}
