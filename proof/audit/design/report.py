@@ -75,14 +75,19 @@ def read_run(run):
 
 
 def blind(tmp):
-    # Copy only browser output to a flat directory. Random identifiers predate all participants.
+    # Rebuild from source outside each participant's preview directory, as in replay().
     dest = tmp / "blind"
-    dest.mkdir(exist_ok=True)
-    for path in tmp.glob("*/session"):
-        run = path.parent
-        code = read_run(run)["id"]
-        for state in SCREENS:
-            shutil.copyfile(run / f"{state}.png", dest / f"{code}-{state}.png")
+    dest.mkdir()
+    with tempfile.TemporaryDirectory() as work:
+        commits = snapshots(Path(work))
+        for path in tmp.glob("*/session"):
+            row = read_run(path.parent)
+            run = Path(work) / row["id"]
+            run.mkdir()
+            build(run, commits[row["arm"]], row["source"])
+            assert json.loads((run / "metrics.json").read_text()) == row["metrics"]
+            for state in SCREENS:
+                shutil.copyfile(run / f"{state}.png", dest / f"{run.name}-{state}.png")
     assert len(list(dest.iterdir())) == 27
 
 
