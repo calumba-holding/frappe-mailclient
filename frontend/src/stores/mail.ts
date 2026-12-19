@@ -1142,6 +1142,27 @@ export const useMailStore = defineStore("mail", () => {
     ),
   );
 
+  const visibleThreadIds = computed(() => new Set(visibleConversations.value.map((row) => row.thread_id)));
+
+  watch(visibleThreadIds, (visible) => {
+    if (!selectedThreadIds.value.length) return;
+    selectedThreadIds.value = selectedThreadIds.value.filter((id) => visible.has(id));
+    if (!selectedThreadIds.value.length || !selectionAnchorThreadId.value || !visible.has(selectionAnchorThreadId.value)) {
+      selectionAnchorThreadId.value = selectedThreadIds.value[0] ?? null;
+    }
+  });
+
+  watch([selectedAccount, activeSplit, searchQuery], () => {
+    if (activeFolder.value === "proposals" || activeFolder.value === "todos") return;
+    if (selectedThreadId.value && !visibleThreadIds.value.has(selectedThreadId.value)) {
+      selectedThreadId.value = null;
+      activeVerbs.value = [];
+      modalReaderOpen.value = false;
+      mobileReaderOpen.value = false;
+      mobileContextOpen.value = false;
+    }
+  });
+
   const openTodoCount = computed<number>(
     () => visibleTodos.value.filter((t) => t.status === "Open").length,
   );
@@ -1273,17 +1294,6 @@ export const useMailStore = defineStore("mail", () => {
   function reconcileSelectionAfterAccountChange(): void {
     if (selectedAccount.value && disabledAccountSet.value.has(selectedAccount.value)) {
       selectedAccount.value = null;
-    }
-    if (selectedThreadIds.value.length > 0) {
-      const enabledById = new Set(
-        conversations.value
-          .filter((c) => !disabledAccountSet.value.has(c.email_account))
-          .map((c) => c.thread_id),
-      );
-      selectedThreadIds.value = selectedThreadIds.value.filter((id) => enabledById.has(id));
-      if (selectedThreadIds.value.length === 0) {
-        selectionAnchorThreadId.value = null;
-      }
     }
     const currentRow = conversations.value.find((c) => c.thread_id === selectedThreadId.value);
     const currentDetail = selectedThreadId.value ? detailCache.value[selectedThreadId.value] : null;
@@ -1658,6 +1668,15 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
+  // Commands can run in the same tick as a filter change, before Vue reconciles selection.
+  function bulkTargets(): string[] {
+    const id = selectedThreadId.value;
+    if (activeFolder.value === "proposals") return id && visibleProposals.value.some((p) => p.thread_id === id) ? [id] : [];
+    if (activeFolder.value === "todos") return id && visibleTodos.value.some((t) => t.thread_id === id) ? [id] : [];
+    const selection = selectedThreadIds.value.length ? selectedThreadIds.value : id ? [id] : [];
+    return selection.filter((threadId) => visibleThreadIds.value.has(threadId));
+  }
+
   async function runBulkTriage(
     action: TriageActionKind,
     options: {
@@ -1667,12 +1686,7 @@ export const useMailStore = defineStore("mail", () => {
       via?: ActorVia;
     } = {},
   ): Promise<void> {
-    const targets =
-      selectedThreadIds.value.length > 0
-        ? [...selectedThreadIds.value]
-        : selectedThreadId.value
-          ? [selectedThreadId.value]
-          : [];
+    const targets = bulkTargets();
     if (targets.length === 0) return;
     clearMultiSelection();
     if (targets.length === 1 && targets[0]) {
@@ -1701,12 +1715,7 @@ export const useMailStore = defineStore("mail", () => {
   }
 
   async function runBulkFlag(action: FlagActionKind, via: ActorVia = "human_ui"): Promise<void> {
-    const targets =
-      selectedThreadIds.value.length > 0
-        ? [...selectedThreadIds.value]
-        : selectedThreadId.value
-          ? [selectedThreadId.value]
-          : [];
+    const targets = bulkTargets();
     if (targets.length === 0) return;
     await Promise.all(targets.map((id) => toggleFlag(id, action, via)));
     if (targets.length > 1) {

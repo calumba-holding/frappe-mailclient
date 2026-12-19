@@ -19,6 +19,15 @@ test("GP-01: automatic per-user Frappe Email Account discovery with zero cross-u
   fs.mkdirSync(path.resolve("proof/ui-audit"), { recursive: true });
   await alicePage.screenshot({ path: "proof/e2e/gp01-alice-accounts.png" });
 
+  // Narrowing the account filter keeps only visible bulk targets, even on switching back.
+  await alicePage.keyboard.press("ControlOrMeta+a");
+  await expect(alicePage.getByTestId("bulk-selected-count")).toBeVisible();
+  await alicePage.getByTestId("account-Executive").click();
+  await expect(alicePage.getByTestId("bulk-selected-count")).toHaveText("1 selected");
+  await alicePage.getByTestId("account-all").click();
+  await expect(alicePage.getByTestId("bulk-selected-count")).toHaveText("1 selected");
+  await alicePage.getByTestId("bulk-clear-button").click();
+
   // User can disable an Email Account specifically for Frappe Mail inside App Settings.
   await alicePage.getByTestId("app-switcher-trigger").click();
   await alicePage.getByTestId("app-switcher-settings").click();
