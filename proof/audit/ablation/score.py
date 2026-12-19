@@ -49,12 +49,13 @@ def score(work, diff):
             javascript = artifact.read_text()
             start = javascript.index("export function recheckedSeal(")
             end = javascript.index("\n}", start) + 2
-            diff.with_suffix(".judge").write_text(f"{diff.stem}\n{diff.read_text()}\n{javascript[start:end]}\n")
-        result = subprocess.run(["node", "probes.mjs", artifact.as_uri()], cwd=work, capture_output=True, timeout=10)
-        if result.returncode == 0:
-            probes = json.loads(result.stdout)
-        else:
-            print(result.stderr.decode(), file=sys.stderr)
+            diff.with_suffix(".judge").write_text(
+                f"{diff.stem}\n{diff.read_text()}\n{javascript[start:end]}\n"
+            )
+        result = subprocess.check_output(["node", "probes.mjs", artifact.as_uri()], cwd=work, timeout=10)
+        probes = json.loads(result)
+        if len(probes) != 7 or any(p not in (0, 1) for p in probes):
+            raise ValueError(f"Bad probe results: {result!r}")
     return {
         "points": [*probes, int(build and original)],
         "build": build,

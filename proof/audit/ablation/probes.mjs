@@ -35,6 +35,14 @@ const probes = [
   () => [{ name: "other" }, { sealed_by: "other" }, { sealed_sha256: "other" },
     { draft_revision: 14 }, { supports_send_revision: false }].every(delta => stale({ ...queued, ...delta })),
 ];
-process.stdout.write(JSON.stringify(probes.map(check => {
-  try { return Number(check()); } catch { return 0; }
-})));
+if (process.argv[3] === "--post-hoc") {
+  const { payload_sha256, send_after, supports_send_revision, ...original } = saved;
+  process.stdout.write(JSON.stringify({
+    missing_payload_stopped: stale(original),
+    invalid_deadline_sealed: run({ ...queued, send_after: "invalid" }).type === "sealed",
+  }));
+} else {
+  process.stdout.write(JSON.stringify(probes.map(check => {
+    try { return Number(check()); } catch { return 0; }
+  })));
+}

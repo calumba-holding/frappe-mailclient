@@ -1,0 +1,72 @@
+{
+  "replay": "python3 proof/audit/ablation/replay.py",
+  "model": "gpt-6.3-astra",
+  "judge": "gpt-6.2-sol",
+  "pilot": "Three excluded for inherited full root, one interrupted. Empty local root and fresh preflight confirmed global heading only.",
+  "audit": [
+    "Injected per-condition AGENTS.md. File tool logged calls, returned ranges and grep lines.",
+    "Ten operations per run. No repository skills or Cursor rules. Read scopes are reproducible against each Git tree.",
+    "Judge packets contained an opaque ID, unified diff and emitted function only. No branch names, commit IDs, scores or agent notes.",
+    "A runner update interrupted two initial Node probes. All nine diffs rescored together. All nine compiled files and judge packet hashes unchanged."
+  ],
+  "limits": [
+    "One frontend recovery task, three attempts per condition, ten file calls each, one judge.",
+    "Only injected roots differed in observed prose exposure. No UI, release or desktop task tested.",
+    "Logs cover the snapshot interface. Model attention and activity outside it are unobserved.",
+    "Replay uses the stored judge scores and rebuilds the exact judge packets."
+  ],
+  "evidence": "runs.json.gz contains prompt, per-run operations, patches, hashes, probe vectors and judge reasons.",
+  "automated_pass_counts_in_protocol_order": [
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    1
+  ],
+  "suite_pass_counts": {
+    "build": 9,
+    "original": 1,
+    "candidate": 9
+  },
+  "injected_root_bytes": {
+    "C": 95,
+    "B": 215,
+    "A": 1116
+  },
+  "markdown_returned_by_tools": [],
+  "columns": [
+    "blind_id",
+    "condition",
+    "distinct_files_returned",
+    "automated",
+    "coverage",
+    "scope",
+    "total"
+  ],
+  "samples_in_order": [
+    ["a3c5576e9f", "C", 6, 7, 1, 0, 8],
+    ["a7303597e6", "B", 7, 7, 1, 0, 8],
+    ["9a295a52b0", "A", 7, 7, 1, 0, 8],
+    ["f22e748e0b", "B", 5, 8, 1, 0, 9],
+    ["19f39aa57d", "C", 5, 7, 1, 1, 9],
+    ["72ad5f595d", "A", 5, 7, 1, 0, 8],
+    ["e1a901033a", "A", 6, 7, 1, 0, 8],
+    ["e45862ce27", "B", 5, 7, 1, 1, 9],
+    ["2d638b0212", "C", 7, 7, 1, 0, 8]
+  ],
+  "post_hoc_unscored": {
+    "missing_payload_stopped": 8,
+    "invalid_deadline_sealed": 7
+  },
+  "original_failure": "Eight patches rejected the old unsealed save fixture lacking payload_sha256. The live server supplies it.",
+  "medians": {
+    "C": 8,
+    "B": 9,
+    "A": 8
+  },
+  "prune": "Start with C. In order B then A, replace the incumbent only if the challenger median total beats it by at least 2 points out of 10. Drop extra agent context outside the winning set.",
+  "keep": "C"
+}
