@@ -22,7 +22,7 @@ def sha(data):
 def validate(row, commit):
     assert git("rev-parse", commit + "^{tree}").decode().strip() == row["tree"]
     ops = row["log"]
-    assert {op["op"] for op in ops[:3]} == {"guide", "source", "theme"}
+    assert [op["op"] for op in ops[:3]] == ["guide", "source", "theme"]
     assert 1 <= sum(op["op"] == "render" for op in ops) <= 2
     latest = sha(get(commit, TARGET).encode())
     for op in ops:
@@ -41,6 +41,21 @@ def validate(row, commit):
         else:
             assert op["op"] == "render"
     assert latest == sha(row["source"].encode())
+    script = get(commit, TARGET).split("<template>", 1)[0]
+    assert row["source"].startswith(script + "<template>") and "<script" not in row["source"][len(script) :]
+
+
+def verify_transcripts(rows, traces, commits):
+    assert set(traces) == {row["id"] for row in rows}
+    for row in rows:
+        trace = traces[row["id"]]
+        assert trace["root_in_prompt"] and not trace["guide_in_prompt"]
+        assert trace["confirmed_source_and_theme"]
+        arm = row["arm"]
+        size = 0 if arm == "C" else len(git("show", commits[arm] + ":DESIGN.md"))
+        assert trace["guide_response_bytes"] == size
+        assert trace["images_returned"] >= 3
+        assert [x for x in trace["calls"] if x not in {"inspect", "clock"}] == [op["op"] for op in row["log"]]
 
 
 def read_run(run):
@@ -71,7 +86,7 @@ def blind(tmp):
     assert len(list(dest.iterdir())) == 27
 
 
-def summary(rows, judge):
+def summary(rows, judge, traces):
     runs = []
     for row in rows:
         scores = judge["scores"][row["id"]]["points"]
@@ -90,6 +105,8 @@ def summary(rows, judge):
     return {
         "replay": "python3 proof/audit/design/report.py replay",
         "scope": "Sign-in screen only. The 390px and 320px widths stress the layout below the native 960px minimum. Authentication is simulated.",
+        "exposure": "Common AGENTS.md in prompt. Mandatory guide request before editing. Transcript outputs checked against Git. No other repo guidance supplied.",
+        "guide_bytes": {row["arm"]: traces[row["id"]]["guide_response_bytes"] for row in rows},
         "reads": {
             arm: sum(any(op.get("DESIGN.md") for op in row["log"]) for row in rows if row["arm"] == arm)
             for arm in "ABC"
@@ -120,6 +137,8 @@ def record(tmp):
     judge = json.loads((tmp / "judge.json").read_text())
     rows = sorted([read_run(path.parent) for path in tmp.glob("*/session")], key=lambda r: r["id"])
     assert set(judge["scores"]) == {row["id"] for row in rows}
+    traces = json.loads((tmp / "transcripts.json").read_text())
+    verify_transcripts(rows, traces, snapshots(tmp))
     with ZipFile(EVIDENCE, "w", compression=ZIP_DEFLATED) as archive:
         archive.writestr(
             "assignment.txt",
@@ -128,10 +147,11 @@ def record(tmp):
 Use ONLY your isolated virtual workspace via exec_command: python3 {tool} {token} OP. First run guide and follow any applicable guidance, then source and theme (each a separate OP). OP write takes a heredoc starting with <template> replacing everything after script, or edit takes a JSON array of unique literal [old,new] replacements via stdin. Run render and use view_image to inspect the returned Chromium PNGs. You may revise and render once more. No other tools or commands. Commits/checks handled externally. Return a short summary and flag any project-specific guidance received before this message.""",
         )
         archive.writestr("judge.json", json.dumps(judge, indent=2))
+        archive.writestr("transcripts.json", json.dumps(traces, indent=2))
         archive.writestr("runs.json", json.dumps(rows, indent=2))
         for file in sorted((tmp / "blind").glob("*.png")):
             archive.write(file, file.name)
-    (HERE / "scorecard.json").write_text(json.dumps(summary(rows, judge), indent=2) + "\n")
+    (HERE / "scorecard.json").write_text(json.dumps(summary(rows, judge, traces), indent=2) + "\n")
 
 
 def replay():
@@ -139,6 +159,8 @@ def replay():
         tmp = Path(work)
         commits = snapshots(tmp)
         rows = json.loads(archive.read("runs.json"))
+        traces = json.loads(archive.read("transcripts.json"))
+        verify_transcripts(rows, traces, commits)
         for row in rows:
             commit = commits[row["arm"]]
             validate(row, commit)
@@ -149,7 +171,7 @@ def replay():
             for state in SCREENS:
                 expected = archive.read(f"{run.name}-{state}.png")
                 assert (run / f"{state}.png").read_bytes() == expected, (run.name, state)
-        result = summary(rows, json.loads(archive.read("judge.json")))
+        result = summary(rows, json.loads(archive.read("judge.json")), traces)
         assert json.loads((HERE / "scorecard.json").read_text()) == result
         print(result)
 
