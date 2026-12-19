@@ -310,6 +310,8 @@ CONTRACT_SCHEMA: dict[str, Any] = {
                     "email_account": {"type": "string"},
                     "thread_id": {"type": "string"},
                     "draft_id": {"type": "string"},
+                    "client_draft_id": {"type": "string", "description": "Human composer UUID for retryable creation."},
+                    "client_draft_revision": {"type": "integer", "minimum": 1, "description": "Increasing save number before the server draft ID is known."},
                     "recipients": {"type": "array", "items": {"type": "string"}},
                     "cc": {"type": "array", "items": {"type": "string"}},
                     "bcc": {"type": "array", "items": {"type": "string"}},

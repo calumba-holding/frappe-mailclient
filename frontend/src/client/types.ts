@@ -239,6 +239,8 @@ export interface ComposePrefill {
 export interface ComposeSession {
   readonly threadId: string | null;
   readonly prefill: ComposePrefill | null;
+  readonly clientDraftId: string;
+  clientDraftRevision: number;
 }
 
 export interface BootPayload {

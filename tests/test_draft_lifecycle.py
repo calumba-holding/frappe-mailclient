@@ -93,10 +93,17 @@ class FakeDoc:
     def _fields(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if not k.startswith("_") and k != "doctype"}
 
+    def update(self, fields: dict[str, Any]) -> None:
+        self.__dict__.update(fields)
+
     def insert(self, *, ignore_permissions: bool = False) -> FakeDoc:
         _ = ignore_permissions
         store: FakeStore = self.__dict__["_store"]
         if "name" not in self.__dict__:
+            if self.client_draft_key and any(
+                d["client_draft_key"] == self.client_draft_key for d in store.latest.get("Mail Draft", {}).values()
+            ):
+                raise sys.modules["frappe"].UniqueValidationError()
             prefix = {"Mail Draft": "DRAFT", "Communication": "COMM", "Email Queue": "EQ"}[self.doctype]
             self.__dict__["name"] = f"{prefix}-{len(store.latest.get(self.doctype, {})) + 1}"
         store.write(self.doctype, self._fields())
@@ -190,6 +197,7 @@ class Grants:
 def _install_frappe(monkeypatch: pytest.MonkeyPatch, store: FakeStore) -> Any:
     fake: Any = types.ModuleType("frappe")
     fake.session = types.SimpleNamespace(user=ALICE)
+    fake.UniqueValidationError = type("UniqueValidationError", (Exception,), {})
 
     class DB:
         @staticmethod
@@ -198,12 +206,23 @@ def _install_frappe(monkeypatch: pytest.MonkeyPatch, store: FakeStore) -> Any:
 
         @staticmethod
         def get_value(doctype: str, filters: Any, fieldname: Any = None, **_kw: Any) -> Any:
+            if doctype == "Mail Draft" and isinstance(filters, dict):
+                return next(
+                    (
+                        row[fieldname]
+                        for row in store.snapshot["Mail Draft"].values()
+                        if row["client_draft_key"] == filters["client_draft_key"]
+                    ),
+                    None,
+                )
             if doctype == "Communication" and fieldname == "message_id":
                 return "root@example.com"
             return store.snapshot.get(doctype, {}).get(str(filters), {}).get(fieldname)
 
         @staticmethod
-        def set_value(doctype: str, filters: dict[str, Any], fieldname: str, value: Any) -> None:
+        def set_value(doctype: str, filters: dict[str, Any] | str, fieldname: str, value: Any, **kw: Any) -> None:
+            if isinstance(filters, str):
+                filters = {"name": filters}
             for name, row in store.latest.get(doctype, {}).items():
                 if all(row.get(k) == v for k, v in filters.items()):
                     store.lock(name)
@@ -377,6 +396,59 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
 
 
 SEAL_FIELDS = ("sealed_by", "sealed_at", "sealed_sha256", "send_after")
+CLIENT_ID = "81a98a49-de4a-45b1-b591-cb996597d851"
+
+
+def test_retry_creates_once_and_preserves_newer_edits(world: World) -> None:
+    def save(revision: int, body: str = "first") -> dict[str, Any]:
+        return world.save(body, client_draft_id=CLIENT_ID, client_draft_revision=revision)
+
+    original = save(1)
+    assert save(1) == save(3) == original
+    assert len(world.events) == 1
+    for rev in (2, 3):
+        with pytest.raises(MailClientError, match="newer edit"):
+            save(rev, "out of order")
+    changed = save(4, "changed")
+    assert changed["name"] == original["name"]
+    assert changed["body_html"] == "changed" and changed["draft_revision"] == 2
+    world.save("manual edit", draft_id=original["name"])
+    with pytest.raises(MailClientError, match="has changed"):
+        save(5, "old queued create")
+    assert world.draft()["body_html"] == "manual edit"
+    assert len(world.sent_rows("Mail Draft")) == 1
+
+
+def test_racing_client_draft_creation_recovers_unique_index_winner(world: World) -> None:
+    stale = copy.deepcopy(world.store.snapshot)
+    original = world.save(client_draft_id=CLIENT_ID, client_draft_revision=1)
+    world.store._snapshot = stale
+    with pytest.raises(MailClientError, match="Save again") as error:
+        world.save(client_draft_id=CLIENT_ID, client_draft_revision=1)
+    assert error.value.http_status == 409
+    world.tx()
+    assert world.save(client_draft_id=CLIENT_ID, client_draft_revision=1) == original
+    assert len(world.sent_rows("Mail Draft")) == len(world.events) == 1
+
+
+def test_client_draft_identity_is_scoped_and_closes_at_seal(world: World) -> None:
+    first = world.save(client_draft_id=CLIENT_ID, client_draft_revision=1)
+    world.granted.add("other@example.org")
+    other = world.save(client_draft_id=CLIENT_ID, client_draft_revision=1, user="other@example.org")
+    assert other["name"] != first["name"]
+    world.compose.seal_and_queue_draft(draft_id=first["name"])
+    world.tx()
+    with pytest.raises(MailClientError):
+        world.save(client_draft_id=CLIENT_ID, client_draft_revision=2)
+    assert world.draft()["draft_state"] == "queued_undo"
+    assert len(world.sent_rows("Mail Draft")) == 2
+
+
+@pytest.mark.parametrize("client_id, revision", [(CLIENT_ID, None), (None, 1), ("bad-id", 1), (CLIENT_ID, 0), (CLIENT_ID, True)])
+def test_invalid_client_draft_token_cannot_create_a_draft(world: World, client_id: str | None, revision: int | None) -> None:
+    with pytest.raises(MailClientError):
+        world.save(client_draft_id=client_id, client_draft_revision=revision)
+    assert not world.sent_rows("Mail Draft")
 
 
 def _seal(row: dict[str, Any]) -> tuple[Any, ...]:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from collections.abc import Callable
@@ -79,6 +80,8 @@ def _apply_transition(doc: Any, event: DraftEvent) -> DraftState:
     """Every committed transition bumps draft_revision, so a reseal of identical content is a new revision."""
     target = transition_draft(doc.draft_state, event)
     doc.draft_state = target
+    # Once another writer acts on this draft, delayed creates must never edit it.
+    doc.client_draft_revision = 0
     doc.draft_revision = int(doc.draft_revision or 1) + 1
     if not draft_keeps_seal(target):
         doc.sealed_by = None
@@ -281,6 +284,28 @@ def _serialize_draft(doc: Any) -> dict[str, Any]:
     }
 
 
+def _insert_draft(doc: Any) -> str | None:
+    """Insert once or return the draft ID from a previous save of this composer."""
+    if not doc.client_draft_key:
+        doc.insert(ignore_permissions=True)
+        return None
+
+    filters = {"client_draft_key": doc.client_draft_key}
+    existing = frappe.db.get_value("Mail Draft", filters, "name")
+    if existing:
+        return str(existing)
+
+    # A missing row cannot serialize two first saves. The unique index arbitrates them.
+    frappe.db.savepoint("insert_client_draft")
+    try:
+        doc.insert(ignore_permissions=True)
+    except frappe.UniqueValidationError as exc:
+        frappe.db.rollback(save_point="insert_client_draft")
+        # With InnoDB snapshot isolation the winner is invisible until the next request.
+        raise StaleRevisionError("A concurrent request created this draft. Save again.") from exc
+    return None
+
+
 def create_or_update_draft(
     *,
     email_account: str,
@@ -289,6 +314,8 @@ def create_or_update_draft(
     body_html: str,
     thread_id: str | None = None,
     draft_id: str | None = None,
+    client_draft_id: str | None = None,
+    client_draft_revision: int | None = None,
     cc: list[str] | None = None,
     bcc: list[str] | None = None,
     blocks: list[dict[str, str]] | None = None,
@@ -335,6 +362,59 @@ def create_or_update_draft(
     actor_kind = "mcp_agent" if via == "mcp" else ("webmcp_agent" if via == "webmcp" else "human")
     save_event: DraftEvent = "agent_save" if agent_actor else "human_save"
 
+    client_key = None
+    if client_draft_id is not None or client_draft_revision is not None:
+        if draft_id or agent_actor:
+            raise ValidationError("Only a new human draft can have a client draft ID.")
+        if type(client_draft_revision) is not int or not 1 <= client_draft_revision <= 2_147_483_647:
+            raise ValidationError("client_draft_revision must be a positive integer.")
+        try:
+            client_id = uuid.UUID(str(client_draft_id)).hex
+        except ValueError as exc:
+            raise ValidationError("client_draft_id must be a UUID.") from exc
+        scope = [resolved_user, email_account, thread_id, client_id]
+        client_key = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+
+    content = {
+        "recipients_json": json.dumps(clean_recipients),
+        "cc_json": json.dumps(clean_cc),
+        "bcc_json": json.dumps(clean_bcc),
+        "subject": clean_subject,
+        "blocks_json": blocks_json,
+        "body_html": rendered_html,
+        "cited_entities_json": json.dumps(cited_entities or []),
+        "rationale": rationale,
+    }
+    if not draft_id or clean_attachments is not None:
+        content["attachment_files_json"] = json.dumps(clean_attachments or [])
+
+    if not draft_id:
+        if agent_actor:
+            check_op_policy(
+                user=resolved_user,
+                email_account=email_account,
+                via=via,
+                op_kind="draft_reply",
+            )
+        doc = frappe.get_doc(
+            {
+                "doctype": "Mail Draft",
+                "thread_id": thread_id,
+                "email_account": email_account,
+                "owner_user": resolved_user,
+                "actor_kind": actor_kind,
+                "draft_state": "proposed" if agent_actor else "editing",
+                "base_thread_rev": base_thread_rev,
+                "base_inbound_rev": base_inbound_rev,
+                "draft_revision": 1,
+                "client_draft_key": client_key,
+                "client_draft_revision": client_draft_revision or 0,
+                "message_id_header": _new_message_id(),
+                **content,
+            }
+        )
+        draft_id = _insert_draft(doc)
+
     if draft_id:
         doc = _lock_draft(draft_id)
         doc_account = str(doc.email_account)
@@ -375,55 +455,26 @@ def create_or_update_draft(
                 }
         else:
             assert_account_access(doc_account, user=resolved_user)
-        doc.recipients_json = json.dumps(clean_recipients)
-        doc.cc_json = json.dumps(clean_cc)
-        doc.bcc_json = json.dumps(clean_bcc)
-        doc.subject = clean_subject
-        doc.blocks_json = blocks_json
-        doc.body_html = rendered_html
-        doc.cited_entities_json = json.dumps(cited_entities or [])
-        doc.rationale = rationale
-        if clean_attachments is not None:
-            doc.attachment_files_json = json.dumps(clean_attachments)
+        if client_key and client_draft_revision:
+            previous = int(doc.client_draft_revision or 0)
+            if not previous or doc.draft_state != "editing" or doc.client_draft_key != client_key:
+                raise StaleRevisionError("This draft has changed. Reopen it before saving.")
+            if all((getattr(doc, field) or "") == value for field, value in content.items()):
+                if client_draft_revision > previous:
+                    frappe.db.set_value(
+                        "Mail Draft", draft_id, "client_draft_revision", client_draft_revision, update_modified=False
+                    )
+                return _serialize_draft(doc)
+            if client_draft_revision <= previous:
+                raise StaleRevisionError("A newer edit of this draft has already been saved.")
+        doc.update(content)
         doc.base_thread_rev = base_thread_rev
         doc.base_inbound_rev = base_inbound_rev
         _apply_transition(doc, save_event)
-        doc.payload_sha256 = _recompute_payload_hash(doc)
-        doc.save(ignore_permissions=True)
-    else:
-        if agent_actor:
-            check_op_policy(
-                user=resolved_user,
-                email_account=email_account,
-                via=via,
-                op_kind="draft_reply",
-            )
-        doc = frappe.get_doc(
-            {
-                "doctype": "Mail Draft",
-                "thread_id": thread_id,
-                "email_account": email_account,
-                "owner_user": resolved_user,
-                "actor_kind": actor_kind,
-                "draft_state": "proposed" if agent_actor else "editing",
-                "base_thread_rev": base_thread_rev,
-                "base_inbound_rev": base_inbound_rev,
-                "draft_revision": 1,
-                "recipients_json": json.dumps(clean_recipients),
-                "cc_json": json.dumps(clean_cc),
-                "bcc_json": json.dumps(clean_bcc),
-                "subject": clean_subject,
-                "blocks_json": blocks_json,
-                "body_html": rendered_html,
-                "attachment_files_json": json.dumps(clean_attachments or []),
-                "cited_entities_json": json.dumps(cited_entities or []),
-                "rationale": rationale,
-                "message_id_header": _new_message_id(),
-            }
-        )
-        doc.insert(ignore_permissions=True)
-        doc.payload_sha256 = _recompute_payload_hash(doc)
-        doc.save(ignore_permissions=True)
+        doc.client_draft_revision = client_draft_revision or 0
+
+    doc.payload_sha256 = _recompute_payload_hash(doc)
+    doc.save(ignore_permissions=True)
 
     record_event(
         email_account=email_account,

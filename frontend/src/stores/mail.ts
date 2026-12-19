@@ -2272,7 +2272,7 @@ export const useMailStore = defineStore("mail", () => {
   function startComposeSession(threadId: string | null, prefill: ComposePrefill | null, draft: DraftItem | null): void {
     activeDraft.value = draft;
     composeSessionSeq += 1;
-    composeSession.value = { threadId, prefill };
+    composeSession.value = { threadId, prefill, clientDraftId: crypto.randomUUID(), clientDraftRevision: 0 };
     const send = initialComposerSend(draft, threadId, currentUser.value);
     setComposerSend(send);
     composerMinimized.value = false;
@@ -2425,10 +2425,15 @@ export const useMailStore = defineStore("mail", () => {
     // Captured now: a profile switch during the request resets the pending op, and a retry of the
     // same composer must reuse it so the original profile's queue keeps a single draft.
     const offlineOpId = session && pendingOfflineDraft?.session === session ? pendingOfflineDraft.opId : makeOpId();
+    // The server may have committed a create whose response was lost. Keep its identity for
+    // retries, and order edits so an older queued save cannot replace a newer online one.
+    const params = session && !payload.draft_id
+      ? { ...payload, client_draft_id: session.clientDraftId, client_draft_revision: ++session.clientDraftRevision }
+      : payload;
     try {
       const result = await callMailApi<DraftItem | { status: "proposed" }>(
         "upsert_draft",
-        payload,
+        params,
         "POST",
         via,
       );
@@ -2452,7 +2457,7 @@ export const useMailStore = defineStore("mail", () => {
         if (isDesktop.value && isNetworkError(err)) {
           await enqueueOfflineMutation(
             "upsert_draft",
-            payload as unknown as Record<string, unknown>,
+            params,
             via,
             offlineOpId,
             reqServer,
@@ -2465,7 +2470,7 @@ export const useMailStore = defineStore("mail", () => {
         if (session) pendingOfflineDraft = { session, opId: offlineOpId };
         const queued = await enqueueOfflineMutation(
           "upsert_draft",
-          payload as unknown as Record<string, unknown>,
+          params,
           via,
           offlineOpId,
           reqServer,

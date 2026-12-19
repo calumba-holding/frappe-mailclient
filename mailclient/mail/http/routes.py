@@ -259,6 +259,8 @@ def upsert_draft(
     cited_entities: Any = None,
     rationale: str = "",
     attachment_files: Any = None,
+    client_draft_id: str | None = None,
+    client_draft_revision: int | None = None,
 ) -> dict[str, Any]:
     return _run_facade(
         lambda: mail.create_or_update_draft(
@@ -268,6 +270,8 @@ def upsert_draft(
             body_html=body_html,
             thread_id=thread_id or None,
             draft_id=draft_id or None,
+            client_draft_id=client_draft_id,
+            client_draft_revision=client_draft_revision,
             cc=list(_parse_json_arg(cc, [])),
             bcc=list(_parse_json_arg(bcc, [])),
             blocks=_parse_json_arg(blocks, None),

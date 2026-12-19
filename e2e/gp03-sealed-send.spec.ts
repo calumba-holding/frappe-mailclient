@@ -230,3 +230,46 @@ test("GP-03: a docked reply keeps its thread, text and quote while the user read
     await ctx.close();
   }
 });
+
+test("GP-03: retrying a lost draft response preserves the draft and the latest edit", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await openMailclient(ctx, "alice@acme.example", "AlicePass123!");
+  const subject = `Draft retry ${Date.now()}`;
+  const writes: { client_draft_id: string; client_draft_revision: number }[] = [];
+  const drafts: { name: string; body_html: string }[] = [];
+  await page.route("**/mailclient.mail.http.routes.upsert_draft", async (route) => {
+    writes.push(route.request().postDataJSON());
+    const response = await route.fetch();
+    const draft = (await response.json()).message?.data;
+    if (draft?.subject === subject) drafts.push(draft);
+    if (writes.length === 1) await route.abort("failed");
+    else await route.fulfill({ response });
+  });
+
+  try {
+    await page.keyboard.press("c");
+    await page.getByTestId("composer-to").fill("receiver@acme.example");
+    await page.getByTestId("composer-subject").fill(subject);
+    await page.getByTestId("composer-body").fill("First version");
+    await page.getByTestId("save-draft-button").click();
+    await expect(page.getByTestId("toast-notice")).toBeVisible();
+    expect(drafts[0]?.name).toBeTruthy();
+    await expect(page.getByTestId("draft-sha")).toHaveCount(0);
+
+    await page.getByTestId("composer-body").fill("Second version");
+    await page.getByTestId("save-draft-button").click();
+    await expect(page.getByTestId("draft-sha")).toBeVisible();
+    expect(writes[0]?.client_draft_id).toBeTruthy();
+    expect(writes[1]).toMatchObject({ client_draft_id: writes[0]?.client_draft_id, client_draft_revision: 2 });
+    expect(drafts[1]?.name).toBe(drafts[0]?.name);
+    expect(drafts[1]?.body_html).toContain("Second version");
+  } finally {
+    for (const id of new Set(drafts.map((draft) => draft.name))) {
+      const res = await ctx.request.delete(`${BASE_URL}/api/resource/Mail Draft/${encodeURIComponent(id)}`, {
+        headers: authHeaders(ctx.request),
+      });
+      expect(res.ok()).toBe(true);
+    }
+    await ctx.close();
+  }
+});

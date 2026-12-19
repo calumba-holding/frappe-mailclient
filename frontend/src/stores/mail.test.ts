@@ -112,6 +112,31 @@ describe("composer sessions", () => {
     expect(store.showComposer).toBe(false);
   });
 
+  it("retries an unconfirmed create under one identity and gives the next composer a new one", async () => {
+    api.callMailApi
+      .mockRejectedValueOnce(new MailApiError("NETWORK_ERROR", "Response lost"))
+      .mockResolvedValue({ name: "DR-1" });
+    const store = signedInStore();
+    store.openNewComposer();
+    expect(await store.saveDraft(payload)).toBeNull();
+    const edited = { ...payload, body_html: "<p>Revised</p>" };
+    expect((await store.saveDraft(edited))?.name).toBe("DR-1");
+    await store.saveDraft({ ...edited, draft_id: "DR-1" });
+    store.closeComposer();
+    store.openNewComposer();
+    await store.saveDraft(payload);
+
+    const id = api.callMailApi.mock.calls[0]?.[1].client_draft_id;
+    expect(id).toEqual(expect.any(String));
+    expect(callsTo("upsert_draft")).toEqual([
+      { ...payload, client_draft_id: id, client_draft_revision: 1 },
+      { ...edited, client_draft_id: id, client_draft_revision: 2 },
+      { ...edited, draft_id: "DR-1" },
+      { ...payload, client_draft_id: expect.any(String), client_draft_revision: 1 },
+    ]);
+    expect(api.callMailApi.mock.calls[3]?.[1].client_draft_id).not.toBe(id);
+  });
+
   it("reports a blocked open without navigating to the requested thread", async () => {
     const store = useMailStore();
     store.openNewComposer();
@@ -531,8 +556,12 @@ describe("composer sessions", () => {
       expect(enqueueOp).toHaveBeenCalledWith(
         "https://a.example",
         "a@x.example",
-        expect.objectContaining({ op_name: "upsert_draft", params: payload }),
+        expect.objectContaining({
+          op_name: "upsert_draft",
+          params: { ...payload, client_draft_id: expect.any(String), client_draft_revision: 1 },
+        }),
       );
+      expect(enqueueOp.mock.calls[0]?.[2].params).toEqual(api.callMailApi.mock.calls[0]?.[1]);
       expect(store.pendingSyncCount).toBe(1);
       expect(store.isOffline).toBe(true);
     });
@@ -553,8 +582,12 @@ describe("composer sessions", () => {
       expect(enqueueOp).toHaveBeenCalledWith(
         "https://a.example",
         "a@x.example",
-        expect.objectContaining({ op_name: "upsert_draft", params: payload }),
+        expect.objectContaining({
+          op_name: "upsert_draft",
+          params: { ...payload, client_draft_id: expect.any(String), client_draft_revision: 1 },
+        }),
       );
+      expect(enqueueOp.mock.calls[0]?.[2].params).toEqual(api.callMailApi.mock.calls[0]?.[1]);
       expect(store.pendingSyncCount).toBe(0);
       expect(store.isOffline).toBe(false);
       expect(store.toast).toBeNull();
@@ -578,6 +611,7 @@ describe("composer sessions", () => {
       const [first, second] = enqueueOp.mock.calls;
       expect(second?.slice(0, 2)).toEqual(["https://a.example", "a@x.example"]);
       expect(second?.[2].op_id).toBe(first?.[2].op_id);
+      expect(second?.[2].params).toEqual({ ...first?.[2].params, client_draft_revision: 2 });
       expect(enqueueOp).toHaveBeenCalledTimes(2);
     });
   });
