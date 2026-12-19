@@ -65,7 +65,7 @@ export class MailRealtimeClient {
         });
 
         socket.on("mailclient:delta", (payload: DeltaPayload) => {
-          this.handleDeltaEvent(payload);
+          void this.handleDeltaEvent(payload);
         });
 
         this.socket = socket;
@@ -82,7 +82,7 @@ export class MailRealtimeClient {
     }
   }
 
-  private handleDeltaEvent(payload: DeltaPayload): void {
+  async handleDeltaEvent(payload: DeltaPayload): Promise<void> {
     if (payload.op_id) {
       if (this.seenOpIds.has(payload.op_id)) return;
       this.seenOpIds.add(payload.op_id);
@@ -92,10 +92,13 @@ export class MailRealtimeClient {
       }
     }
     this.store.latestSeq = Math.max(this.store.latestSeq, payload.seq_id);
-    void this.store.bootstrap();
-    if (payload.thread_id && payload.thread_id === this.store.selectedThreadId) {
-      void this.store.selectThread(payload.thread_id);
-    }
+    // A background delta may refresh the reader, but only the user opens a message.
+    await Promise.all([
+      this.store.bootstrap({ selectFirst: false }),
+      payload.thread_id && payload.thread_id === this.store.selectedThreadId
+        ? this.store.selectThread(payload.thread_id, undefined, false)
+        : undefined,
+    ]);
   }
 
   joinAccount(emailAccount: string): void {

@@ -96,10 +96,10 @@ Status against the [baseline findings](#cross-layer-findings-baseline). "Address
 | X3 | Open. The sealed digest still omits attachment bytes, signature, From and parent headers | none |
 | X4 | Addressed for updated clients and servers (2026-12-19). The composer reuses a draft ID across online and queued create attempts and numbers them to protect newer edits. Legacy unkeyed creates remain vulnerable to duplicates. | `composer.tear.ts`, `mail.test.ts`, `e2e/gp03-sealed-send.spec.ts` |
 | X5 | Addressed in native source. Each outbox row gets a `ticket` per enqueue, coalesced edit and retry. A replay result settles a row only if it still holds the sent ticket, so a result for an A-B-A edit or a recreated row is dropped as `Superseded` | Rust tests in `clients/desktop/src-tauri/src/offline_db.rs`, including `a_result_for_a_b_a_or_a_recreated_row_is_superseded` and `stale_replay_results_never_touch_a_newer_draft_edit` |
-| X6 | Open. Bootstrap still assigns `latestSeq` directly | none |
+| X6 | Partly addressed. Web list refreshes reject cursor regressions and late responses from superseded requests. The server overlap window and native cursor remain open. | `realtime.tear.ts`, `realtime.test.ts` |
 | X7 | Open in this tree. The #2 keyset walk addresses it on its paths, see [Uncommitted deltas](#uncommitted-deltas) | none |
 | X8 | Partly addressed (2026-12-19). Failed flag changes preserve independent updates. Triage, undo and account enablement remain open. | `flags.tear.ts`, `flags.test.ts` |
-| X9 | Open | none |
+| X9 | Addressed. Web deltas refresh the selected thread without marking it read and preserve an empty selection. | `realtime.tear.ts`, `realtime.test.ts` |
 | X10 | Partly addressed. Outbox dispatch, connectivity and session-expiry writes check the profile epoch after their awaits. The composer drops seal and release answers after a profile reset. Other cache and status writes were not re-traced | `sync_engine.rs` `may_dispatch` and `set_offline_for`. `mail.test.ts` cases on profile reset |
 | X11 | Open | none |
 | X12 | Open | none |

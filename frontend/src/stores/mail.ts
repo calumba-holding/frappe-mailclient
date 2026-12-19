@@ -414,6 +414,8 @@ export const useMailStore = defineStore("mail", () => {
   const activeVerbs = ref<DocTypeVerb[]>([]);
 
   const latestSeq = ref<number>(0);
+  let listRequest = 0;
+  let publishedList = 0;
   const loading = ref<boolean>(false);
   const toast = ref<ToastNotice | null>(null);
   const lastUndoable = ref<readonly UndoableItem[] | null>(null);
@@ -501,6 +503,7 @@ export const useMailStore = defineStore("mail", () => {
     typingByThread.value = {};
     activeVerbs.value = [];
     latestSeq.value = 0;
+    publishedList = ++listRequest;
     showComposer.value = false;
     activeDraft.value = null;
     composeSession.value = null;
@@ -1243,7 +1246,18 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
-  async function bootstrap(): Promise<void> {
+  function publishList(request: number, page: { conversations: ConversationRow[]; latest_seq: number }): boolean {
+    // Realtime can advance the cursor during a fetch. Two overlapping responses can
+    // also share a cursor, so keep the newer request once its rows have arrived.
+    if (page.latest_seq < latestSeq.value || request < publishedList) return false;
+    publishedList = request;
+    conversations.value = page.conversations;
+    latestSeq.value = page.latest_seq;
+    return true;
+  }
+
+  async function bootstrap({ selectFirst = true } = {}): Promise<void> {
+    const request = ++listRequest;
     loading.value = true;
     await hydrateFromCache();
     try {
@@ -1260,11 +1274,10 @@ export const useMailStore = defineStore("mail", () => {
           () => ({}) as Record<string, ImapSyncConfig>,
         ),
       ]);
+      if (!publishList(request, convRes)) return;
       isOffline.value = false;
       accounts.value = acctList;
       imapSyncConfigs.value = imapConfigs;
-      conversations.value = convRes.conversations;
-      latestSeq.value = convRes.latest_seq;
       proposals.value = propList;
       todos.value = todoList;
 
@@ -1278,7 +1291,7 @@ export const useMailStore = defineStore("mail", () => {
         mobileReaderOpen.value = false;
         mobileContextOpen.value = false;
       }
-      if (!selectedThreadId.value && visibleConversations.value.length > 0) {
+      if (selectFirst && !selectedThreadId.value && visibleConversations.value.length > 0) {
         const first = visibleConversations.value[0];
         if (first) {
           await selectThread(first.thread_id);
@@ -1340,6 +1353,7 @@ export const useMailStore = defineStore("mail", () => {
         "human_ui",
       );
       accounts.value = updated;
+      const request = ++listRequest;
       const [convRes, propList, todoList] = await Promise.all([
         callMailApi<{ conversations: ConversationRow[]; total: number; latest_seq: number }>(
           "list_conversations",
@@ -1349,8 +1363,7 @@ export const useMailStore = defineStore("mail", () => {
         callMailApi<ProposalItem[]>("list_proposals", { status: "proposed" }, "GET"),
         callMailApi<TodoItem[]>("list_todos", { scope: "team", include_closed: true }, "GET"),
       ]);
-      conversations.value = convRes.conversations;
-      latestSeq.value = convRes.latest_seq;
+      if (!publishList(request, convRes)) return;
       proposals.value = propList;
       todos.value = todoList;
       reconcileSelectionAfterAccountChange();
