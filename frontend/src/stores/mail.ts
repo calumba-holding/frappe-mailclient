@@ -408,7 +408,20 @@ export const useMailStore = defineStore("mail", () => {
   const brandLogo = ref<string>(boot.brand_logo);
   const installedApps = ref<readonly FrappeAppEntry[]>(boot.apps);
   const teammates = ref<readonly TeammateSummary[]>(boot.teammates);
-  const accounts = ref<EmailAccountSummary[]>([]);
+  const savedAccounts = ref<EmailAccountSummary[]>([]);
+  const accountChanges = ref<{ name: string; enabled: boolean }[]>([]);
+  let accountWrite: Promise<boolean> | undefined;
+  let accountRevision = 0;
+  const accounts = computed({
+    get() {
+      if (!accountChanges.value.length) return savedAccounts.value;
+      const pending = new Map(accountChanges.value.map(({ name, enabled }) => [name, enabled]));
+      return savedAccounts.value.map((acct) => ({
+        ...acct, enabled_in_mailclient: pending.get(acct.name) ?? acct.enabled_in_mailclient,
+      }));
+    },
+    set(rows: EmailAccountSummary[]) { savedAccounts.value = rows; },
+  });
   const imapSyncConfigs = ref<Record<string, ImapSyncConfig>>({});
   const selectedAccount = ref<string | null>(null);
   const activeFolder = ref<ViewFolder>("inbox");
@@ -504,6 +517,8 @@ export const useMailStore = defineStore("mail", () => {
     pendingFlags.clear();
     pendingTriage.clear();
     lastUndoable.value = null;
+    accountChanges.value = [];
+    accountWrite = undefined;
     accounts.value = [];
     imapSyncConfigs.value = {};
     selectedAccount.value = null;
@@ -535,8 +550,8 @@ export const useMailStore = defineStore("mail", () => {
     setComposerSend(EDITING);
   }
 
-  function applyOfflineSnapshot(snap: OfflineSnapshotData, current: (threadId: string) => boolean): void {
-    accounts.value = snap.accounts as EmailAccountSummary[];
+  function applyOfflineSnapshot(snap: OfflineSnapshotData, current: (threadId: string) => boolean, revision = accountRevision): void {
+    if (revision === accountRevision) accounts.value = snap.accounts as EmailAccountSummary[];
     conversations.value = snap.conversations as ConversationRow[];
     const details = Object.entries(snap.details as Record<string, ConversationDetail>)
       .filter(([tid]) => current(tid))
@@ -609,9 +624,10 @@ export const useMailStore = defineStore("mail", () => {
     const since = threadLoadSeq;
     const writing = new Map([...sqliteDetailWrites].map(([tid, writes]) => [tid, [...writes]]));
     const current = sqliteDetailGuard(since);
+    const revision = accountRevision;
     const snap = await sqlite.loadSnapshot(reqServer, reqUser);
     if (!snap || profileChanged()) return;
-    applyOfflineSnapshot(snap, current);
+    applyOfflineSnapshot(snap, current, revision);
     const selected = selectedThreadId.value;
     if (selected) {
       const currentDetail = sqliteDetailGuard();
@@ -1235,7 +1251,7 @@ export const useMailStore = defineStore("mail", () => {
           boot: lastBootForSnapshot
             ? (clonePlain(lastBootForSnapshot) as unknown as Record<string, unknown>)
             : null,
-          accounts: clonePlain(accounts.value),
+          accounts: clonePlain(savedAccounts.value),
           conversations: clonePlain(conversations.value),
           proposals: clonePlain(proposals.value),
           todos: clonePlain(todos.value),
@@ -1273,6 +1289,7 @@ export const useMailStore = defineStore("mail", () => {
 
   async function bootstrap({ selectFirst = true } = {}): Promise<void> {
     const request = ++listRequest;
+    const revision = accountRevision;
     loading.value = true;
     await hydrateFromCache();
     try {
@@ -1291,7 +1308,7 @@ export const useMailStore = defineStore("mail", () => {
       ]);
       if (!publishList(request, convRes)) return;
       isOffline.value = false;
-      accounts.value = acctList;
+      if (revision === accountRevision) accounts.value = acctList;
       imapSyncConfigs.value = imapConfigs;
       proposals.value = propList;
       todos.value = todoList;
@@ -1354,20 +1371,44 @@ export const useMailStore = defineStore("mail", () => {
   }
 
   async function setAccountEnabled(accountName: string, enabled: boolean): Promise<void> {
-    const prevAccounts = accounts.value;
-    accounts.value = accounts.value.map((acct) =>
-      acct.name === accountName ? { ...acct, enabled_in_mailclient: enabled } : acct,
-    );
+    const changes = accountChanges.value;
+    const user = currentUser.value;
+    const server = serverUrl.value;
+    const current = () => changes === accountChanges.value && user === currentUser.value && server === serverUrl.value;
+    changes.push({ name: accountName, enabled });
     reconcileSelectionAfterAccountChange();
 
+    // The server rewrites one disabled-account list per user. Keep clicks visible
+    // immediately, but submit the writes in order and cache only confirmed settings.
+    async function save(): Promise<boolean> {
+      try {
+        if (!current()) return false;
+        const updated = await callMailApi<EmailAccountSummary[]>(
+          "set_account_enabled",
+          { email_account: accountName, enabled },
+          "POST",
+          "human_ui",
+        );
+        if (!current()) return false;
+        accountRevision++;
+        accounts.value = updated;
+        void persistCache();
+        return true;
+      } catch (err) {
+        if (current()) {
+          const message = err instanceof MailApiError ? err.message : "Failed to update account setting.";
+          showToast({ message, tone: "error" });
+        }
+        return false;
+      } finally {
+        changes.shift();
+        if (current()) reconcileSelectionAfterAccountChange();
+      }
+    }
+
+    accountWrite = accountWrite ? accountWrite.then(save) : save();
+    if (!(await accountWrite) || !current()) return;
     try {
-      const updated = await callMailApi<EmailAccountSummary[]>(
-        "set_account_enabled",
-        { email_account: accountName, enabled },
-        "POST",
-        "human_ui",
-      );
-      accounts.value = updated;
       const request = ++listRequest;
       const [convRes, propList, todoList] = await Promise.all([
         callMailApi<{ conversations: ConversationRow[]; total: number; latest_seq: number }>(
@@ -1378,16 +1419,13 @@ export const useMailStore = defineStore("mail", () => {
         callMailApi<ProposalItem[]>("list_proposals", { status: "proposed" }, "GET"),
         callMailApi<TodoItem[]>("list_todos", { scope: "team", include_closed: true }, "GET"),
       ]);
-      if (!publishList(request, convRes)) return;
+      if (!current() || !publishList(request, convRes)) return;
       proposals.value = propList;
       todos.value = todoList;
       reconcileSelectionAfterAccountChange();
       void persistCache();
-    } catch (err) {
-      accounts.value = prevAccounts;
-      reconcileSelectionAfterAccountChange();
-      const msg = err instanceof MailApiError ? err.message : "Failed to update account setting.";
-      showToast({ message: msg, tone: "error" });
+    } catch {
+      if (current()) showToast({ message: "Account setting saved. Could not refresh the mailbox.", tone: "amber" });
     }
   }
 
@@ -1468,10 +1506,7 @@ export const useMailStore = defineStore("mail", () => {
   }
 
   async function enableAllAccounts(): Promise<void> {
-    const toEnable = disabledAccounts.value.map((acct) => acct.name);
-    for (const name of toEnable) {
-      await setAccountEnabled(name, true);
-    }
+    await Promise.all(disabledAccounts.value.map((acct) => setAccountEnabled(acct.name, true)));
   }
 
   // A response may only replace a thread's detail when no later-started load already did.
