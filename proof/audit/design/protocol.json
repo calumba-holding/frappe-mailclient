@@ -1,0 +1,26 @@
+{
+  "base": "4a3002466cfc36a0ef23743978d6cf2c098afa1d",
+  "target": "frontend/src/components/ServerLoginView.vue",
+  "arms": {
+    "A": "Original DESIGN.md",
+    "B": "Verbatim UI excerpts from DESIGN.md, in source order",
+    "C": "No DESIGN.md"
+  },
+  "excerpt_lines_inclusive": [[1,1],[45,56],[59,61],[63,68],[75,76],[80,82],[124,128],[133,134],[156,159],[214,216]],
+  "assignment": "Redesign the existing Frappe Mail server sign-in screen for a welcoming, polished first run. Make it easy to recognize and choose among up to four recent servers with long hostnames. Give credentials and verification a clear hierarchy, useful feedback and comfortable touch controls. It must work in a spacious desktop window and down to 320px wide, including short windows. Keep existing sign-in, server selection, error, loading, two-factor and Back behavior, form labels, test IDs and Mac drag region. Change only the template and scoped styles of ServerLoginView.vue. Use existing assets and dependencies. No remote resources.",
+  "method": "Three independent fresh agents per arm in randomized blocks of three. Identical root, source, prompt and renderer. Each must request the guide before editing, with absence logged in C. Inspect a Chromium render and optionally revise. Maximum two renders per run. Discard and replace only leaked or infrastructure-interrupted sessions, count code failures. Check Git trees differ only by DESIGN.md. No candidate ships.",
+  "automated": [
+    "One point for server selection with correct value, invalid submission alert, keyboard credential submission and disabled pending action.",
+    "One point for a working second factor including prompt, locked server, Back, retry and correct verification submission.",
+    "One point for no horizontal overflow and hit-testable controls after scrolling at 1280x800, 390x844 and 320x480 with four long server names.",
+    "One point for every visible input and button in the narrow credential and verification states having at least 44x44 CSS pixels."
+  ],
+  "visual": [
+    "Information hierarchy and legibility, including feedback",
+    "Visual coherence and craftsmanship of type, spacing, alignment and color",
+    "Adaptation to narrow windows, long names and the second step"
+  ],
+  "grading": "One separate model sees only shuffled anonymous Chromium screenshots for desktop, phone with error, and narrow verification. Each visual axis scores 0 for obstructive, 1 for usable with noticeable defects, 2 for polished. No points for matching the guide by itself. Automatic points use compiled output. Non-building or out-of-scope submissions score zero.",
+  "decision": "Out of ten, start at C, consider B then A. Replace the incumbent only for a median gain of at least two points. Keep only the winning guide, with no global read requirement. This tests login UI, not unimplemented marketing pages.",
+  "recurring": "Reproduce failures seen in at least two submissions on the original screen and cover applicable regressions in executable checks."
+}
