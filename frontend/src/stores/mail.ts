@@ -401,7 +401,7 @@ export const useMailStore = defineStore("mail", () => {
     });
     return { ...detail, drafts };
   }
-  let refreshingBootPromise: Promise<void> | null = null;
+  let refreshingBootPromise: Promise<boolean> | null = null;
 
   const currentUser = ref<string>(boot.user);
   const currentUserFullName = ref<string>(boot.user_full_name);
@@ -562,6 +562,8 @@ export const useMailStore = defineStore("mail", () => {
     mobileContextOpen.value = false;
     pendingSyncCount.value = 0;
     conflictSyncCount.value = 0;
+    syncingOutbox.value = false;
+    refreshingBootPromise = null;
     isOffline.value = false;
     searchQuery.value = "";
     pendingOfflineDraft = null;
@@ -592,36 +594,34 @@ export const useMailStore = defineStore("mail", () => {
     }
   }
 
-  async function refreshLiveBootIfNeeded(): Promise<void> {
-    if (!isDesktop.value || !isAuthenticated.value || getBootPayload().csrf_token) {
-      return;
-    }
-    if (refreshingBootPromise) {
-      await refreshingBootPromise;
-      return;
-    }
-    const reqServer = serverUrl.value;
-    const reqUser = currentUser.value;
-    refreshingBootPromise = (async () => {
+  async function refreshLiveBootIfNeeded(force = false): Promise<boolean> {
+    if (!isDesktop.value || !isAuthenticated.value) return false;
+    if (refreshingBootPromise) return refreshingBootPromise;
+    if (!force && getBootPayload().csrf_token) return true;
+    const current = mailboxGuard();
+    const pending = (async () => {
       try {
         const freshBoot = await fetchBootContext();
-        if (serverUrl.value !== reqServer || currentUser.value !== reqUser) {
-          return;
-        }
-        if (freshBoot.user && freshBoot.user !== "Guest" && freshBoot.user === reqUser) {
-          applyBootPayload(freshBoot, true);
-        } else {
+        if (!current() || !isAuthenticated.value) return false;
+        if (freshBoot.user === "Guest" || freshBoot.user !== currentUser.value) {
           handleSessionExpired();
+          return false;
         }
+        applyBootPayload(freshBoot, true);
+        return true;
       } catch (err) {
-        if (err instanceof MailApiError && err.code === "UNAUTHENTICATED") {
+        if (current() && isAuthenticated.value && err instanceof MailApiError && err.code === "UNAUTHENTICATED") {
           handleSessionExpired();
         }
-      } finally {
-        refreshingBootPromise = null;
+        return false;
       }
     })();
-    await refreshingBootPromise;
+    refreshingBootPromise = pending;
+    try {
+      return await pending;
+    } finally {
+      if (refreshingBootPromise === pending) refreshingBootPromise = null;
+    }
   }
 
   function applySyncStatus(evt: SyncStatusEvent): void {
@@ -644,20 +644,20 @@ export const useMailStore = defineStore("mail", () => {
     if (!sqlite || !reqServer || !reqUser || reqUser === "Guest") {
       return;
     }
-    const profileChanged = (): boolean => serverUrl.value !== reqServer || currentUser.value !== reqUser;
+    const sameMailbox = mailboxGuard();
     const since = threadLoadSeq;
     const writing = new Map([...sqliteDetailWrites].map(([tid, writes]) => [tid, [...writes]]));
     const current = sqliteDetailGuard(since);
     const revision = accountRevision;
     const imapAtStart = imapRevision;
     const snap = await sqlite.loadSnapshot(reqServer, reqUser);
-    if (!snap || profileChanged()) return;
+    if (!snap || !sameMailbox()) return;
     applyOfflineSnapshot(snap, current, revision, imapAtStart);
     const selected = selectedThreadId.value;
     if (selected) {
       const currentDetail = sqliteDetailGuard();
       const freshDetail = await sqlite.getDetail(reqServer, reqUser, selected);
-      if (freshDetail && !profileChanged() && currentDetail(selected)) {
+      if (freshDetail && sameMailbox() && currentDetail(selected)) {
         detailCache.value = { ...detailCache.value, [selected]: fromSqlite(selected, freshDetail as unknown as ConversationDetail) };
       }
     }
@@ -667,10 +667,10 @@ export const useMailStore = defineStore("mail", () => {
     await Promise.all(
       skipped.map(async ([tid, writes]) => {
         await Promise.allSettled(writes);
-        if (profileChanged()) return;
+        if (!sameMailbox()) return;
         const afterWrites = sqliteDetailGuard(since);
         const detail = await sqlite.getDetail(reqServer, reqUser, tid);
-        if (detail && !profileChanged() && afterWrites(tid)) {
+        if (detail && sameMailbox() && afterWrites(tid)) {
           detailCache.value = { ...detailCache.value, [tid]: fromSqlite(tid, detail as unknown as ConversationDetail) };
         }
       }),
@@ -730,9 +730,11 @@ export const useMailStore = defineStore("mail", () => {
       return { synced: 0, remaining: pendingSyncCount.value };
     }
 
+    const current = mailboxGuard();
     syncingOutbox.value = true;
     try {
       const res = await platform.triggerSyncOutbox(true);
+      if (!current()) return { synced: 0, remaining: pendingSyncCount.value };
       isOffline.value = res.is_offline;
       pendingSyncCount.value = res.pending;
       conflictSyncCount.value = res.conflicts;
@@ -740,7 +742,9 @@ export const useMailStore = defineStore("mail", () => {
         isOffline.value = false;
         pendingOfflineDraft = null;
         await refreshLiveBootIfNeeded();
+        if (!current()) return { synced: 0, remaining: pendingSyncCount.value };
         await reloadFromSqlite();
+        if (!current()) return { synced: 0, remaining: pendingSyncCount.value };
         showToast({
           message:
             res.synced === 1 ? "Synced 1 offline change." : `Synced ${res.synced} offline changes.`,
@@ -751,19 +755,13 @@ export const useMailStore = defineStore("mail", () => {
           message: `${res.conflicts} offline change${res.conflicts === 1 ? "" : "s"} hit a conflict and were preserved locally.`,
           tone: "amber",
         });
-      } else if (isOffline.value && res.pending === 0) {
-        try {
-          const freshBoot = await fetchBootContext();
-          applyBootPayload(freshBoot, true);
-          isOffline.value = false;
-          await bootstrap();
-        } catch {
-          // Still offline.
-        }
+      } else if (isOffline.value && res.pending === 0 && await refreshLiveBootIfNeeded(true) && current()) {
+        isOffline.value = false;
+        await bootstrap();
       }
       return { synced: res.synced, remaining: res.pending };
     } finally {
-      syncingOutbox.value = false;
+      if (current()) syncingOutbox.value = false;
     }
   }
 

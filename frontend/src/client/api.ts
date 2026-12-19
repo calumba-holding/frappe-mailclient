@@ -154,9 +154,8 @@ function extractFrappeErrorMessage(raw: Record<string, unknown> | null, fallback
 
 export async function fetchBootContext(): Promise<BootPayload> {
   const raw = await callMailApi<Partial<BootPayload>>("get_boot_context", {}, "GET", "human_ui");
-  const normalized = normalizeBootPayload(raw);
-  setRuntimeBootPayload(normalized);
-  return normalized;
+  // The store publishes the boot payload after checking the active profile.
+  return normalizeBootPayload(raw);
 }
 
 export async function loginWithFrappeCredentials(params: {
