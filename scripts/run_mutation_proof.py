@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -70,11 +71,14 @@ def main() -> int:
             return 1
         try:
             path.write_text(original.replace(target, replacement, 1), encoding="utf-8")
+            # Equal-size mutants can share a timestamp and accidentally reuse the previous bytecode.
+            Path(importlib.util.cache_from_source(str(path))).unlink(missing_ok=True)
             with tempfile.TemporaryDirectory() as tmp:
                 xml = Path(tmp) / "result.xml"
                 proc = subprocess.run(
                     [
                         sys.executable,
+                        "-B",
                         "-m",
                         "pytest",
                         "-q",

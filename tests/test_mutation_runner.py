@@ -1,3 +1,4 @@
+import importlib.util
 from pathlib import Path
 from subprocess import CompletedProcess
 
@@ -15,12 +16,17 @@ def test_mutation_requires_test_failure_and_restores_source(
 ) -> None:
     target = tmp_path / "source.py"
     target.write_text("original")
+    cached = Path(importlib.util.cache_from_source(str(target)))
+    cached.parent.mkdir()
+    cached.write_bytes(b"stale")
     monkeypatch.setattr(runner, "ROOT", tmp_path)
     monkeypatch.setattr(runner, "REPORT_PATH", tmp_path / "report.json")
     monkeypatch.setattr(runner, "MUTANTS", [("sample", "test_example", target.name, "original", "changed")])
 
     def invoke(cmd: list[str], **_kwargs: object) -> CompletedProcess[str]:
         assert target.read_text() == "changed"
+        assert not cached.exists()
+        assert "-B" in cmd
         assert cmd[-1] == "tests/test_fuzz_and_security.py::test_example"
         xml = next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--junitxml="))
         Path(xml).write_text(f"<testsuite><testcase>{event}</testcase></testsuite>")
