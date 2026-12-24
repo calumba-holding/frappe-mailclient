@@ -409,7 +409,11 @@ def count_thread_communications(thread_id: str, email_account: str) -> int:
 
 
 def get_thread_communications(
-    thread_id: str, email_account: str, headers_by_account: dict[str, list[HeaderRow]] | None = None
+    thread_id: str,
+    email_account: str,
+    headers_by_account: dict[str, list[HeaderRow]] | None = None,
+    *,
+    writeback_only: bool = False,
 ) -> list[dict[str, Any]]:
     names = _thread_member_names(thread_id, email_account, headers_by_account)
     if not names:
@@ -417,7 +421,7 @@ def get_thread_communications(
     rows = frappe.get_all(
         "Communication",
         filters={"name": ["in", names], "email_account": email_account, "communication_medium": "Email"},
-        fields=_THREAD_FIELDS,
+        fields=["name", "sent_or_received", "message_id", "uid", "imap_folder"] if writeback_only else _THREAD_FIELDS,
         ignore_permissions=True,
     )
     by_name = {str(row["name"]): dict(row) for row in rows}
@@ -733,7 +737,6 @@ def get_conversation_detail(
     messages: list[dict[str, Any]] = []
     for comm in comms:
         raw_html = str(comm.get("content") or comm.get("text_content") or "")
-        safe_html = sanitize_email_html(raw_html)
         untrusted = build_untrusted_content_envelope(
             subject=str(comm.get("subject") or ""),
             sender=str(comm.get("sender") or ""),
@@ -750,7 +753,7 @@ def get_conversation_detail(
                 "sent_or_received": str(comm.get("sent_or_received") or "Received"),
                 "communication_date": str(comm.get("communication_date") or ""),
                 "message_id": str(comm.get("message_id") or ""),
-                "body_html": safe_html,
+                "body_html": untrusted["body_html"],
                 "untrusted_content": untrusted,
                 "has_attachment": bool(comm.get("has_attachment")),
                 "attachments": attachments_by_comm.get(str(comm["name"]), []),

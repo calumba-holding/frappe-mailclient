@@ -381,3 +381,23 @@ def test_http_reports_malformed_sync_integers_as_validation_errors(env: tuple[Fa
     assert [(o["ok"], o["error"]["code"]) for o in outcomes] == [(False, "VALIDATION_ERROR")] * 5
     ok = routes.get_deltas(since_seq="1", limit="100", seen_op_ids='["op_2"]')
     assert [e["seq_id"] for e in ok["data"]["events"]] == [1, 3]
+
+
+def test_detail_reuses_sanitized_message_body(
+    env: tuple[FakeFrappe, Any, Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, conversations, _, _ = env
+    state = types.SimpleNamespace(
+        **thread_row("T", "Support", 1), snooze_until=None, reply_reminder_at=None,
+        reply_reminder_active=False, last_triage_op_id=None, claim_holder=None, claim_kind=None,
+    )
+    fake.module.db.exists = lambda *_: True
+    fake.module.get_doc = lambda *_: state
+    monkeypatch.setattr(conversations, "assert_account_access", lambda *_a, **_kw: None)
+    comm = {"name": "C", "content": "<p>visible</p><script>unsafe()</script>"}
+    monkeypatch.setattr(conversations, "get_thread_communications", lambda *_: [comm])
+
+    detail = conversations.get_conversation_detail(thread_id="T", include_linked_context=False)
+    [message] = detail["messages"]
+    assert message["body_html"] == "<p>visible</p>"
+    assert message["body_html"] is message["untrusted_content"]["body_html"]
