@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -13,39 +15,45 @@ REPORT_PATH = ROOT / "proof/security/mutation-report.json"
 MUTANTS = [
     (
         "M1_allow_agent_send",
+        "test_agent_policy_never_allows_auto_send_and_collision_blocks_stale_send",
         "mailclient/mail/_core/triage_policy.py",
         'if op_kind == "send" and (is_agent_user or via != "human_ui"):\n        return "deny"',
         'if op_kind == "send" and (is_agent_user or via != "human_ui"):\n        return "apply"',
     ),
     (
         "M2_skip_seal_hash_check",
+        "test_post_seal_mutation_always_invalidates_send_seal",
         "mailclient/mail/_core/triage_policy.py",
         "if sealed_sha256 != payload_sha256:",
         "if False and sealed_sha256 != payload_sha256:",
     ),
     (
         "M3_skip_inbound_collision_check",
+        "test_agent_policy_never_allows_auto_send_and_collision_blocks_stale_send",
         "mailclient/mail/_core/triage_policy.py",
         "if current_inbound_rev != base_inbound_rev:",
         "if False and current_inbound_rev != base_inbound_rev:",
     ),
     (
         "M4_skip_revision_aware_undo_inbound_check",
+        "test_block_patch_conflict_and_revision_aware_undo_under_inbound_arrival",
         "mailclient/mail/_core/triage_policy.py",
         "if state.inbound_rev != undo.expected_inbound_rev:",
         "if False and state.inbound_rev != undo.expected_inbound_rev:",
     ),
     (
         "M5_skip_hidden_prompt_strip",
+        "test_prompt_and_xss_injection_quarantined",
         "mailclient/mail/_core/sanitize.py",
         "cleaned = _strip_hidden_elements(strip_invisible_chars(raw_html))",
         "cleaned = strip_invisible_chars(raw_html)",
     ),
     (
         "M6_skip_header_injection_check",
+        "test_header_injection_always_rejected",
         "mailclient/mail/_core/sanitize.py",
         'for forbidden in ("\\r", "\\n", "\\x00"):',
-        'for forbidden in ():',
+        "for forbidden in ():",
     ),
 ]
 
@@ -54,7 +62,7 @@ def main() -> int:
     results: list[dict[str, object]] = []
     survived = 0
 
-    for mutant_id, rel_path, target, replacement in MUTANTS:
+    for mutant_id, test, rel_path, target, replacement in MUTANTS:
         path = ROOT / rel_path
         original = path.read_text(encoding="utf-8")
         if target not in original:
@@ -62,14 +70,31 @@ def main() -> int:
             return 1
         try:
             path.write_text(original.replace(target, replacement, 1), encoding="utf-8")
-            proc = subprocess.run(
-                ["uv", "run", "pytest", "-q", "tests/test_fuzz_and_security.py"],
-                cwd=str(ROOT),
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            killed = proc.returncode != 0
+            with tempfile.TemporaryDirectory() as tmp:
+                xml = Path(tmp) / "result.xml"
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "pytest",
+                        "-q",
+                        "-x",
+                        f"--junitxml={xml}",
+                        f"tests/test_fuzz_and_security.py::{test}",
+                    ],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                killed = (
+                    proc.returncode == 1
+                    and xml.exists()
+                    and ET.parse(xml).find(".//testcase/failure") is not None
+                )
+                if proc.returncode and not killed:
+                    print(f"{mutant_id} failed to run:\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
+                    return 1
             if not killed:
                 survived += 1
             results.append(
