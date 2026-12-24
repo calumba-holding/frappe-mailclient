@@ -1,6 +1,7 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
 import { getBootPayload, setRuntimeBootPayload } from "@/client/api";
 import { getPlatform } from "@/platform";
+import type { OfflineSnapshotData } from "@/platform/types";
 import { openInbox } from "./tearInbox";
 
 type Action = "read-error" | "flush-error" | "other-cache" | "expire";
@@ -19,11 +20,14 @@ const inbox = host({
       offlineStore: {
         loadSnapshot: async () => {
           if (mode.start === "read-error") return null;
+          const cachedUser = mode.start === "other-cache" ? "bob@example.org" : user;
           return {
-            boot: { ...getBootPayload(), user: mode.start === "other-cache" ? "bob@example.org" : user },
+            server_url: "https://mail.example.org", updated_at: 0,
+            user: cachedUser,
+            boot: { ...getBootPayload(), user: cachedUser },
             accounts: [], conversations: [], details: {}, proposals: [], todos: [], imap_configs: {},
             latest_seq: 42, pending_outbox_count: 1, conflict_outbox_count: 0,
-          };
+          } satisfies OfflineSnapshotData;
         },
         saveSnapshot: async () => {},
       },
