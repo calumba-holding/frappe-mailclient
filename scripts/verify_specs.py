@@ -25,7 +25,7 @@ def ensure_tla_jar() -> Path:
     proc = subprocess.run(
         [str(ROOT / "scripts/ensure-tla.sh")],
         check=True,
-        capture_output=True,
+        stdout=subprocess.PIPE,
         text=True,
     )
     return Path(proc.stdout.strip().splitlines()[-1])
