@@ -4,8 +4,7 @@ check:
 	uv run python scripts/guard.py
 	uv run python scripts/generate_contract.py --check
 	uv run python scripts/release.py --check
-	uv run python scripts/verify_specs.py
-	uv run python scripts/verify_negative_specs.py
+	uv run python scripts/check_specs.py $(SPEC_FLAGS)
 	uv run ruff check mailclient scripts tests
 	uv run mypy
 	pnpm typecheck
@@ -18,8 +17,7 @@ verify: check
 	uv run python scripts/select_affected_tests.py --run
 
 specs:
-	uv run python scripts/verify_specs.py
-	uv run python scripts/verify_negative_specs.py
+	uv run python scripts/check_specs.py --fresh
 
 db-trace:
 	uv run python scripts/verify_db_traces.py
@@ -31,6 +29,7 @@ e2e:
 	pnpm build
 	pnpm test:e2e
 
+prove: SPEC_FLAGS := --fresh
 prove: check mutation db-trace e2e
 	uv run python scripts/build_proof_manifest.py
 

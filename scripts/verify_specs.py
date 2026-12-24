@@ -35,6 +35,7 @@ def run_tlc(jar: Path, spec_path: Path, cfg_path: Path) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="tlc-meta-") as meta_dir:
         cmd = [
             "java",
+            "-Xmx512m",
             "-XX:+UseParallelGC",
             "-cp",
             str(jar),
