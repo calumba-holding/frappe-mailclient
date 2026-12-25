@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 REPORT_PATH = ROOT / "proof/security/mutation-report.json"
+PACKAGE = "mailclient"
+TEST_FILE = "tests/test_fuzz_and_security.py"
 
 MUTANTS = [
     (
@@ -59,46 +61,65 @@ MUTANTS = [
 ]
 
 
+def _python_only(directory: str, names: list[str]) -> set[str]:
+    return {
+        name
+        for name in names
+        if (path := Path(directory) / name).is_symlink()
+        or (path.is_dir() and name in {"__pycache__", "public", "node_modules"})
+        or (path.is_file() and path.suffix != ".py")
+    }
+
+
+def _snapshot(dest: Path) -> None:
+    shutil.copytree(ROOT / PACKAGE, dest / PACKAGE, ignore=_python_only)
+    (dest / TEST_FILE).parent.mkdir(parents=True)
+    shutil.copy2(ROOT / TEST_FILE, dest / TEST_FILE)
+    shutil.copy2(ROOT / "pyproject.toml", dest / "pyproject.toml")
+
+
 def main() -> int:
     results: list[dict[str, object]] = []
     survived = 0
 
-    for mutant_id, test, rel_path, target, replacement in MUTANTS:
-        path = ROOT / rel_path
-        original = path.read_text(encoding="utf-8")
-        if target not in original:
-            print(f"Mutant {mutant_id} target not found in {rel_path}.", file=sys.stderr)
-            return 1
-        try:
-            path.write_text(original.replace(target, replacement, 1), encoding="utf-8")
-            # Equal-size mutants can share a timestamp and accidentally reuse the previous bytecode.
-            Path(importlib.util.cache_from_source(str(path))).unlink(missing_ok=True)
-            with tempfile.TemporaryDirectory() as tmp:
-                xml = Path(tmp) / "result.xml"
-                proc = subprocess.run(
-                    [
-                        sys.executable,
-                        "-B",
-                        "-m",
-                        "pytest",
-                        "-q",
-                        "-x",
-                        f"--junitxml={xml}",
-                        f"tests/test_fuzz_and_security.py::{test}",
-                    ],
-                    cwd=ROOT,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                killed = (
-                    proc.returncode == 1
-                    and xml.exists()
-                    and ET.parse(xml).find(".//testcase/failure") is not None
-                )
-                if proc.returncode and not killed:
-                    print(f"{mutant_id} failed to run:\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
-                    return 1
+    with tempfile.TemporaryDirectory() as tmp:
+        snapshot = Path(tmp) / "snapshot"
+        _snapshot(snapshot)
+        for mutant_id, test, rel_path, target, replacement in MUTANTS:
+            original = (snapshot / rel_path).read_text(encoding="utf-8")
+            if target not in original:
+                print(f"Mutant {mutant_id} target not found in {rel_path}.", file=sys.stderr)
+                return 1
+            workdir = Path(tmp) / mutant_id
+            shutil.copytree(snapshot, workdir)
+            (workdir / rel_path).write_text(original.replace(target, replacement, 1), encoding="utf-8")
+            xml = workdir / "result.xml"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-m",
+                    "pytest",
+                    "-q",
+                    "-x",
+                    "-p",
+                    "no:cacheprovider",
+                    f"--junitxml={xml}",
+                    f"{TEST_FILE}::{test}",
+                ],
+                cwd=workdir,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            killed = (
+                proc.returncode == 1
+                and xml.exists()
+                and ET.parse(xml).find(".//testcase/failure") is not None
+            )
+            if proc.returncode and not killed:
+                print(f"{mutant_id} failed to run:\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
+                return 1
             if not killed:
                 survived += 1
             results.append(
@@ -109,8 +130,6 @@ def main() -> int:
                     "exit_code": proc.returncode,
                 }
             )
-        finally:
-            path.write_text(original, encoding="utf-8")
 
     report = {
         "total_mutants": len(MUTANTS),
