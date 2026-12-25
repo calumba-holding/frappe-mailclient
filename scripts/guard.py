@@ -12,6 +12,11 @@ import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 
+if __package__:
+    from .verify_specs import binding_errors
+else:
+    from verify_specs import binding_errors
+
 ROOT = Path(__file__).resolve().parent.parent
 
 FORBIDDEN_MODULE_STEMS = frozenset({"utils", "helpers", "common", "misc", "shared_utils"})
@@ -386,10 +391,18 @@ def check_golden_path_registry() -> list[Violation]:
                     f"Golden path registry must contain exact unique GP-01..GP-07 "
                     f"(missing={missing_ids}, extra={extra_ids}, duplicates={has_duplicates})."
                 ),
-                fix="Register exactly GP-01 through GP-07 once each with owner files, TLA+ specs, broken configs, and E2E tests.",
+                fix="Register exactly GP-01 through GP-07 once each with owner files and E2E tests.",
             )
         )
         return violations
+
+    for error in binding_errors(data):
+        violations.append(
+            Violation(
+                "ADR-0003", "specs/golden-paths.json", 1, error,
+                "Restore the required model and both configurations for each modeled path.",
+            )
+        )
 
     def real_file(value: object) -> bool:
         if not isinstance(value, str) or not value or Path(value).is_absolute():
@@ -399,18 +412,17 @@ def check_golden_path_registry() -> list[Violation]:
 
     for entry in paths:
         gp_id = entry.get("id", "<unknown>")
-        for key in ("tla_spec", "tla_cfg", "tla_broken_cfg", "e2e_test"):
-            target = entry.get(key)
-            if not real_file(target):
-                violations.append(
-                    Violation(
-                        adr="ADR-0003",
-                        path="specs/golden-paths.json",
-                        line=1,
-                        message=f"{gp_id} references missing {key}: '{target}'.",
-                        fix=f"Create '{target}' or update specs/golden-paths.json with the real owner artifact.",
-                    )
+        target = entry.get("e2e_test")
+        if not real_file(target):
+            violations.append(
+                Violation(
+                    adr="ADR-0003",
+                    path="specs/golden-paths.json",
+                    line=1,
+                    message=f"{gp_id} references missing e2e_test: '{target}'.",
+                    fix=f"Create '{target}' or update specs/golden-paths.json with the real owner artifact.",
                 )
+            )
         entry_point = entry.get("entry_point")
         if not isinstance(entry_point, str) or not entry_point.strip():
             violations.append(

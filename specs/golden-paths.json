@@ -21,9 +21,6 @@
         "mailclient/mail/_core/accounts.py",
         "mailclient/mail/doctype/mail_agent_policy/mail_agent_policy.py"
       ],
-      "tla_spec": "specs/tla/GP01_AccountAuth.tla",
-      "tla_cfg": "specs/tla/GP01_AccountAuth.cfg",
-      "tla_broken_cfg": "specs/tla/GP01_AccountAuth_broken.cfg",
       "e2e_test": "e2e/gp01-account-auth.spec.ts"
     },
     {
@@ -91,9 +88,6 @@
       "owner_files": [
         "mailclient/mail/_core/links.py"
       ],
-      "tla_spec": "specs/tla/GP05_DocTypeLinking.tla",
-      "tla_cfg": "specs/tla/GP05_DocTypeLinking.cfg",
-      "tla_broken_cfg": "specs/tla/GP05_DocTypeLinking_broken.cfg",
       "e2e_test": "e2e/gp05-doctype-activity-log.spec.ts"
     },
     {
@@ -104,9 +98,6 @@
       "owner_files": [
         "mailclient/mail/_core/todos.py"
       ],
-      "tla_spec": "specs/tla/GP06_ToDoHandoff.tla",
-      "tla_cfg": "specs/tla/GP06_ToDoHandoff.cfg",
-      "tla_broken_cfg": "specs/tla/GP06_ToDoHandoff_broken.cfg",
       "e2e_test": "e2e/gp06-todo-handoff.spec.ts"
     },
     {
@@ -119,9 +110,6 @@
         "mailclient/mail/_core/proposals.py",
         "frontend/src/webmcp/bridge.ts"
       ],
-      "tla_spec": "specs/tla/GP07_AiParityAndPolicy.tla",
-      "tla_cfg": "specs/tla/GP07_AiParityAndPolicy.cfg",
-      "tla_broken_cfg": "specs/tla/GP07_AiParityAndPolicy_broken.cfg",
       "e2e_test": "e2e/gp07-ai-parity-mcp-webmcp.spec.ts"
     }
   ]

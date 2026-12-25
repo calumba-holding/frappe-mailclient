@@ -8,26 +8,24 @@ import platform
 import subprocess
 import sys
 
-from verify_specs import REGISTRY_PATH, ROOT, sha256_file, verify_drift_lock
+from verify_specs import MODEL_KEYS, REGISTRY_PATH, ROOT, modeled_paths, sha256_file, verify_drift_lock
 
 CACHE = ROOT / ".cache/tlc-passed"
 
 
 def fingerprint() -> str:
     registry = json.loads(REGISTRY_PATH.read_text())
+    bindings = [{k: gp[k] for k in ("id", "owner_files", *MODEL_KEYS)} for gp in modeled_paths(registry)]
     inputs = [
-        REGISTRY_PATH,
         ROOT / "scripts/check_specs.py",
         ROOT / "scripts/verify_specs.py",
         ROOT / "scripts/verify_negative_specs.py",
         ROOT / "scripts/ensure-tla.sh",
-        ROOT / ".github/workflows/ci.yml",
-        *(ROOT / gp[k] for gp in registry["paths"] for k in ("tla_spec", "tla_cfg", "tla_broken_cfg")),
         *(p for p in (ROOT / "specs/tla").rglob("*") if p.is_file()),
     ]
     java = subprocess.check_output(["java", "-version"], stderr=subprocess.STDOUT, text=True)
     files = [(str(p.relative_to(ROOT)), sha256_file(p)) for p in sorted(set(inputs))]
-    data = [platform.system(), platform.machine(), platform.python_version(), java, files]
+    data = [platform.system(), platform.machine(), platform.python_version(), java, bindings, files]
     return hashlib.sha256(json.dumps(data).encode()).hexdigest()
 
 
@@ -50,7 +48,7 @@ def check(*, fresh: bool) -> int:
         if result.returncode:
             return result.returncode
 
-    if fingerprint() != key or verify_drift_lock(registry):
+    if fingerprint() != key or verify_drift_lock(json.loads(REGISTRY_PATH.read_text())):
         print("Model inputs or owner files changed during verification. Run again.", file=sys.stderr)
         return 1
     CACHE.write_text(key)

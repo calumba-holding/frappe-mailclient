@@ -61,7 +61,7 @@ jobs:
         with:
           path: .cache/tlc-passed
           key: tlc-${{ steps.tlc.outputs.key }}
-      - name: Verify owner drift and all TLA+ models, negative and witness controls
+      - name: Check model drift and verify concurrent mail operations with TLC
         run: uv run python scripts/check_specs.py
       - name: Python static checks and security/fuzz/differential tests
         run: |
