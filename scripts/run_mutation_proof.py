@@ -97,7 +97,6 @@ def main() -> int:
             proc = subprocess.run(
                 [
                     sys.executable,
-                    "-B",
                     "-m",
                     "pytest",
                     "-q",
