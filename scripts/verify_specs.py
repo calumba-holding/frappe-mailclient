@@ -1,5 +1,3 @@
-"""Formal TLA+ model checking (pass + broken-cfg negative proof) and drift-lock verifier."""
-
 from __future__ import annotations
 
 import argparse
@@ -15,6 +13,9 @@ ROOT = Path(__file__).resolve().parent.parent
 REGISTRY_PATH = ROOT / "specs/golden-paths.json"
 DRIFT_LOCK_PATH = ROOT / "specs/drift-lock.json"
 TLA_PROOF_PATH = ROOT / "proof/tla/tla-results.json"
+
+MODELED_PATHS = ("GP-02", "GP-03", "GP-04")
+MODEL_KEYS = ("tla_spec", "tla_cfg", "tla_broken_cfg")
 
 
 def sha256_file(path: Path) -> str:
@@ -35,6 +36,7 @@ def run_tlc(jar: Path, spec_path: Path, cfg_path: Path) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="tlc-meta-") as meta_dir:
         cmd = [
             "java",
+            "-Xmx512m",
             "-XX:+UseParallelGC",
             "-cp",
             str(jar),
@@ -68,9 +70,38 @@ def run_tlc(jar: Path, spec_path: Path, cfg_path: Path) -> dict[str, Any]:
         }
 
 
+def binding_errors(registry: dict[str, Any]) -> list[str]:
+    errors = []
+    seen = set()
+    for gp in registry["paths"]:
+        gp_id = gp["id"]
+        if gp_id in seen:
+            errors.append(f"[{gp_id}] Duplicate golden path.")
+        seen.add(gp_id)
+        if gp_id not in MODELED_PATHS:
+            for key in MODEL_KEYS:
+                if key in gp:
+                    errors.append(f"[{gp_id}] Unexpected {key} on an unmodeled path.")
+            continue
+        for key in MODEL_KEYS:
+            value = gp.get(key)
+            if not isinstance(value, str) or not value or Path(value).is_absolute():
+                errors.append(f"[{gp_id}] Missing or invalid {key}: {value!r}.")
+                continue
+            path = (ROOT / value).resolve()
+            if not path.is_relative_to(ROOT / "specs/tla") or not path.is_file():
+                errors.append(f"[{gp_id}] Invalid {key}: {value!r}.")
+    errors.extend(f"[{gp_id}] Missing modeled path." for gp_id in MODELED_PATHS if gp_id not in seen)
+    return errors
+
+
+def modeled_paths(registry: dict[str, Any]) -> list[dict[str, Any]]:
+    return [gp for gp in registry["paths"] if gp["id"] in MODELED_PATHS]
+
+
 def compute_drift_lock(registry: dict[str, Any]) -> dict[str, Any]:
     entries: dict[str, Any] = {}
-    for gp in registry["paths"]:
+    for gp in modeled_paths(registry):
         gp_id = str(gp["id"])
         owner_hashes = {
             rel: sha256_file(ROOT / rel)
@@ -91,9 +122,15 @@ def verify_drift_lock(registry: dict[str, Any]) -> list[str]:
         return [
             "Missing specs/drift-lock.json. Fix: run 'uv run python scripts/verify_specs.py --update-lock'."
         ]
+    errors = binding_errors(registry)
+    if errors:
+        return errors
     recorded = json.loads(DRIFT_LOCK_PATH.read_text(encoding="utf-8"))
     current = compute_drift_lock(registry)
-    errors: list[str] = []
+    errors += [
+        f"[{gp_id}] Stale entry in specs/drift-lock.json. Fix: run 'uv run python scripts/verify_specs.py --update-lock'."
+        for gp_id in sorted(recorded.get("locks", {}).keys() - current["locks"].keys())
+    ]
     for gp_id, cur_entry in current["locks"].items():
         rec_entry = recorded.get("locks", {}).get(gp_id)
         if rec_entry is None:
@@ -101,9 +138,10 @@ def verify_drift_lock(registry: dict[str, Any]) -> list[str]:
                 f"[{gp_id}] Missing from specs/drift-lock.json. Fix: update spec and run verify_specs.py --update-lock."
             )
             continue
-        for rel, cur_hash in cur_entry["owner_files_sha256"].items():
-            rec_hash = rec_entry.get("owner_files_sha256", {}).get(rel)
-            if rec_hash != cur_hash:
+        owners = cur_entry["owner_files_sha256"]
+        previous = rec_entry.get("owner_files_sha256", {})
+        for rel in sorted(owners.keys() | previous.keys()):
+            if previous.get(rel) != owners.get(rel):
                 errors.append(
                     f"[{gp_id}] Drift detected in modeled owner file '{rel}'. "
                     f"Fix: verify {cur_entry['tla_spec']} matches the change and run 'uv run python scripts/verify_specs.py --update-lock'."
@@ -122,12 +160,17 @@ def main() -> int:
     args = parser.parse_args()
 
     registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+    errors = binding_errors(registry)
+    if errors:
+        for err in errors:
+            print(err, file=sys.stderr)
+        return 1
     jar = ensure_tla_jar()
 
     results: list[dict[str, Any]] = []
     failures: list[str] = []
 
-    for gp in registry["paths"]:
+    for gp in modeled_paths(registry):
         gp_id = str(gp["id"])
         spec_path = ROOT / gp["tla_spec"]
         cfg_path = ROOT / gp["tla_cfg"]

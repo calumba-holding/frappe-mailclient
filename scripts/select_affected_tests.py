@@ -31,7 +31,7 @@ def select_tests(changed_files: list[str]) -> Selection:
     tests = []
     paths = []
     for gp in registry["paths"]:
-        watched = {*gp["owner_files"], gp["tla_spec"], gp["tla_cfg"], gp["tla_broken_cfg"], gp["e2e_test"]}
+        watched = {*gp["owner_files"], gp["e2e_test"], *(v for k, v in gp.items() if k.startswith("tla_"))}
         if full or changed & watched:
             paths.append(gp["id"])
             tests.append(gp["e2e_test"])

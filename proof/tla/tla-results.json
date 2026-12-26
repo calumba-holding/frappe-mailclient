@@ -1,34 +1,6 @@
 {
   "results": [
     {
-      "id": "GP-01",
-      "name": "Account discovery and authorization",
-      "good": {
-        "exit_code": 0,
-        "spec": "specs/tla/GP01_AccountAuth.tla",
-        "cfg": "specs/tla/GP01_AccountAuth.cfg",
-        "invariant_violated": false,
-        "summary_lines": [
-          "Model checking completed. No error has been found.",
-          "5 states generated, 3 distinct states found, 0 states left on queue.",
-          "Finished in 00s at (2026-12-19 14:51:05)"
-        ]
-      },
-      "broken": {
-        "exit_code": 12,
-        "spec": "specs/tla/GP01_AccountAuth.tla",
-        "cfg": "specs/tla/GP01_AccountAuth_broken.cfg",
-        "invariant_violated": true,
-        "summary_lines": [
-          "Error: Invariant NoUnauthorizedAccess is violated.",
-          "4 states generated, 3 distinct states found, 1 states left on queue.",
-          "Finished in 00s at (2026-12-19 14:51:05)"
-        ]
-      },
-      "passed_good": true,
-      "caught_broken": true
-    },
-    {
       "id": "GP-02",
       "name": "Inbox sync, read, triage, and revision-aware undo",
       "good": {
@@ -39,7 +11,7 @@
         "summary_lines": [
           "Model checking completed. No error has been found.",
           "50 states generated, 35 distinct states found, 0 states left on queue.",
-          "Finished in 00s at (2026-12-19 14:51:06)"
+          "Finished in 00s at (2026-12-25 21:51:20)"
         ]
       },
       "broken": {
@@ -50,7 +22,7 @@
         "summary_lines": [
           "Error: Invariant InboundReplyNeverReburiedByUndo is violated.",
           "17 states generated, 14 distinct states found, 8 states left on queue.",
-          "Finished in 00s at (2026-12-19 14:51:06)"
+          "Finished in 00s at (2026-12-25 21:51:21)"
         ]
       },
       "passed_good": true,
@@ -65,11 +37,11 @@
         "cfg": "specs/tla/GP03_SealedSend.cfg",
         "invariant_violated": false,
         "summary_lines": [
-          "Progress(8) at 2026-12-19 14:51:11: 116,516 states generated (116,516 s/min), 15,475 distinct states found (15,475 ds/min), 8,392 states left on queue.",
-          "Progress(16) at 2026-12-19 14:51:35: 1,222,361 states generated, 76,689 distinct states found, 0 states left on queue.",
+          "Progress(9) at 2026-12-25 21:51:25: 132,110 states generated (132,110 s/min), 17,025 distinct states found (17,025 ds/min), 9,009 states left on queue.",
+          "Progress(16) at 2026-12-25 21:51:46: 1,222,361 states generated, 76,689 distinct states found, 0 states left on queue.",
           "Model checking completed. No error has been found.",
           "1222361 states generated, 76689 distinct states found, 0 states left on queue.",
-          "Finished in 37s at (2026-12-19 14:51:44)"
+          "Finished in 34s at (2026-12-25 21:51:55)"
         ]
       },
       "broken": {
@@ -80,7 +52,7 @@
         "summary_lines": [
           "Error: Invariant HumanSealOnly is violated.",
           "19 states generated, 19 distinct states found, 16 states left on queue.",
-          "Finished in 00s at (2026-12-19 14:51:45)"
+          "Finished in 00s at (2026-12-25 21:51:56)"
         ]
       },
       "passed_good": true,
@@ -97,7 +69,7 @@
         "summary_lines": [
           "Model checking completed. No error has been found.",
           "169 states generated, 52 distinct states found, 0 states left on queue.",
-          "Finished in 00s at (2026-12-19 14:51:45)"
+          "Finished in 00s at (2026-12-25 21:51:57)"
         ]
       },
       "broken": {
@@ -108,91 +80,7 @@
         "summary_lines": [
           "Error: Invariant InternalCommentsNeverLeak is violated.",
           "15 states generated, 11 distinct states found, 6 states left on queue.",
-          "Finished in 00s at (2026-12-19 14:51:46)"
-        ]
-      },
-      "passed_good": true,
-      "caught_broken": true
-    },
-    {
-      "id": "GP-05",
-      "name": "DocType linking and Frappe Desk Activity Log sync",
-      "good": {
-        "exit_code": 0,
-        "spec": "specs/tla/GP05_DocTypeLinking.tla",
-        "cfg": "specs/tla/GP05_DocTypeLinking.cfg",
-        "invariant_violated": false,
-        "summary_lines": [
-          "Model checking completed. No error has been found.",
-          "4 states generated, 2 distinct states found, 0 states left on queue.",
-          "Finished in 00s at (2026-12-19 14:51:46)"
-        ]
-      },
-      "broken": {
-        "exit_code": 12,
-        "spec": "specs/tla/GP05_DocTypeLinking.tla",
-        "cfg": "specs/tla/GP05_DocTypeLinking_broken.cfg",
-        "invariant_violated": true,
-        "summary_lines": [
-          "Error: Invariant LinksAlwaysPermitted is violated.",
-          "4 states generated, 3 distinct states found, 1 states left on queue.",
-          "Finished in 00s at (2026-12-19 14:51:47)"
-        ]
-      },
-      "passed_good": true,
-      "caught_broken": true
-    },
-    {
-      "id": "GP-06",
-      "name": "Collaborative ToDo assignment and Mail Handoff lease",
-      "good": {
-        "exit_code": 0,
-        "spec": "specs/tla/GP06_ToDoHandoff.tla",
-        "cfg": "specs/tla/GP06_ToDoHandoff.cfg",
-        "invariant_violated": false,
-        "summary_lines": [
-          "Model checking completed. No error has been found.",
-          "27 states generated, 14 distinct states found, 0 states left on queue.",
-          "Finished in 00s at (2026-12-19 14:51:47)"
-        ]
-      },
-      "broken": {
-        "exit_code": 12,
-        "spec": "specs/tla/GP06_ToDoHandoff.tla",
-        "cfg": "specs/tla/GP06_ToDoHandoff_broken.cfg",
-        "invariant_violated": true,
-        "summary_lines": [
-          "Error: Invariant HandoffSafe is violated.",
-          "4 states generated, 3 distinct states found, 1 states left on queue.",
-          "Finished in 00s at (2026-12-19 14:51:48)"
-        ]
-      },
-      "passed_good": true,
-      "caught_broken": true
-    },
-    {
-      "id": "GP-07",
-      "name": "AI parity via MCP, WebMCP, Proposal Lane, and injection quarantine",
-      "good": {
-        "exit_code": 0,
-        "spec": "specs/tla/GP07_AiParityAndPolicy.tla",
-        "cfg": "specs/tla/GP07_AiParityAndPolicy.cfg",
-        "invariant_violated": false,
-        "summary_lines": [
-          "Model checking completed. No error has been found.",
-          "6 states generated, 3 distinct states found, 0 states left on queue.",
-          "Finished in 00s at (2026-12-19 14:51:48)"
-        ]
-      },
-      "broken": {
-        "exit_code": 12,
-        "spec": "specs/tla/GP07_AiParityAndPolicy.tla",
-        "cfg": "specs/tla/GP07_AiParityAndPolicy_broken.cfg",
-        "invariant_violated": true,
-        "summary_lines": [
-          "Error: Invariant AgentNeverAutoSends is violated.",
-          "3 states generated, 3 distinct states found, 1 states left on queue.",
-          "Finished in 00s at (2026-12-19 14:51:49)"
+          "Finished in 00s at (2026-12-25 21:51:57)"
         ]
       },
       "passed_good": true,

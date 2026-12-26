@@ -1,11 +1,10 @@
-"""Record real Frappe v16 MariaDB writes across GP-01..GP-07 and replay against TLA+ invariants."""
-
 from __future__ import annotations
 
 import json
 import subprocess
 import sys
 from pathlib import Path
+from textwrap import indent
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -13,7 +12,7 @@ RAW_TRACE_PATH = ROOT / "proof/db-traces/raw-writes.jsonl"
 REPORT_PATH = ROOT / "proof/db-traces/trace-replay-report.json"
 
 BENCH_RUNNER = r"""
-import os, json, frappe
+import os, frappe
 from mailclient import mail
 
 os.environ["MAILCLIENT_DB_TRACE_FILE"] = "/home/frappe/frappe-bench/apps/mailclient/proof/db-traces/raw-writes.jsonl"
@@ -24,6 +23,8 @@ try:
     mail.assert_account_access("Executive", user="bob@acme.example")
 except mail.AccountAccessDeniedError:
     pass
+else:
+    raise AssertionError("GP-01 allowed Bob to access Executive.")
 
 triage_res = mail.apply_triage(
     thread_id="msg-updates-ci@noreply.github.example",
@@ -55,7 +56,7 @@ mail.add_internal_comment(
 mail.release_claim(thread_id="msg-updates-ci@noreply.github.example")
 
 note_name = frappe.db.get_value("Note", {"title": "Order SO-1042 Late Shipment"}, "name")
-mail.link_doctype_to_thread(
+link = mail.link_doctype_to_thread(
     thread_id="msg-updates-ci@noreply.github.example",
     link_doctype="Note",
     link_name=str(note_name),
@@ -65,6 +66,20 @@ mail.unlink_doctype_from_thread(
     link_doctype="Note",
     link_name=str(note_name),
 )
+
+try:
+    mail.link_doctype_to_thread(
+        thread_id="msg-updates-ci@noreply.github.example",
+        link_doctype="User",
+        link_name="Administrator",
+    )
+except mail.DocTypePermissionError:
+    assert not frappe.db.exists(
+        "Communication Link",
+        {"parent": link["communication"], "link_doctype": "User", "link_name": "Administrator"},
+    )
+else:
+    raise AssertionError("GP-05 allowed a link without write permission.")
 
 todo = mail.create_thread_todo(
     thread_id="msg-updates-ci@noreply.github.example",
@@ -85,9 +100,6 @@ prop = mail.create_proposal(
 )
 frappe.set_user("alice@acme.example")
 mail.decide_proposal(proposal_id=prop["name"], decision="reject", note="Trace cleanup")
-mail.update_todo_status(todo_name=todo["name"], status="Closed")
-frappe.db.commit()
-print("TRACE_CAPTURE_OK")
 """
 
 
@@ -155,6 +167,13 @@ def main() -> int:
     if RAW_TRACE_PATH.exists():
         RAW_TRACE_PATH.unlink()
 
+    script = f"""
+try:
+{indent(BENCH_RUNNER, "    ")}
+finally:
+    frappe.db.rollback()
+print("\\nTRACE_CAPTURE_OK")
+"""
     proc = subprocess.run(
         [
             "docker",
@@ -169,13 +188,13 @@ def main() -> int:
             "mailclient.localhost",
             "console",
         ],
-        input=BENCH_RUNNER,
+        input=f"exec({script!r})\n",
         text=True,
         capture_output=True,
         cwd=str(ROOT),
         check=False,
     )
-    if proc.returncode != 0 or "TRACE_CAPTURE_OK" not in proc.stdout:
+    if proc.returncode != 0 or "TRACE_CAPTURE_OK" not in proc.stdout.splitlines():
         print(proc.stdout, file=sys.stderr)
         print(proc.stderr, file=sys.stderr)
         return 1

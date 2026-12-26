@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-19T13:53:54.812203+00:00",
-  "base_commit": "3f4e393a4f231d585684e9b095baa8373db88ae2",
+  "generated_at": "2026-12-25T20:53:10.911398+00:00",
+  "base_commit": "16548b12b58162e6243db1fa9f6cb636a7246495",
   "regenerate_command": "make prove",
   "artifact_count": 72,
   "artifacts": [
@@ -216,8 +216,8 @@
     },
     {
       "path": "proof/tla/tla-results.json",
-      "bytes": 7503,
-      "sha256": "417c3f30c3ac9e2bebf98757d6801374563424d8f16923bb53d1bf67c91d0127"
+      "bytes": 3441,
+      "sha256": "7e7c18d01e7911a8a0f57a57c21529f629dd21c242850b8c1a5f739436ca5089"
     },
     {
       "path": "proof/ui-audit/01-inbox-v2.png",

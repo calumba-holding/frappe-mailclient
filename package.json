@@ -20,7 +20,7 @@
     "test:e2e": "playwright test",
     "guard": "uv run python scripts/guard.py",
     "specs": "uv run python scripts/verify_specs.py",
-    "check:all": "pnpm guard && pnpm specs && uv run ruff check mailclient scripts tests && uv run mypy && pnpm typecheck && pnpm lint && pnpm knip"
+    "check:all": "pnpm guard && uv run python scripts/check_specs.py && uv run ruff check mailclient scripts tests && uv run mypy && pnpm typecheck && pnpm lint && pnpm knip"
   },
   "devDependencies": {
     "@anomaly/tear": "0.4.0",

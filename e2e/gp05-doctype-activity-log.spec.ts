@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { BASE_URL, openMailclient } from "./support";
+import { authHeaders, BASE_URL, openMailclient } from "./support";
 
 test("GP-05: DocType linking via Communication Link appears natively in Frappe Desk Activity Log", async ({
   browser,
@@ -11,6 +11,19 @@ test("GP-05: DocType linking via Communication Link appears natively in Frappe D
 
   await page.getByTestId("thread-row-msg-renewal-root@acmegmbh.example").click();
   await expect(page.getByTestId("reader-subject")).toContainText("Q4 Enterprise Renewal");
+
+  const denied = await ctx.request.post(`${BASE_URL}/api/method/mailclient.mail.http.routes.link_doctype`, {
+    headers: authHeaders(ctx.request),
+    data: {
+      thread_id: "msg-renewal-root@acmegmbh.example",
+      link_doctype: "User",
+      link_name: "Administrator",
+    },
+  });
+  expect(denied.status()).toBe(403);
+  expect(await denied.json()).toMatchObject({
+    message: { ok: false, error: { code: "DOCTYPE_PERMISSION_DENIED" } },
+  });
 
   await page.keyboard.press("l");
   await expect(page.getByTestId("doctype-link-dialog")).toBeVisible();
