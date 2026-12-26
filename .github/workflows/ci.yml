@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       should_deploy: ${{ steps.deploy-filter.outputs.should_deploy }}
-      should_check_desktop: ${{ steps.desktop-filter.outputs.should_check_desktop }}
+      desktop_runner: ${{ steps.desktop-filter.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -106,36 +106,19 @@ jobs:
           done <<< "$CHANGED"
           echo "should_deploy=$SHOULD_DEPLOY" >> "$GITHUB_OUTPUT"
           echo "Frappe app changed -> should_deploy=$SHOULD_DEPLOY"
-      - name: Check whether Desktop files changed
+      - name: Select desktop checks
         id: desktop-filter
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          BEFORE_SHA: ${{ github.event.before }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          AFTER_SHA: ${{ github.sha }}
-        run: |
-          if [[ "$EVENT_NAME" == "pull_request" && -n "$BASE_SHA" ]]; then
-            CHANGED=$(git diff --name-only "$BASE_SHA" "$AFTER_SHA")
-          elif [[ -z "$BEFORE_SHA" || "$BEFORE_SHA" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
-            CHANGED=$(git diff-tree --no-commit-id --name-only -r "$AFTER_SHA")
-          else
-            CHANGED=$(git diff --name-only "$BEFORE_SHA" "$AFTER_SHA")
-          fi
-          SHOULD_CHECK=false
-          while IFS= read -r file; do
-            case "$file" in
-              clients/desktop/*|frontend/*|.github/workflows/ci.yml|.github/workflows/release.yml)
-                SHOULD_CHECK=true
-                break
-                ;;
-            esac
-          done <<< "$CHANGED"
-          echo "should_check_desktop=$SHOULD_CHECK" >> "$GITHUB_OUTPUT"
-          echo "Desktop changed -> should_check_desktop=$SHOULD_CHECK"
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: uv run python scripts/select_desktop_checks.py --base "$BASE_SHA" --head "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+      - name: Verify Desktop Vite bundle for frontend-only changes
+        if: steps.desktop-filter.outputs.runner == 'linux'
+        run: pnpm --dir clients/desktop build:frontend
 
   desktop-macos:
     needs: guards-and-static
-    if: needs.guards-and-static.outputs.should_check_desktop == 'true'
+    if: needs.guards-and-static.outputs.desktop_runner == 'macos'
     runs-on: macos-15
     timeout-minutes: 25
     steps:
