@@ -139,3 +139,11 @@ def test_shared_headers_match_single_walks_across_accounts(
         ["tie-a"],
     ]
     assert [f for f in reads if BODY_FIELDS.isdisjoint(f)] == [["name", "message_id", "in_reply_to"]] * 2
+
+
+def test_imap_writeback_keeps_order_without_loading_bodies(conv: tuple[Any, list[list[str]]]) -> None:
+    conversations, reads = conv
+    rows = conversations.get_thread_communications("pub@x", "A", writeback_only=True)
+    assert [r["name"] for r in rows] == EXPECTED
+    assert all(BODY_FIELDS.isdisjoint(fields) for fields in reads)
+    assert set(reads[-1]) == {"name", "sent_or_received", "message_id", "uid", "imap_folder"}

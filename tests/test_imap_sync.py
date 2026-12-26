@@ -1063,7 +1063,12 @@ def writeback_env(monkeypatch: pytest.MonkeyPatch) -> Any:
     fake.log_error = lambda **kw: env.errors.append(kw)
     monkeypatch.setitem(sys.modules, "frappe", fake)
     conv: Any = types.ModuleType("mailclient.mail._core.conversations")
-    conv.get_thread_communications = lambda thread_id, email_account: [dict(c) for c in env.comms]
+
+    def get_thread_communications(thread_id: str, email_account: str, *, writeback_only: bool) -> list[dict[str, Any]]:
+        assert writeback_only
+        return [dict(c) for c in env.comms]
+
+    conv.get_thread_communications = get_thread_communications
     monkeypatch.setitem(sys.modules, "mailclient.mail._core.conversations", conv)
     sys.modules.pop("mailclient.mail._core.imap_sync", None)
     import mailclient.mail._core.imap_sync as mod

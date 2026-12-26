@@ -914,7 +914,7 @@ def run_imap_triage_sync(
 
     from mailclient.mail._core.conversations import get_thread_communications
 
-    candidates = _writeback_candidates(get_thread_communications(thread_id, email_account))
+    candidates = _writeback_candidates(get_thread_communications(thread_id, email_account, writeback_only=True))
     if not candidates:
         return {"moved": 0}
     totals = {"moved": 0}
@@ -954,7 +954,7 @@ def run_imap_flag_sync(
 
     from mailclient.mail._core.conversations import get_thread_communications
 
-    candidates = _writeback_candidates(get_thread_communications(thread_id, email_account))
+    candidates = _writeback_candidates(get_thread_communications(thread_id, email_account, writeback_only=True))
     if not candidates:
         return {"updated": 0}
     totals = {"updated": 0}
@@ -1266,7 +1266,7 @@ def run_imap_backfill_batch(*, email_account: str, items: list[dict[str, Any]]) 
             for kind, failure in steps:
                 for _attempt in range(2):
                     # A reply can land while an earlier step runs; read the thread afresh before each step.
-                    candidates = _writeback_candidates(get_thread_communications(tid, email_account))
+                    candidates = _writeback_candidates(get_thread_communications(tid, email_account, writeback_only=True))
                     if not candidates:
                         break
                     reused = session is not None
