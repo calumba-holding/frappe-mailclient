@@ -16,7 +16,7 @@
     "lint": "oxlint --config .oxlintrc.json frontend/src realtime e2e",
     "knip": "knip --config knip.json",
     "test:frontend": "pnpm --dir frontend test:run",
-    "test:tear": "tear test --runs 200",
+    "test:tear": "node scripts/tear.mjs",
     "test:e2e": "playwright test",
     "guard": "uv run python scripts/guard.py",
     "specs": "uv run python scripts/verify_specs.py",

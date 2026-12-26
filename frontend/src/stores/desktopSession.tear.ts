@@ -1,6 +1,7 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt";
 import { getBootPayload, setRuntimeBootPayload } from "@/client/api";
 import { getPlatform } from "@/platform";
+import type { OfflineSnapshotData } from "@/platform/types";
 import { openInbox } from "./tearInbox";
 
 type Action = "restore" | "switch" | "expire";
@@ -15,10 +16,11 @@ const inbox = host({
       httpFetch: async () => { throw new Error("Offline"); },
       offlineStore: {
         loadSnapshot: async () => ({
+          server_url: "https://mail.example.org", updated_at: 0, user: "alice@example.org",
           boot: { ...getBootPayload(), user: "alice@example.org" },
           accounts: [], conversations: [], details: {}, proposals: [], todos: [], imap_configs: {},
           latest_seq: 42, pending_outbox_count: 0, conflict_outbox_count: 0,
-        }),
+        } satisfies OfflineSnapshotData),
       },
     });
     const store = openInbox([]);
